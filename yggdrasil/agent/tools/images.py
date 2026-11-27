@@ -106,9 +106,16 @@ async def show_image(deps: Deps, blob: bytes, caption: str, *, call_id: str | No
 async def _render(ctx: RunContext[Deps], kind: renderer.Kind, source: str, caption: str) -> str:
     if not APP_CONFIG.render_url:
         raise ToolError("没有配置渲染服务")
-    # Only Markdown can come back as several pages, at most as many as one reply can carry.
-    wanted = MAX_IMAGES if kind == "markdown" else 1
-    pngs, warnings = await renderer.render(kind, source, base_url=APP_CONFIG.render_url, max_images=wanted)
+    cfg = ctx.deps.settings.tools
+    wanted = cfg.render_markdown_max_pages if kind == "markdown" else 1
+    pngs, warnings = await renderer.render(
+        kind,
+        source,
+        base_url=APP_CONFIG.render_url,
+        max_images=wanted,
+        max_source_chars=cfg.render_max_source_chars,
+        timeout_s=float(cfg.render_timeout_s),
+    )
     caption = caption.strip()
     pages = [
         (png, caption if i == 1 else (f"{caption}（{i}/{len(pngs)}）" if caption else ""))
@@ -249,8 +256,9 @@ async def generate_image(
     在 prompt 描述动作与循环；frame_count（2–16）和 frame_duration_ms（20–2000）只用于 GIF。
     生成要几十秒。发出后没有别的要说就选 mode=done，不要在合并转发里再描述这张图。"""
     deps = ctx.deps
-    if len(references or []) > MAX_REFERENCES:
-        raise ToolError(f"参考图最多 {MAX_REFERENCES} 张")
+    max_refs = deps.settings.tools.generate_image_max_references
+    if len(references or []) > max_refs:
+        raise ToolError(f"参考图最多 {max_refs} 张")
     refs: list[tuple[bytes, str]] = []
     for ref in references or []:
         h = await resolve_ref(ctx, ref, "image", "file")

@@ -69,7 +69,8 @@ async def get_messages_around(ctx: RunContext[Deps], message_id: int, before: in
 
     if ctx.deps.group_id is None:
         raise ToolError("私聊里不能检索群历史")
-    msgs = await messages_around(ctx.deps.group_id, message_id, min(before, 40), min(after, 40))
+    max_around = ctx.deps.settings.tools.messages_around_max
+    msgs = await messages_around(ctx.deps.group_id, message_id, min(before, max_around), min(after, max_around))
     ctx.deps.notes.messages(ctx.tool_call_id, [m.id for m in msgs])
     return "\n".join(await _chat_lines(ctx, msgs)) or "无"
 
@@ -105,7 +106,7 @@ async def lookup_glossary(ctx: RunContext[Deps], term: str) -> str:
         names = sorted((f"{t.term}（{'、'.join(t.aliases)}）" if t.aliases else t.term for t in entries), key=str.lower)
         if not names:
             return "本群词典还是空的"
-        shown = names[:GLOSSARY_LIST_MAX]
+        shown = names[: ctx.deps.settings.tools.glossary_list_max]
         more = f"\n（共 {len(names)} 条，只列出前 {len(shown)} 条）" if len(names) > len(shown) else ""
         return f"本群词典的词条（查释义时传入词条名）：\n{'、'.join(shown)}{more}"
     terms = await _lookup(ctx.deps.group_id, term)
