@@ -32,6 +32,7 @@ from yggdrasil.db.models import Message, Sticker, StickerBlob, StickerDrop, Stic
 from yggdrasil.db.session import get_session
 from yggdrasil.kv import redis_client
 from yggdrasil.llm import registry
+from yggdrasil.llm.decisions import Answer, ChoiceAnswer, ChoiceQuestion, PredicateAnswer, PredicateQuestion, Question
 from yggdrasil.memory.common import LOCAL_TZ, format_line, people_for
 from yggdrasil.memory.search import VIEW_COLUMNS, MessageView
 from yggdrasil.runtime import snapshot
@@ -163,24 +164,22 @@ async def _candidates(group_id: int, *, group_only: bool) -> list[Candidate]:
         return [Candidate(*r) for r in (await session.execute(query)).all()]
 
 
-def questions(picks: Sequence[Candidate]) -> dict[str, dict[str, Any]]:
+def questions(picks: Sequence[Candidate]) -> dict[str, Question]:
     # Asked about the last few messages, not "would the bot fit in": the broader question scored nearly every
     # stretch of chat 0.55-0.8 (prod replay, 2026-11-20); this one puts tech talk and fresh bot answers at 0.15-0.4
     # and banter at 0.8-0.9.
     return {
-        "fit": {
-            "type": "noul",
-            "instructions": "最后几条消息是不是适合用表情包接话的时刻？",
-            "criteria": {
-                "true": "最后几条是玩梗、吐槽、感叹、调侃、自嘲、发表情或明显的情绪反应，接一张表情很自然",
-                "false": "最后几条在讲技术细节、提问、贴链接、讨论具体事情，或者 bot 刚回答完，插一张表情会打断话题",
-            },
-        },
-        "pick": {
-            "type": "choice",
-            "instructions": "哪张表情包最适合接最近这几条聊天？",
-            "criteria": {f"s{c.id}": c.criterion() for c in picks},
-        },
+        "fit": PredicateQuestion(
+            instructions=(
+                "最后几条消息是不是适合用表情包接话的时刻？\n"
+                "适合：玩梗、吐槽、感叹、调侃、自嘲、发表情或明显的情绪反应，接一张表情很自然。\n"
+                "不适合：讲技术细节、提问、贴链接、讨论具体事情，或者 bot 刚回答完，插表情会打断话题。"
+            )
+        ),
+        "pick": ChoiceQuestion(
+            instructions="哪张表情包最适合接最近这几条聊天？没有合适的就选 skip。",
+            choices={**{f"s{c.id}": c.criterion() for c in picks}, "skip": "没有适合当前聊天的表情包，不发送"},
+        ),
     }
 
 
@@ -228,10 +227,10 @@ async def maybe_drop(group_id: int, *, now: datetime | None = None, rng: random.
     }
     result = await registry.decide(TASK, state, questions(picks))
     await r.set(mark_key(group_id), recent[-1].id)
-    pick = result.answers.get("pick") or {}
-    picked = {f"s{c.id}": c.id for c in picks}.get(str(pick.get("choice")))
+    pick = result.answers["pick"]
+    picked = {f"s{c.id}": c.id for c in picks}.get(pick.choice) if isinstance(pick, ChoiceAnswer) else None
     outcome = _judge(group_id, result.answers, picked, cfg.min_fit, cfg.chance, rng)
-    confidence = pick.get("confidence")
+    confidence = pick.confidence if isinstance(pick, ChoiceAnswer) else None
     async with get_session() as session:
         session.add(
             StickerDrop(
@@ -257,23 +256,23 @@ async def maybe_drop(group_id: int, *, now: datetime | None = None, rng: random.
 
 def _judge(
     group_id: int,
-    answers: dict[str, dict[str, Any]],
+    answers: dict[str, Answer],
     picked: int | None,
     min_fit: float,
     chance: float,
     rng: random.Random,
 ) -> Outcome:
-    fit_answer, pick_answer = answers.get("fit") or {}, answers.get("pick") or {}
-    if fit_answer.get("type") != "noul" or pick_answer.get("type") != "choice":
+    fit_answer, pick_answer = answers.get("fit"), answers.get("pick")
+    if not isinstance(fit_answer, PredicateAnswer) or not isinstance(pick_answer, ChoiceAnswer):
         LOGGER.info("sticker drop in {}: the model refused ({}, {})", group_id, fit_answer, pick_answer)
         return Outcome("refused")
-    fit = float(fit_answer["noul"])
-    if fit < min_fit:
+    fit = fit_answer.probability
+    if fit < min_fit or pick_answer.choice == "skip":
         return Outcome("unfit", fit)
     if rng.random() >= chance:
         return Outcome("dice", fit)
     if picked is None:
-        LOGGER.warning("sticker drop in {}: the model picked {}, not a candidate", group_id, pick_answer.get("choice"))
+        LOGGER.warning("sticker drop in {}: the model picked {}, not a candidate", group_id, pick_answer.choice)
         return Outcome("refused", fit)
     return Outcome("sent", fit, picked)
 

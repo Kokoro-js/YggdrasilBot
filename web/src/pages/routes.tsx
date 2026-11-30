@@ -49,7 +49,7 @@ const TASK_LABELS: Record<string, string> = {
   memory_profile: "用户画像",
   memory_digest: "每日摘要",
   image: "画图",
-  sticker_pick: "挑表情包",
+  sticker_pick: "决策（表情包）",
 };
 
 export function RoutesPage() {
@@ -188,6 +188,8 @@ function RouteDialog({
   const limits = form.limits ?? {};
   // The image task is one POST /images: no thinking, fallback or UsageLimits; params go into the request body.
   const image = row.task === "image";
+  const decision = row.task === "sticker_pick";
+  const direct = image || decision;
   return (
     <FormDialog
       open
@@ -196,7 +198,9 @@ function RouteDialog({
       description={
         image
           ? "画图模型路由：自动识别 OpenRouter（/images）与 OpenAI（/images/generations、/images/edits，支持 gpt-image-2 等）；也可用参数 api: \"openai\" / \"openrouter\" 显式指定。"
-          : `任务 ${row.task} 用哪个 provider 的哪个模型、调用参数和 UsageLimits。`
+          : decision
+            ? '决策模型：目前用于判断接话时机和选择表情包。自动识别 OpenAI（/decisions）与 OpenRouter（/alpha/decisions）；中转可用参数 api: "openai" / "openrouter" 指定。需选择支持 Decisions API 的模型。'
+            : `任务 ${row.task} 用哪个 provider 的哪个模型、调用参数和 UsageLimits。`
       }
       onSubmit={() => save.mutate({ path: { task: row.task }, body: form })}
       pending={save.isPending}
@@ -211,14 +215,14 @@ function RouteDialog({
             options={providerOptions}
           />
         </Field>
-        <Field label="模型" hint={image ? undefined : "「思考」默认不传，由模型决定；开启后更慢、更贵。兜底模型用同一个设置。"}>
+        <Field label="模型" hint={direct ? undefined : "「思考」默认不传，由模型决定；开启后更慢、更贵。兜底模型用同一个设置。"}>
           <ModelSelector
             task={row.task}
             provider={providers.find((p) => p.id === form.provider_id)}
             value={form.model}
             onChange={(model) => setForm({ ...form, model })}
             effort={
-              image
+              direct
                 ? undefined
                 : {
                     value: thinkingOf(form.params),
@@ -230,7 +234,7 @@ function RouteDialog({
             }
           />
         </Field>
-        {!image && (
+        {!direct && (
           <>
             <Field label="兜底 Provider">
               <OptionSelect
@@ -256,7 +260,9 @@ function RouteDialog({
         hint={
           image
             ? "api（auto / openai / openrouter）、quality（auto、low、medium、high）、resolution、size、output_format、background、complexity…"
-            : "temperature、max_tokens、top_p、timeout、seed、extra_body…"
+            : decision
+              ? 'api（auto / openai / openrouter）；其余参数按所选 Decisions API 的请求体填写。此路由不使用聊天思考参数、兜底模型或 UsageLimits。'
+              : "temperature、max_tokens、top_p、timeout、seed、extra_body…"
         }
       >
         <JsonEditor
@@ -266,7 +272,7 @@ function RouteDialog({
           onChange={(v) => isPlainObject(v) && setForm({ ...form, params: v })}
         />
       </Field>
-      <div className={image ? "hidden" : "grid grid-cols-3 gap-3"}>
+      <div className={direct ? "hidden" : "grid grid-cols-3 gap-3"}>
         <Field label="request_limit">
           <NumberInput
             value={limits.request_limit}

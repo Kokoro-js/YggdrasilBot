@@ -7,7 +7,7 @@ latter). Embeddings, rerank and model listing always use OpenAI-compatible route
 
 import base64
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -37,7 +37,9 @@ from pydantic_ai.usage import UsageLimits
 
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.core.metrics import LLM_REQUESTS, LLM_TOKENS
+from yggdrasil.llm import decisions
 from yggdrasil.llm.catalog import UPSTREAM_PREFIX, ModelCaps
+from yggdrasil.llm.decisions import Answer, DecisionError, Question
 from yggdrasil.llm.streaming import MeteredModel
 from yggdrasil.runtime import ProviderInfo, Route, Snapshot, snapshot
 
@@ -60,8 +62,7 @@ TASKS = (
     "memory_digest",
     # Image generation (yggdrasil.tools.image): OpenRouter POST {base}/images and OpenAI /images/generations + /edits.
     "image",
-    # Picks a sticker to drop into the chat (yggdrasil.stickers.drop): a decision model such as Jev on OpenRouter's
-    # Decisions API, not a chat model.
+    # Judges sticker timing and selection (yggdrasil.stickers.drop) via OpenAI or OpenRouter Decisions.
     "sticker_pick",
 )
 CHAT_TASKS = tuple(t for t in TASKS if t not in ("agent", "moderation", "embedding", "rerank", "image", "sticker_pick"))
@@ -672,31 +673,41 @@ async def generate_images(
     )
 
 
-class DecisionError(Exception):
-    """The Decisions API refused or failed; the message is the provider's own explanation."""
-
-
 @dataclass(frozen=True, slots=True)
 class Decisions:
-    answers: dict[str, dict[str, Any]]  # question id -> typed answer (``type`` noul/choice/score/box/refusal)
+    answers: dict[str, Answer]
     model: str  # route label, provider/model
     input_tokens: int
     cost: float | None  # USD, when the provider reports it
 
 
 async def decide(
-    task: str, state: Any, questions: dict[str, dict[str, Any]], *, client: httpx.AsyncClient | None = None
+    task: str,
+    state: str | dict[str, Any],
+    questions: Mapping[str, Question],
+    *,
+    client: httpx.AsyncClient | None = None,
 ) -> Decisions:
-    """OpenRouter's Decisions API (``POST {origin}/api/alpha/decisions``: typed questions about ``state``, answered
-    with probabilities) for ``task``'s route. The route's ``params`` go into the request body as-is."""
+    """Typed decisions via OpenAI or OpenRouter; ``params.api`` overrides URL-based auto detection.
+
+    Provider wire formats stay in ``decisions``; callers use typed questions and answers.
+    """
     snap = snapshot()
     r = route(task, snap)
     p = _provider(snap, r.provider_id, task)
-    body: dict[str, Any] = {**r.params, "model": r.model, "state": state, "questions": questions}
+    params = dict(r.params)
+    api = params.pop("api", "auto")
+    if api not in ("auto", "openai", "openrouter"):
+        raise DecisionError("Decisions api must be auto / openai / openrouter")
+    mode: Literal["openai", "openrouter"] = (
+        "openrouter" if api == "openrouter" or (api == "auto" and "openrouter" in p.base_url.lower()) else "openai"
+    )
+    body = {**params, "model": r.model, **decisions.encode(mode, state, questions)}
     headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
     if p.api_key:
         headers["Authorization"] = f"Bearer {p.api_key}"
-    url = p.base_url.removesuffix("/").removesuffix("/v1") + "/alpha/decisions"
+    base = p.base_url.rstrip("/")
+    url = base + "/decisions" if mode == "openai" else base.removesuffix("/v1") + "/alpha/decisions"
     try:
         if client is not None:
             resp = await client.post(url, json=body, headers=headers)
@@ -709,14 +720,15 @@ async def decide(
         data = resp.json()
     except ValueError:
         data = None
-    if resp.status_code >= 400 or not isinstance(data, dict) or not isinstance(data.get("answers"), dict):
+    if resp.status_code >= 400 or not isinstance(data, dict):
         error = data.get("error") if isinstance(data, dict) else None
         message = error.get("message") if isinstance(error, dict) else None
         raise DecisionError(f"{resp.status_code} {message or resp.text[:300] or resp.reason_phrase}")
+    answers = decisions.decode(mode, data.get("answers"), questions)
     usage = data.get("usage") or {}
     input_tokens = int(usage.get("input_tokens") or 0)
     record_usage(task, r.model, input_tokens=input_tokens, output_tokens=int(usage.get("output_tokens") or 0))
     cost = usage.get("cost")
     return Decisions(
-        data["answers"], f"{p.name}/{r.model}", input_tokens, float(cost) if isinstance(cost, int | float) else None
+        answers, f"{p.name}/{r.model}", input_tokens, float(cost) if isinstance(cost, int | float) else None
     )
