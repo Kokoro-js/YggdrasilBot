@@ -5,11 +5,10 @@ Messages API (new-api serves both; its Claude channels only support tool calling
 latter). Embeddings, rerank and model listing always use OpenAI-compatible routes.
 """
 
-import base64
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -38,8 +37,11 @@ from pydantic_ai.usage import UsageLimits
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.core.metrics import LLM_REQUESTS, LLM_TOKENS
 from yggdrasil.llm import decisions
+from yggdrasil.llm import images as image_api
 from yggdrasil.llm.catalog import UPSTREAM_PREFIX, ModelCaps
 from yggdrasil.llm.decisions import Answer, DecisionError, Question
+from yggdrasil.llm.images import GeneratedImages, ImageOptions, ImageVariant
+from yggdrasil.llm.protocols import resolve_api
 from yggdrasil.llm.streaming import MeteredModel
 from yggdrasil.runtime import ProviderInfo, Route, Snapshot, snapshot
 
@@ -62,16 +64,22 @@ TASKS = (
     "memory_digest",
     # Image generation (yggdrasil.tools.image): OpenRouter POST {base}/images and OpenAI /images/generations + /edits.
     "image",
+    "image_precise",
     # Judges sticker timing and selection (yggdrasil.stickers.drop) via OpenAI or OpenRouter Decisions.
     "sticker_pick",
 )
-CHAT_TASKS = tuple(t for t in TASKS if t not in ("agent", "moderation", "embedding", "rerank", "image", "sticker_pick"))
+CHAT_TASKS = tuple(
+    t
+    for t in TASKS
+    if t not in ("agent", "moderation", "embedding", "rerank", "image", "image_precise", "sticker_pick")
+)
 # Capabilities a route's models must have; checked on save when the catalog knows the model.
 # Agents with tools or structured output (pydantic-ai output tools) need tool calling.
 TASK_NEEDS: dict[str, tuple[str, ...]] = {
     "vision": ("vision",),
     "sticker": ("vision", "tools"),
     "image": ("image_output",),
+    "image_precise": ("image_output",),
     **dict.fromkeys(
         ("chat", "tldr", "ops", "agent", "memory_topic", "memory_glossary", "memory_profile", "memory_digest"),
         ("tools",),
@@ -495,182 +503,25 @@ async def rerank(
     return sorted(((int(x["index"]), float(x["relevance_score"])) for x in results), key=lambda t: -t[1])
 
 
-class ImageError(Exception):
-    """The image API refused or failed; the message is the provider's own explanation."""
-
-
-@dataclass(frozen=True, slots=True)
-class GeneratedImages:
-    images: list[tuple[bytes, str]]  # (bytes, media type)
-    model: str  # route label, provider/model
-    input_tokens: int
-    output_tokens: int
-    cost: float | None  # USD, when the provider reports it
-
-
-_IMAGE_FORMATS = {
-    "png": "image/png",
-    "jpeg": "image/jpeg",
-    "jpg": "image/jpeg",
-    "webp": "image/webp",
-    "gif": "image/gif",
-}
-_WIDE_ASPECTS = frozenset({"3:2", "4:3", "16:9", "21:9"})
-_TALL_ASPECTS = frozenset({"2:3", "3:4", "9:16"})
-
-
-def _image_api_mode(p: ProviderInfo, params: dict[str, Any]) -> Literal["openrouter", "openai"]:
-    explicit = params.get("api")
-    if explicit == "openrouter":
-        return "openrouter"
-    if explicit == "openai":
-        return "openai"
-    return "openrouter" if "openrouter" in p.base_url.lower() else "openai"
-
-
-def _legacy_openai_size(model: str, aspect_ratio: str) -> str | None:
-    """Older OpenAI image models take ``size`` instead of ``aspect_ratio``; ``gpt-image-2*`` takes ``aspect_ratio``."""
-    bare = model.rsplit("/", 1)[-1].lower()
-    if bare.startswith("gpt-image-1"):
-        if aspect_ratio in _WIDE_ASPECTS:
-            return "1536x1024"
-        if aspect_ratio in _TALL_ASPECTS:
-            return "1024x1536"
-        return "1024x1024"
-    if bare.startswith("dall-e-3"):
-        if aspect_ratio in _WIDE_ASPECTS:
-            return "1792x1024"
-        if aspect_ratio in _TALL_ASPECTS:
-            return "1024x1792"
-        return "1024x1024"
-    if bare.startswith("dall-e-2"):
-        return "1024x1024"
-    return None
-
-
-def _form_value(v: Any) -> str:
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, (dict, list)):
-        import json
-
-        return json.dumps(v, ensure_ascii=False)
-    return str(v)
-
-
-async def _post_image_request(
-    client: httpx.AsyncClient | None,
-    url: str,
-    *,
-    headers: dict[str, str],
-    json_body: dict[str, Any] | None = None,
-    form_data: dict[str, str] | None = None,
-    files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
-) -> httpx.Response:
-    async def _send(c: httpx.AsyncClient) -> httpx.Response:
-        if files is not None:
-            return await c.post(url, data=form_data, files=files, headers=headers)
-        return await c.post(url, json=json_body, headers=headers)
-
-    if client is not None:
-        return await _send(client)
-    async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as own:
-        return await _send(own)
-
-
 async def generate_images(
     prompt: str,
     *,
     references: Sequence[tuple[bytes, str]] = (),
     aspect_ratio: str | None = None,
     client: httpx.AsyncClient | None = None,
+    variant: ImageVariant = "fast",
+    options: ImageOptions | None = None,
 ) -> GeneratedImages:
-    """Generate or edit images for the ``image`` route.
-
-    Supports both:
-    - OpenRouter ``POST {base}/images`` (auto-selected when ``base_url`` contains ``openrouter``,
-      or explicitly via ``params.api="openrouter"``)
-    - OpenAI Images API ``POST {base}/images/generations`` and ``POST {base}/images/edits`` (for ``gpt-image-2``,
-      ``gpt-image-2.5-*``, ``gpt-image-1*``, and OpenAI-compatible gateways; auto-selected otherwise
-      or via ``params.api="openai"``)
-
-    All other keys in ``route.params`` go into the request body as-is (``quality``, ``resolution``, ``size``,
-    ``output_format``, ``background``, ``complexity``, ...).
-    """
+    """Resolve a configured image tier; never silently downgrade a precise request."""
+    task = "image_precise" if variant == "precise" else "image"
     snap = snapshot()
-    r = route("image", snap)
-    p = _provider(snap, r.provider_id, "image")
-    mode = _image_api_mode(p, r.params)
-    extra = {k: v for k, v in r.params.items() if k != "api"}
-    headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
-    if p.api_key:
-        headers["Authorization"] = f"Bearer {p.api_key}"
-    label = f"{p.name}/{r.model}"
-
-    try:
-        if mode == "openrouter":
-            body: dict[str, Any] = {**extra, "model": r.model, "prompt": prompt, "n": 1}
-            if aspect_ratio:
-                body["aspect_ratio"] = aspect_ratio
-            if references:
-                body["input_references"] = [
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"},
-                    }
-                    for data, mime in references
-                ]
-            resp = await _post_image_request(client, f"{p.base_url}/images", headers=headers, json_body=body)
-        else:
-            payload: dict[str, Any] = {**extra, "model": r.model, "prompt": prompt, "n": 1}
-            if aspect_ratio and "size" not in payload:
-                if legacy_size := _legacy_openai_size(r.model, aspect_ratio):
-                    payload["size"] = legacy_size
-                else:
-                    payload["aspect_ratio"] = aspect_ratio
-            if references:
-                field = "image" if len(references) == 1 else "image[]"
-                files = [
-                    (
-                        field,
-                        (f"ref-{idx}.{mime.removeprefix('image/').replace('jpeg', 'jpg') or 'png'}", data, mime),
-                    )
-                    for idx, (data, mime) in enumerate(references, 1)
-                ]
-                form_data = {k: _form_value(v) for k, v in payload.items() if v is not None}
-                resp = await _post_image_request(
-                    client, f"{p.base_url}/images/edits", headers=headers, form_data=form_data, files=files
-                )
-            else:
-                resp = await _post_image_request(
-                    client, f"{p.base_url}/images/generations", headers=headers, json_body=payload
-                )
-    except httpx.HTTPError as e:
-        raise ImageError(f"请求失败：{type(e).__name__}") from e
-    try:
-        data = resp.json()
-    except ValueError:
-        data = None
-    if resp.status_code >= 400 or not isinstance(data, dict):
-        error = data.get("error") if isinstance(data, dict) else None
-        message = error.get("message") if isinstance(error, dict) else None
-        raise ImageError(f"{resp.status_code} {message or resp.text[:300] or resp.reason_phrase}")
-    default_mime = _IMAGE_FORMATS.get(str(extra.get("output_format") or "").lower(), "image/png")
-    images = [
-        (base64.b64decode(item["b64_json"]), str(item.get("media_type") or default_mime))
-        for item in data.get("data") or []
-        if isinstance(item, dict) and item.get("b64_json")
-    ]
-    if not images:
-        raise ImageError("没有返回图片")
-    usage = data.get("usage") or {}
-    input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
-    output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
-    record_usage("image", r.model, input_tokens=input_tokens, output_tokens=output_tokens)
-    cost = usage.get("cost")
-    return GeneratedImages(
-        images, label, input_tokens, output_tokens, float(cost) if isinstance(cost, int | float) else None
+    r = route(task, snap)
+    p = _provider(snap, r.provider_id, task)
+    result = await image_api.generate(
+        p, r.model, r.params, prompt, references=references, aspect_ratio=aspect_ratio, client=client, options=options
     )
+    record_usage(task, r.model, input_tokens=result.input_tokens, output_tokens=result.output_tokens)
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -697,11 +548,10 @@ async def decide(
     p = _provider(snap, r.provider_id, task)
     params = dict(r.params)
     api = params.pop("api", "auto")
-    if api not in ("auto", "openai", "openrouter"):
-        raise DecisionError("Decisions api must be auto / openai / openrouter")
-    mode: Literal["openai", "openrouter"] = (
-        "openrouter" if api == "openrouter" or (api == "auto" and "openrouter" in p.base_url.lower()) else "openai"
-    )
+    try:
+        mode = resolve_api(p.base_url, api)
+    except ValueError as e:
+        raise DecisionError(str(e)) from e
     body = {**params, "model": r.model, **decisions.encode(mode, state, questions)}
     headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
     if p.api_key:

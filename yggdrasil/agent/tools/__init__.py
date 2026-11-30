@@ -71,7 +71,12 @@ def tool_names(enabled: list[str], handler: str) -> list[str]:
 
 
 def tools_for(names: list[str]) -> list[Tool[Deps]]:
-    return [Tool(ALL_TOOLS[name], takes_ctx=True) for name in names]
+    return [
+        Tool(
+            ALL_TOOLS[name], takes_ctx=True, prepare=images.prepare_generate_image if name == "generate_image" else None
+        )
+        for name in names
+    ]
 
 
 @chat_tool("recall_message")

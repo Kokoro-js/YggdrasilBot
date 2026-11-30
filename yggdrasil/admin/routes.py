@@ -105,7 +105,7 @@ async def upsert_route(task: str, body: RouteIn, actor: Actor) -> TaskRouteRow:
     if task == "agent" and (body.params or body.limits.model_dump(exclude_none=True)):
         raise unprocessable("agent 路由的参数和限制由工作区里的 agent 自己决定（预算在设置里），这里不能设置")
     if (
-        task in ("image", "sticker_pick")
+        task in ("image", "image_precise", "sticker_pick")
         and (api := body.params.get("api")) is not None
         and api not in ("auto", "openrouter", "openai")
     ):

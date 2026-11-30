@@ -36,7 +36,7 @@ export function capsSource(caps: ModelCaps): string {
 /** Whether a model belongs in the picker for `task`: image models only for `image`, image-only models never elsewhere. */
 function fitsTask(task: string | undefined, caps: ModelCaps | undefined): boolean {
   if (!task || !caps) return true;
-  return task === "image" ? !!caps.image_output : !(caps.image_output && !caps.tools);
+  return (task === "image" || task === "image_precise") ? !!caps.image_output : !(caps.image_output && !caps.tools);
 }
 
 /**

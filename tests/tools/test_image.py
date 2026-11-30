@@ -1,4 +1,4 @@
-"""generate_image: the image route's OpenRouter-style /images call, and the picture going to the group as its own
+"""generate_image: OpenAI/OpenRouter image generation, model tiers, and the picture going to the group as its own
 message (moderated like every image the bot sends)."""
 
 import base64
@@ -215,17 +215,27 @@ async def test_an_unsafe_picture_is_not_sent(upstream: Routes, monkeypatch: pyte
     assert ctx.deps.actions == []
 
 
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-image-2",
+        "gpt-image-2.5-sunburst",
+        "gpt-image-2.5-flare",
+        "gpt-image-2.6-sunburst",
+        "gpt-image-2.6-flare",
+        "gpt-image-2.5-flare-2026-09-08",
+        "openai/gpt-image-2.6-flare",
+    ],
+)
 async def test_openai_gpt_image_2_generations_and_edits(
-    monkeypatch: pytest.MonkeyPatch, snapshot: Callable[..., runtime.Snapshot]
+    monkeypatch: pytest.MonkeyPatch, snapshot: Callable[..., runtime.Snapshot], model: str
 ) -> None:
     base = "https://api.openai.com/v1"
     provider = runtime.ProviderInfo(2, "openai", base, "sk-openai", {"cf-aig-authorization": "Bearer cfut_1"}, True, ())
     snapshot(
         providers={2: provider},
         routes={
-            "image": runtime.Route(
-                "image", 2, "gpt-image-2", {"quality": "medium", "output_format": "webp"}, None, None, {}
-            )
+            "image": runtime.Route("image", 2, model, {"quality": "medium", "output_format": "webp"}, None, None, {})
         },
     )
     picture = png("green")
@@ -239,7 +249,7 @@ async def test_openai_gpt_image_2_generations_and_edits(
     routes = Routes({f"{base}/images/generations": ok, f"{base}/images/edits": ok})
     routes.install(monkeypatch)
 
-    # 1) Text-to-image hits /images/generations with native aspect_ratio for gpt-image-2
+    # 1) OpenAI uses size, including for the 2.5 and 2.6 families.
     async with routes.client() as client:
         gen = await registry.generate_images("一只小猫", aspect_ratio="16:9", client=client)
     assert routes.seen[-1].url.path == "/v1/images/generations"
@@ -248,10 +258,10 @@ async def test_openai_gpt_image_2_generations_and_edits(
     assert json.loads(routes.seen[-1].content) == {
         "quality": "medium",
         "output_format": "webp",
-        "model": "gpt-image-2",
+        "model": model,
         "prompt": "一只小猫",
         "n": 1,
-        "aspect_ratio": "16:9",
+        "size": "1536x864",
     }
     assert gen.images == [(picture, "image/webp")]
     assert (gen.input_tokens, gen.output_tokens, gen.cost) == (25, 1024, None)
@@ -260,13 +270,15 @@ async def test_openai_gpt_image_2_generations_and_edits(
     ref_a, ref_b = png("red"), png("blue")
     async with routes.client() as client:
         await registry.generate_images(
-            "合并两张图", references=[(ref_a, "image/png"), (ref_b, "image/png")], client=client
+            "合并两张图", references=[(ref_a, "image/png"), (ref_b, "image/png")], aspect_ratio="9:16", client=client
         )
     edit_req = routes.seen[-1]
     assert edit_req.url.path == "/v1/images/edits"
     assert "multipart/form-data" in edit_req.headers["content-type"]
     assert b'name="image[]"' in edit_req.content
-    assert b"gpt-image-2" in edit_req.content
+    assert model.encode() in edit_req.content
+    assert b'name="size"\r\n\r\n864x1536' in edit_req.content
+    assert b'name="aspect_ratio"' not in edit_req.content
     assert ref_a in edit_req.content
     assert ref_b in edit_req.content
 
@@ -301,3 +313,168 @@ async def test_openai_legacy_gpt_image_1_maps_aspect_ratio_to_size_and_explicit_
     body = json.loads(routes.seen[-1].content)
     assert "api" not in body
     assert body["aspect_ratio"] == "16:9"
+
+
+@pytest.mark.parametrize("size", [None, "1024x1536"])
+async def test_image_26_size_override_and_native_parameters(snapshot, size):
+    base = "https://gateway.example/v1/"
+    params = {"api": "openai", "quality": "max", "complexity": "high", "background": "transparent"}
+    if size:
+        params["size"] = size
+    provider = runtime.ProviderInfo(1, "gateway", base, None, {}, True, ())
+    snapshot(
+        providers={1: provider},
+        routes={"image": runtime.Route("image", 1, "gpt-image-2.6-sunburst", params, None, None, {})},
+    )
+    picture = png()
+    upstream = Routes(
+        {
+            base + "images/generations": httpx.Response(
+                200, json={"output_format": "webp", "data": [{"b64_json": base64.b64encode(picture).decode()}]}
+            )
+        }
+    )
+    async with upstream.client() as client:
+        result = await registry.generate_images("test", aspect_ratio="16:9", client=client)
+    body = json.loads(upstream.seen[0].content)
+    assert body["size"] == (size or "1536x864")
+    assert body["quality"] == "max"
+    assert body["complexity"] == "high"
+    assert body["background"] == "transparent"
+    assert "api" not in body
+    assert "aspect_ratio" not in body
+    assert result.images[0][1] == "image/webp"
+    assert "aspect_ratio" not in params
+
+
+def _animation() -> bytes:
+    # Exceeds the still-image side limit: the old delivery pipeline flattened this to PNG.
+    frames = [Image.new("RGB", (1600, 8), color) for color in ("red", "blue")]
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=[120, 240], loop=2)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("generation", ["2.5", "2.6"])
+@pytest.mark.parametrize(("variant", "family"), [("fast", "flare"), ("precise", "sunburst")])
+async def test_both_image_tiers_send_animation_intact(snapshot, monkeypatch, generation, variant, family):
+    base = "https://gateway.example/v1"
+    provider = runtime.ProviderInfo(1, "gateway", base, "sk-test", {}, True, ())
+    snapshot(
+        providers={1: provider},
+        routes={
+            "image": runtime.Route("image", 1, f"gpt-image-{generation}-flare", {}, None, None, {}),
+            "image_precise": runtime.Route("image_precise", 1, f"gpt-image-{generation}-sunburst", {}, None, None, {}),
+        },
+    )
+    animation = _animation()
+    upstream = Routes(
+        {
+            base + "/images/generations": httpx.Response(
+                200, json={"output_format": "gif", "data": [{"b64_json": base64.b64encode(animation).decode()}]}
+            )
+        }
+    )
+    upstream.install(monkeypatch)
+    checked = []
+
+    async def safe(blob):
+        checked.append(blob)
+        return ImageVerdict(True)
+
+    monkeypatch.setattr(images, "check_image", safe)
+    kook = FakeKook(bot_id="10000")
+    result = await images.generate_image(
+        _ctx(kook, moderated=True),
+        "循环眨眼",
+        variant=variant,
+        output_format="gif",
+        frame_count=2,
+        frame_duration_ms=120,
+        aspect_ratio="16:9",
+    )
+    body = json.loads(upstream.seen[0].content)
+    assert body["model"] == f"gpt-image-{generation}-{family}"
+    assert body["output_format"] == "gif"
+    assert body["frame_count"] == 2
+    assert body["frame_duration_ms"] == 120
+    assert body["size"] == "768x432"
+    assert checked == [animation]
+    assert kook.uploaded[0][0].endswith(".gif")
+    assert kook.uploaded[0][1] == animation
+    with Image.open(io.BytesIO(kook.uploaded[0][1])) as sent:
+        assert getattr(sent, "n_frames", 1) == 2
+        assert sent.info["loop"] == 2
+        assert sent.info["duration"] == 120
+        sent.seek(1)
+        assert sent.info["duration"] == 240
+    assert "图已经发到频道" in str(result)
+
+
+async def test_precise_request_does_not_silently_use_fast_route(upstream):
+    kook = FakeKook(bot_id="10000")
+    result = await images.generate_image(_ctx(kook), "用 Sunburst 精修", variant="precise")
+    assert "工具不可用" in str(result)
+    assert "image_precise" in str(result)
+    assert upstream.seen == []
+    assert kook.uploaded == []
+
+
+async def test_gif_reference_edit_uses_native_frame_options(snapshot):
+    from yggdrasil.llm.images import ImageOptions
+
+    base = "https://gateway.example/v1"
+    provider = runtime.ProviderInfo(1, "gateway", base, None, {}, True, ())
+    snapshot(
+        providers={1: provider}, routes={"image": runtime.Route("image", 1, "gpt-image-2.6-flare", {}, None, None, {})}
+    )
+    upstream = Routes(
+        {
+            base + "/images/edits": httpx.Response(
+                200, json={"output_format": "gif", "data": [{"b64_json": base64.b64encode(_animation()).decode()}]}
+            )
+        }
+    )
+    async with upstream.client() as client:
+        result = await registry.generate_images(
+            "让参考图动起来",
+            references=[(png(), "image/png")],
+            client=client,
+            options=ImageOptions(output_format="gif", frame_count=4, frame_duration_ms=200),
+        )
+    request = upstream.seen[0]
+    assert b'name="image"' in request.content
+    assert b'name="output_format"\r\n\r\ngif' in request.content
+    assert b'name="frame_count"\r\n\r\n4' in request.content
+    assert b'name="frame_duration_ms"\r\n\r\n200' in request.content
+    assert result.images[0][1] == "image/gif"
+
+
+async def test_tool_tells_chat_model_which_tiers_are_configured(upstream):
+    from yggdrasil.agent.tools import tools_for
+
+    definition = await tools_for(["generate_image"])[0].prepare_tool_def(_ctx(FakeKook(bot_id="10000")))
+    assert definition is not None
+    assert definition.description is not None
+    assert f"fast={MODEL}" in definition.description
+    assert "precise 未配置或已停用" in definition.description
+
+
+async def test_bad_animation_defaults_fail_before_charging(snapshot):
+    from yggdrasil.llm.images import ImageError
+
+    base = "https://gateway.example/v1"
+    provider = runtime.ProviderInfo(1, "gateway", base, None, {}, True, ())
+    snapshot(
+        providers={1: provider},
+        routes={
+            "image": runtime.Route(
+                "image", 1, "gpt-image-2.6-flare", {"output_format": "gif", "frame_count": 100}, None, None, {}
+            )
+        },
+    )
+    upstream = Routes()
+    async with upstream.client() as client:
+        with pytest.raises(ImageError, match="图片输出参数无效"):
+            await registry.generate_images("test", client=client)
+    assert upstream.seen == []
