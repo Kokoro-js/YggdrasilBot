@@ -199,3 +199,11 @@ def test_transport_does_not_invent_options():
     for api in ("openai", "openrouter"):
         decisions.encode(api, STATE, QUESTIONS)
     assert {name: question.model_dump() for name, question in QUESTIONS.items()} == original
+
+
+def test_maximum_sticker_candidates_reserve_a_skip_choice():
+    picks = [drop.Candidate(i, 1, "笑", "玩梗", [], "") for i in range(drop.MAX_CANDIDATES)]
+    question = drop.questions(picks)["pick"]
+    assert isinstance(question, ChoiceQuestion)
+    assert len(question.choices) == 255
+    assert "skip" in question.choices
