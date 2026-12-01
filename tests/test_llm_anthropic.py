@@ -48,16 +48,12 @@ async def _sent(monkeypatch: pytest.MonkeyPatch, model: str, thinking: ThinkingL
     return seen[0]
 
 
-@pytest.mark.parametrize("model", ["cvp/claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-7"])
-async def test_claude_that_omits_thinking_text_is_asked_for_a_summary(monkeypatch: pytest.MonkeyPatch, model: str):
+@pytest.mark.parametrize(
+    "model", ["cvp/claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-7", "claude-opus-4-6", "cvp/claude-sonnet-4-6"]
+)
+async def test_claude_with_thinking_is_asked_for_a_summary(monkeypatch: pytest.MonkeyPatch, model: str):
     body = await _sent(monkeypatch, model, "low")
     assert body["thinking"]["display"] == "summarized"
-
-
-@pytest.mark.parametrize("model", ["claude-opus-4-6", "cvp/claude-sonnet-4-6"])
-async def test_claude_that_rejects_display_gets_no_display_field(monkeypatch: pytest.MonkeyPatch, model: str):
-    body = await _sent(monkeypatch, model, "low")
-    assert "display" not in body["thinking"]
 
 
 async def test_default_thinking_of_claude_5_comes_with_a_summary(monkeypatch: pytest.MonkeyPatch):

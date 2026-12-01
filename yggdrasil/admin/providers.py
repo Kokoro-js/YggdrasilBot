@@ -2,7 +2,7 @@
 
 import time
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import httpx
 from fastapi import APIRouter
@@ -18,6 +18,7 @@ from yggdrasil.db.models import Provider
 from yggdrasil.db.session import get_session
 from yggdrasil.llm.balance import BalanceError, BalanceOut, BalanceUnsupported, fetch_balance
 from yggdrasil.llm.catalog import Catalog, ModelCaps, load_catalog, upstream_caps
+from yggdrasil.llm.registry import ApiFormat
 
 router = APIRouter(prefix="/providers", tags=["providers"])
 
@@ -50,8 +51,8 @@ class ProviderIn(BaseModel):
     clear_balance_key: bool = False
     headers: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
-    # Chat protocol: OpenAI chat completions, or Anthropic-native /v1/messages (for tool calling).
-    api_format: Literal["openai", "anthropic"] = "openai"
+    # Chat protocol: OpenAI Chat Completions, OpenAI Responses, or Anthropic-native /v1/messages.
+    api_format: ApiFormat = "openai"
 
 
 class ProviderProbe(BaseModel):

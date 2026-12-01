@@ -1,23 +1,22 @@
 """Task → model resolution against the runtime config, plus embedding/rerank/image/decision clients.
 
-Chat models use the provider's ``api_format``: OpenAI Chat Completions or the Anthropic
-Messages API (new-api serves both; its Claude channels only support tool calling via the
+Chat models use the provider's ``api_format``: OpenAI Chat Completions, OpenAI Responses, or the
+Anthropic Messages API (new-api serves both; its Claude channels only support tool calling via the
 latter). Embeddings, rerank and model listing always use OpenAI-compatible routes.
 """
 
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic_ai.models import Model, ModelRequestParameters
-from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
+from pydantic_ai.models import Model
+from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.fallback import FallbackModel
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.profiles import ModelProfile, merge_profile
 from pydantic_ai.profiles.anthropic import anthropic_model_profile
 from pydantic_ai.profiles.google import google_model_profile
@@ -44,6 +43,9 @@ from yggdrasil.llm.images import GeneratedImages, ImageOptions, ImageVariant
 from yggdrasil.llm.protocols import resolve_api
 from yggdrasil.llm.streaming import MeteredModel
 from yggdrasil.runtime import ProviderInfo, Route, Snapshot, snapshot
+
+type ApiFormat = Literal["openai", "openai_responses", "anthropic"]
+OPENAI_API_FORMATS = frozenset({"openai", "openai_responses"})
 
 TASKS = (
     "chat",
@@ -99,6 +101,7 @@ _SETTING_KEYS = {
     "extra_headers",
     # pydantic-ai's provider-neutral level (minimal … xhigh); validated in admin/routes.py.
     "thinking",
+    "thinking_summary",
 }
 _EMBED_BATCH = 8
 
@@ -251,36 +254,6 @@ def display_name(p: ProviderInfo, model: str) -> str:
     return model.rsplit("/", 1)[-1]
 
 
-_CLAUDE_VERSION = re.compile(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)")
-
-
-def _omits_thinking(model: str) -> bool:
-    """Claude 4.7 and later send thinking blocks without their text unless the request asks for a summary (older
-    models summarize by default, and Opus / Sonnet 4.6 reject the ``display`` field). Gateway prefixes are fine."""
-    m = _CLAUDE_VERSION.search(model)
-    return m is not None and (int(m[1]), int(m[2] or 0)) >= (4, 7)
-
-
-class _AnthropicModel(AnthropicModel):
-    """Asks for summarized thinking, so transcripts and traces show what the model reasoned instead of a bare
-    signature. A request without a thinking level to a model that thinks by default gets the adaptive thinking it
-    would have had anyway, with the summary asked for."""
-
-    def _translate_thinking(
-        self, model_settings: AnthropicModelSettings, model_request_parameters: ModelRequestParameters
-    ) -> Any:
-        thinking = super()._translate_thinking(model_settings, model_request_parameters)
-        if not _omits_thinking(self.model_name):
-            return thinking
-        if isinstance(thinking, dict):
-            if thinking.get("type") in ("enabled", "adaptive") and "display" not in thinking:
-                return {**thinking, "display": "summarized"}
-            return thinking
-        if model_request_parameters.thinking is None and self.profile.get("thinking_enabled_by_default", False):
-            return {"type": "adaptive", "display": "summarized"}
-        return thinking
-
-
 def _anthropic_profile(name: str, forced_tool_choice: bool) -> ModelProfile:
     """pydantic-ai keys Claude's features (adaptive thinking, effort, structured output) by the bare model id, which
     gateways prefix (``cvp/claude-opus-5-5``); unrecognized, a Claude 5 got budget thinking without effort.
@@ -394,9 +367,16 @@ def _openai_profile(name: str, p: ProviderInfo, forced_tool_choice: bool) -> Mod
 def _build_model(task: str, name: str, p: ProviderInfo, forced_tool_choice: bool) -> Model:
     if p.api_format == "anthropic":
         provider = AnthropicProvider(anthropic_client=anthropic_client(p))
-        inner: Model = _AnthropicModel(name, provider=provider, profile=_anthropic_profile(name, forced_tool_choice))
+        inner: Model = AnthropicModel(
+            name,
+            provider=provider,
+            profile=_anthropic_profile(name, forced_tool_choice),
+            # Request summarized thinking so transcripts/traces show reasoning text rather than bare signatures.
+            settings=ModelSettings(thinking_summary=True),
+        )
     else:
-        inner = OpenAIChatModel(
+        model_cls = OpenAIResponsesModel if p.api_format == "openai_responses" else OpenAIChatModel
+        inner = model_cls(
             name,
             provider=OpenAIProvider(openai_client=openai_client(p)),
             profile=_openai_profile(name, p, forced_tool_choice),

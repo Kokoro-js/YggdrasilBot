@@ -18,6 +18,7 @@ from typing import Any
 
 from pydantic_ai import ModelRetry, ToolReturn
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import ToolRetryError
 from pydantic_ai.messages import (
     BinaryContent,
     FilePart,
@@ -25,7 +26,8 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
+    RetryFeedbackPart,
+    RetryPromptPart,  # pyright: ignore[reportDeprecated]
     SystemPromptPart,
     ToolReturnPart,
     UserPromptPart,
@@ -103,7 +105,7 @@ class TranscriptRecorder(AbstractCapability[Any]):
             record.ended = time.time()
             if isinstance(e, asyncio.CancelledError):
                 record.outcome = "cancelled"  # no result text: the error repr is just task internals
-            elif isinstance(e, ModelRetry):
+            elif isinstance(e, ModelRetry | ToolRetryError):
                 record.outcome, record.result = "retry", str(e)
             else:
                 record.outcome, record.result = "error", f"{type(e).__name__}: {e}"
@@ -272,10 +274,22 @@ def entries(recorder: TranscriptRecorder, notes: TraceNotes, *, live: bool = Fal
                 record = recorder.tools.get(part.tool_call_id)
                 text = part.model_response_str()
                 entry = _tool_entry(part.tool_call_id, part.tool_name, text, record, notes, part.timestamp)
+                if part.outcome == "retried":
+                    entry.outcome = "retry"
                 if record and isinstance(record.result, ToolReturn) and record.result.content:
                     entry.parts += _content(record.result.content, notes, full)
                 out.append(entry)
-            elif isinstance(part, RetryPromptPart):
+            elif isinstance(part, RetryFeedbackPart):
+                out.append(
+                    Entry(
+                        kind="event",
+                        at=part.timestamp,
+                        level="warn",
+                        text="输出不合格，要求模型重写",
+                        parts=[text_part(part.model_response(), full)],
+                    )
+                )
+            elif isinstance(part, RetryPromptPart):  # pyright: ignore[reportDeprecated]
                 text = part.model_response()
                 if part.tool_name:
                     returned.add(part.tool_call_id)

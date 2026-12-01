@@ -31,7 +31,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 from pydantic_ai import RunContext, Tool, ToolReturn
-from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolReturnPart
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
@@ -379,7 +379,10 @@ async def call_tool(grant: Grant, name: str, args: object) -> str:
     try:
         valid = tool.function_schema.validator.validate_python(args)
     except ValidationError as e:
-        raise Refused(422, RetryPromptPart.from_error(e, tool_name=name).model_response()) from e
+        err = ToolReturnPart(
+            tool_name=name, content=e.errors(include_url=False, include_context=False), outcome="retried"
+        )
+        raise Refused(422, err.model_response_str()) from e
     target = await _admit(grant, scope, live_only=name in RENDER_TOOLS)
 
     async def body(ctx: RunContext[Deps]) -> tuple[str, str]:

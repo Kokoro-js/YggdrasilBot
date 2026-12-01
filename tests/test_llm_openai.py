@@ -5,6 +5,7 @@ import httpx2
 import pytest
 from openai import AsyncOpenAI
 from pydantic_ai import Agent
+from pydantic_ai.settings import ModelSettings
 
 from yggdrasil.llm import registry
 from yggdrasil.llm.catalog import ModelCaps
@@ -14,22 +15,25 @@ from yggdrasil.runtime import ProviderInfo
 def _provider(
     base_url: str = "https://gw.example.com/v1",
     caps: dict[str, ModelCaps] | None = None,
+    api_format: str = "openai",
 ) -> ProviderInfo:
-    return ProviderInfo(1, "gw", base_url, "sk-test", {}, True, (), api_format="openai", caps=caps or {})
+    return ProviderInfo(1, "gw", base_url, "sk-test", {}, True, (), api_format=api_format, caps=caps or {})
 
 
 @pytest.mark.parametrize(
-    ("model", "base_url"),
+    ("model", "base_url", "always_enabled"),
     [
-        ("kimi-k2.5", "https://api.moonshot.cn/v1"),
-        ("moonshotai/kimi-k2-thinking", "https://openrouter.ai/api/v1"),
-        ("cvp/kimi-k2.5", "https://gw.example.com/v1"),
+        ("kimi-k2.5", "https://api.moonshot.cn/v1", False),
+        ("moonshotai/kimi-k2-thinking", "https://openrouter.ai/api/v1", True),
+        ("cvp/kimi-k2.5", "https://gw.example.com/v1", False),
     ],
 )
-def test_kimi_reasoning_profile_enables_reasoning_content_send_back(model: str, base_url: str) -> None:
+def test_kimi_reasoning_profile_enables_reasoning_content_send_back(
+    model: str, base_url: str, always_enabled: bool
+) -> None:
     profile = registry._openai_profile(model, _provider(base_url), forced_tool_choice=False)  # pyright: ignore[reportPrivateUsage]
     assert profile.get("supports_thinking") is True
-    assert profile.get("thinking_always_enabled") is True
+    assert profile.get("thinking_always_enabled") is always_enabled
     assert profile.get("openai_chat_thinking_field") == "reasoning_content"
     assert profile.get("openai_chat_send_back_thinking_parts") == "field"
     assert profile.get("supports_forced_tool_choice") is False
@@ -152,3 +156,98 @@ async def test_kimi_multi_turn_tool_call_sends_back_reasoning_content(monkeypatc
     assistant_msgs = [m for m in seen[1]["messages"] if m["role"] == "assistant"]
     assert len(assistant_msgs) == 1
     assert assistant_msgs[0]["reasoning_content"] == "let me call ping first"
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "cvp/gpt-6.2-sol"])
+def test_gpt_6_2_sol_profile_supports_responses_reasoning(model: str) -> None:
+    profile = registry._openai_profile(  # pyright: ignore[reportPrivateUsage]
+        model, _provider("https://api.openai.com/v1", api_format="openai_responses"), forced_tool_choice=False
+    )
+    assert profile.get("supports_thinking") is True
+    assert profile.get("openai_supports_reasoning") is True
+    assert profile.get("openai_supports_encrypted_reasoning_content") is True
+    assert profile.get("openai_responses_supports_reasoning_context") is True
+    assert profile.get("supports_forced_tool_choice") is False
+
+
+async def test_openai_responses_provider_hits_responses_endpoint_with_tools_and_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Models like gpt-6.2-sol require /v1/responses when combining reasoning with function tools."""
+    paths: list[str] = []
+    bodies: list[dict[str, Any]] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        body = json.loads(request.content)
+        bodies.append(body)
+        if len(bodies) == 1:
+            return httpx2.Response(
+                200,
+                json={
+                    "id": "resp_1",
+                    "object": "response",
+                    "created_at": 1,
+                    "status": "completed",
+                    "model": "gpt-6.2-sol",
+                    "output": [
+                        {
+                            "id": "fc_1",
+                            "type": "function_call",
+                            "call_id": "call_1",
+                            "name": "ping",
+                            "arguments": "{}",
+                            "status": "completed",
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 10,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens": 5,
+                        "output_tokens_details": {"reasoning_tokens": 2},
+                        "total_tokens": 15,
+                    },
+                },
+            )
+        return httpx2.Response(
+            200,
+            json={
+                "id": "resp_2",
+                "object": "response",
+                "created_at": 2,
+                "status": "completed",
+                "model": "gpt-6.2-sol",
+                "output": [
+                    {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": "pong done", "annotations": []}],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 20,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens": 4,
+                    "output_tokens_details": {"reasoning_tokens": 1},
+                    "total_tokens": 24,
+                },
+            },
+        )
+
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+    client = AsyncOpenAI(api_key="k", base_url="https://api.openai.com/v1", http_client=http)
+    monkeypatch.setattr(registry, "openai_client", lambda _p: client)
+    provider = _provider("https://api.openai.com/v1", api_format="openai_responses")
+    agent = Agent(registry._build_model("chat", "gpt-6.2-sol", provider, False))  # pyright: ignore[reportPrivateUsage]
+
+    @agent.tool_plain
+    def ping() -> str:
+        return "pong"
+
+    result = await agent.run("say ping", model_settings=ModelSettings(thinking="medium"))
+    assert result.output == "pong done"
+    assert paths == ["/v1/responses", "/v1/responses"]
+    assert bodies[0]["reasoning"]["effort"] == "medium"
+    assert any(t.get("name") == "ping" for t in bodies[0]["tools"])

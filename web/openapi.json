@@ -4429,6 +4429,14 @@
         ],
         "title": "AliasesResult"
       },
+      "ApiFormat": {
+        "type": "string",
+        "enum": [
+          "openai",
+          "openai_responses",
+          "anthropic"
+        ]
+      },
       "ArchiveIn": {
         "properties": {
           "archived": {
@@ -7544,12 +7552,7 @@
             "default": true
           },
           "api_format": {
-            "type": "string",
-            "enum": [
-              "openai",
-              "anthropic"
-            ],
-            "title": "Api Format",
+            "$ref": "#/components/schemas/ApiFormat",
             "default": "openai"
           }
         },

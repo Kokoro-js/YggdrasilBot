@@ -164,6 +164,18 @@ export function ProvidersPage() {
   );
 }
 
+type ApiFormat = NonNullable<ProviderIn["api_format"]>;
+
+const API_FORMATS: { value: ApiFormat; label: string }[] = [
+  { value: "openai", label: "OpenAI（/chat/completions）" },
+  { value: "openai_responses", label: "OpenAI Responses（/responses）" },
+  { value: "anthropic", label: "Anthropic（/messages）" },
+];
+
+function parseApiFormat(v: string | null | undefined): ApiFormat {
+  return v === "openai_responses" || v === "anthropic" ? v : "openai";
+}
+
 function ProviderDialog({ provider, onClose }: { provider: ProviderOut | null; onClose: () => void }) {
   const [form, setForm] = useState<ProviderIn>({
     name: provider?.name ?? "",
@@ -174,7 +186,7 @@ function ProviderDialog({ provider, onClose }: { provider: ProviderOut | null; o
     clear_balance_key: false,
     headers: provider?.headers ?? {},
     enabled: provider?.enabled ?? true,
-    api_format: provider?.api_format === "anthropic" ? "anthropic" : "openai",
+    api_format: parseApiFormat(provider?.api_format),
   });
   const create = useMutation({ ...createProviderMutation(), onSuccess: onClose });
   const update = useMutation({ ...updateProviderMutation(), onSuccess: onClose });
@@ -199,14 +211,14 @@ function ProviderDialog({ provider, onClose }: { provider: ProviderOut | null; o
       <Field label="Base URL" hint="包含 /v1，例如 https://api.example.com/v1">
         <Input required value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} />
       </Field>
-      <Field label="接口格式" hint="对话与后台 agent 使用的协议；支持 OpenAI 兼容（含 Kimi、DeepSeek、GLM、Qwen 等）及 Anthropic">
+      <Field
+        label="接口格式"
+        hint="对话任务使用的协议：OpenAI Chat Completions（通用兼容）、OpenAI Responses（推荐用于 GPT-5/6 推理+工具）、Anthropic"
+      >
         <OptionSelect
           value={form.api_format ?? "openai"}
-          onChange={(v) => setForm({ ...form, api_format: v === "anthropic" ? "anthropic" : "openai" })}
-          options={[
-            { value: "openai", label: "OpenAI（/chat/completions）" },
-            { value: "anthropic", label: "Anthropic（/messages）" },
-          ]}
+          onChange={(v) => setForm({ ...form, api_format: parseApiFormat(v) })}
+          options={API_FORMATS}
         />
       </Field>
       <ApiKeyField
