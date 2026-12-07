@@ -143,7 +143,7 @@ const SANDBOX_GROUPS: { id: string; label: string; fields: ParamFieldSpec[] }[] 
     id: "exec",
     label: "基础与命令",
     fields: [
-      { key: "sandbox_enabled", label: "工作区全局总开关", hint: "关闭后所有频道均不挂载工作区工具", type: "bool" },
+      { key: "sandbox_enabled", label: "工作区全局总开关", hint: "关闭后所有群均不挂载工作区工具", type: "bool" },
       { key: "sandbox_command_timeout_s", label: "单次命令默认超时", hint: "sh / py 未传 timeout 时的默认秒数", type: "int", unit: "秒", min: 1, max: 300 },
       { key: "sandbox_command_max_s", label: "单次命令最长超时", hint: "必须大于等于默认超时", type: "int", unit: "秒", min: 1, max: 1800 },
       { key: "sandbox_invocation_s", label: "单次请求累计执行上限", hint: "一次回复中 sh / py 累计耗时上限（需小于闲置回收时间）", type: "int", unit: "秒", min: 30, max: 3600 },
@@ -157,7 +157,7 @@ const SANDBOX_GROUPS: { id: string; label: string; fields: ParamFieldSpec[] }[] 
       { key: "sandbox_idle_min", label: "闲置回收时间", hint: "换算为秒必须大于单次请求累计执行上限", type: "int", unit: "分钟", min: 5, max: 1440 },
       { key: "sandbox_max_age_min", label: "最长存活时间", type: "int", unit: "分钟", min: 10, max: 10080 },
       { key: "sandbox_max_workspaces", label: "全局工作区总数上限", type: "int", unit: "个", min: 1, max: 50 },
-      { key: "sandbox_max_workspaces_per_channel", label: "单频道工作区上限", type: "int", unit: "个", min: 1, max: 10 },
+      { key: "sandbox_max_workspaces_per_group", label: "单群工作区上限", type: "int", unit: "个", min: 1, max: 10 },
       { key: "sandbox_max_links", label: "单工作区公开链接上限", type: "int", unit: "个", min: 0, max: 20 },
     ],
   },
@@ -175,7 +175,7 @@ const SANDBOX_GROUPS: { id: string; label: string; fields: ParamFieldSpec[] }[] 
     id: "jobs",
     label: "后台任务",
     fields: [
-      { key: "sandbox_max_jobs", label: "每频道并发后台任务上限", hint: "设为 0 关闭后台任务", type: "int", unit: "个", min: 0, max: 10 },
+      { key: "sandbox_max_jobs", label: "每群并发后台任务上限", hint: "设为 0 关闭后台任务", type: "int", unit: "个", min: 0, max: 10 },
       { key: "sandbox_job_command_min", label: "后台命令最长运行时间", type: "int", unit: "分钟", min: 1, max: 600 },
       { key: "sandbox_delegate", label: "启用后台大任务（delegate）", hint: "需同时配置 YGG_RELAY_URL 与 agent 模型路由", type: "bool" },
       { key: "sandbox_job_agent_min", label: "后台大任务最长运行时间", type: "int", unit: "分钟", min: 1, max: 240 },
@@ -186,14 +186,8 @@ const SANDBOX_GROUPS: { id: string; label: string; fields: ParamFieldSpec[] }[] 
 ];
 
 const BUILTIN_SKILL_PARAM_SPECS: Record<string, ParamFieldSpec[]> = {
-  kook: [
-    { key: "kook_upload_max_mb", label: "upload_file 上传大小上限", hint: "从工作区上传文件到 KOOK 频道的单文件上限", type: "int", unit: "MB", min: 1, max: 50 },
-    { key: "kook_pinned_shown", label: "channel_info 置顶消息展示条数", type: "int", unit: "条", min: 1, max: 20 },
-    { key: "kook_thread_body_chars", label: "帖子主楼正文截断长度", hint: "read_forum_thread 返回主楼正文的最大字符数", type: "int", unit: "字", min: 1000, max: 30000 },
-  ],
-  stickers: [
-    { key: "stickers_pool_limit", label: "表情包检索候选池上限", hint: "search_stickers 按热度预加载的最大表情包数", type: "int", unit: "张", min: 20, max: 1000 },
-  ],
+  qq: [],
+  memory: [],
 };
 
 function statusBadgeVariant(status: ToolStatus): "default" | "secondary" | "destructive" | "outline" {
@@ -254,9 +248,9 @@ export function ToolsPage() {
         title="工具与技能"
         description={
           <>
-            配置每个工具自身的参数、连接凭据与在线测试，并管理内置及自定义 Skills。按服务器 / 分组 / 频道 / 角色控制使用权限请在
-            <Link to="/channels" className="mx-1 text-primary underline-offset-4 hover:underline">
-              服务器与频道
+            配置每个工具自身的参数、连接凭据与在线测试，并管理内置及自定义 Skills。按群覆盖工具开关请在
+            <Link to="/groups" className="mx-1 text-primary underline-offset-4 hover:underline">
+              群管理
             </Link>
             中设置。
           </>
@@ -637,7 +631,7 @@ function ToolConfigDialog({
       <div className="grid gap-3 rounded-lg border bg-muted/20 p-3">
         <Field
           label="全局默认启用"
-          hint="控制该工具的全局默认开关；服务器 / 分组 / 频道与角色权限覆盖请在「服务器与频道」中单独配置。"
+          hint="控制该工具的全局默认开关；单群覆盖请在「群管理」中单独配置。"
           orientation="horizontal"
         >
           <Switch checked={enabled} onCheckedChange={setEnabled} />
@@ -1068,13 +1062,13 @@ function SkillsTab({
                       {skill.defer_loading ? "按需加载" : "常驻注入"}
                     </Badge>
                     <Badge variant="outline" className="text-[11px] font-normal">
-                      {skill.default_active ? "全局默认生效" : "仅指定频道生效"}
+                      {skill.default_active ? "全局默认生效" : "仅指定群生效"}
                     </Badge>
                     <Badge variant="outline" className="text-[11px] font-normal">
                       场景：{(skill.handlers ?? ["chat"]).join(" / ")}
                     </Badge>
                     <Badge variant="outline" className="text-[11px] font-normal">
-                      {skill.allow_private ? "含私聊" : "仅频道"}
+                      {skill.allow_private ? "含私聊" : "仅群聊"}
                     </Badge>
                     <Badge variant="outline" className="text-[11px] font-normal text-muted-foreground">
                       正文 {skill.instructions.length} 字
@@ -1426,7 +1420,7 @@ function CustomSkillDialog({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field
           label="Skill ID"
-          hint={isEdit ? "创建后不可修改" : "小写字母/数字/-/_，如 server-faq（不可与 kook / stickers 重名）"}
+          hint={isEdit ? "创建后不可修改" : "小写字母/数字/-/_，如 server-faq（不可与 qq / memory 重名）"}
         >
           <Input
             required
@@ -1486,7 +1480,7 @@ function CustomSkillDialog({
         </Field>
         <Field
           label="全局默认生效"
-          hint="开启后无需再到各频道手动添加；关闭后仅在「服务器与频道」的 tools.skills 显式包含本 Skill ID 时生效。"
+          hint="开启后无需再到各群手动添加；关闭后仅在「群管理」的 tools.skills 显式包含本 Skill ID 时生效。"
           orientation="horizontal"
         >
           <Switch checked={defaultActive} onCheckedChange={setDefaultActive} />

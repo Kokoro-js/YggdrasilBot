@@ -54,31 +54,33 @@ def test_custom_skill_resolution_and_capability_building(snapshot: Callable[...,
 
     snapshot(
         custom_skills={s.id: s for s in (faq, tldr_only, opt_in, disabled)},
-        builtin_skill_overrides={"kook": BuiltinSkillOverrideInfo(extra_instructions="本服发帖请使用简体中文。")},
+        builtin_skill_overrides={"qq": BuiltinSkillOverrideInfo(extra_instructions="本群回复请使用简体中文。")},
     )
 
-    # Channel chat gets built-ins + default_active chat custom skills (not opt-in / disabled / tldr-only).
-    chat_names = skill_names(Settings(), "chat", "ch-1")
-    assert chat_names == ["kook", "stickers", "server-faq"]
+    # Group chat gets configured built-ins + default_active chat custom skills (not opt-in / disabled / tldr-only).
+    with_builtins = Settings()
+    with_builtins.tools.skills = ["qq", "memory"]
+    chat_names = skill_names(with_builtins, "chat", 10001)
+    assert chat_names == ["qq", "memory", "server-faq"]
 
-    # Private chat skips built-ins (channel_id is None) and channel-only skills, keeps allow_private custom skills.
-    assert skill_names(Settings(), "chat", None) == ["server-faq"]
+    # Private chat skips built-ins (group_id is None) and group-only skills, keeps allow_private custom skills.
+    assert skill_names(with_builtins, "chat", None) == ["server-faq"]
 
     # TLDR handler receives tldr custom skills.
-    assert skill_names(Settings(), "tldr", "ch-1") == ["tldr-style"]
-    assert skill_names(Settings(), "tldr", None) == []
+    assert skill_names(with_builtins, "tldr", 10001) == ["tldr-style"]
+    assert skill_names(with_builtins, "tldr", None) == []
 
     # Opt-in skill activates once added to settings.tools.skills.
     scoped = Settings()
     scoped.tools.skills.append("dev-ops")
-    assert "dev-ops" in skill_names(scoped, "chat", "ch-1")
+    assert "dev-ops" in skill_names(scoped, "chat", 10001)
 
     # Instantiate capabilities and verify built-in extra instructions + custom skill flags + deleted-id resilience.
-    caps = skills_for(["kook", "server-faq", "tldr-style", "deleted-skill"])
+    caps = skills_for(["qq", "server-faq", "tldr-style", "deleted-skill"])
     assert len(caps) == 3
     by_id = {c.id: c for c in caps if isinstance(c, Capability)}
-    assert set(by_id) == {"kook", "server-faq", "tldr-style"}
+    assert set(by_id) == {"qq", "server-faq", "tldr-style"}
     assert by_id["server-faq"].defer_loading is True
     assert by_id["server-faq"].description == "问服务器规则时加载"
     assert by_id["tldr-style"].defer_loading is False
-    assert any("本服发帖请使用简体中文" in str(part) for part in by_id["kook"]._instructions)  # pyright: ignore[reportPrivateUsage]
+    assert any("本群回复请使用简体中文" in str(part) for part in by_id["qq"]._instructions)  # pyright: ignore[reportPrivateUsage]

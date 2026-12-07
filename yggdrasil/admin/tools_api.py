@@ -1,7 +1,7 @@
 """Dedicated Tools configuration & Skills management API (``/api/tools`` and ``/api/skills``).
 
 Focuses on each tool's own parameters, credentials, live dependency diagnostics, online testing,
-and built-in / custom skill management — separate from per-scope permission management in ``/channels``.
+and built-in / custom skill management — separate from per-group overrides in ``/groups``.
 """
 
 from __future__ import annotations
@@ -19,15 +19,16 @@ from sqlalchemy import select
 from yggdrasil.admin import settings_api
 from yggdrasil.admin.auth import Actor
 from yggdrasil.admin.common import Ok, change, conflict, not_found, unprocessable
-from yggdrasil.agent.skills import kook as kook_skill
-from yggdrasil.agent.skills import stickers as stickers_skill
+from yggdrasil.agent.skills import memory as memory_skill
+from yggdrasil.agent.skills import qq as qq_skill
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.crypto import decrypt, encrypt, mask
 from yggdrasil.db.models import EmbedSpace, Provider, SearchProvider, SettingsDoc, TaskRoute
 from yggdrasil.db.session import get_session
 from yggdrasil.llm.catalog import ModelCaps
+from yggdrasil.llm.registry import OPENAI_API_FORMATS
 from yggdrasil.runtime import SKILLS_CONFIG_KEY, TOOL_SECRETS_KEY, ProviderInfo, ToolSecretInfo
-from yggdrasil.settings import Settings, ToolName, merge_settings
+from yggdrasil.settings import Settings, ToolName, effective_settings
 from yggdrasil.tools.provenance import (
     OPENAI_DEFAULT_BASE,
     PROVENANCE_MAX_BYTES,
@@ -83,7 +84,7 @@ _SANDBOX_PARAM_KEYS: tuple[str, ...] = (
     "sandbox_idle_min",
     "sandbox_max_age_min",
     "sandbox_max_workspaces",
-    "sandbox_max_workspaces_per_channel",
+    "sandbox_max_workspaces_per_group",
     "sandbox_max_links",
     "sandbox_request_limit",
     "sandbox_tool_calls_limit",
@@ -102,7 +103,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         id="read_url",
         name="网页阅读",
         category="web",
-        description="读取网页正文（支持分页、浏览器渲染回退、DeepSeek 远程抓取）与 KOOK 消息/帖子锚点链接。",
+        description="读取网页正文（支持分页、浏览器渲染回退、DeepSeek 远程抓取）。",
         handlers=("chat", "tldr"),
         param_keys=("read_url_max_chars", "browser_fallback", "remote_fetch"),
         related_route="/search",
@@ -168,6 +169,14 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         param_keys=(),
         related_route="/routes",
         related_label="模型路由",
+    ),
+    ToolSpec(
+        id="expand_forward",
+        name="展开合并转发",
+        category="media",
+        description="递归展开 QQ 合并转发聊天记录及其中的图片、文件和嵌套转发。",
+        handlers=("chat", "tldr"),
+        param_keys=(),
     ),
     ToolSpec(
         id="search_history",
@@ -245,7 +254,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         id="generate_image",
         name="AI 画图",
         category="render",
-        description="按文本提示词生成图片或基于参考图改图并直接发送到频道（默认关闭）。",
+        description="按任务或用户指定选择快速 / 精细画图，支持参考图编辑与 GIF 动图，生成后直接发送（默认关闭）。",
         handlers=("chat",),
         param_keys=("generate_image_max_references",),
         related_route="/routes",
@@ -267,26 +276,38 @@ TOOL_SPEC_MAP: dict[str, ToolSpec] = {spec.id: spec for spec in TOOL_SPECS}
 
 BUILTIN_SKILL_SPECS: tuple[BuiltinSkillSpec, ...] = (
     BuiltinSkillSpec(
-        id=kook_skill.ID,
-        name="KOOK 服务器与频道能力",
-        description=kook_skill.DESCRIPTION,
+        id=qq_skill.ID,
+        name="QQ 群信息与操作",
+        description=qq_skill.DESCRIPTION,
         tools=(
             "member_info",
-            "channel_info",
+            "group_info",
             "get_avatar",
-            "react_message",
+            "group_files",
             "upload_file",
-            "list_forum_threads",
-            "read_forum_thread",
+            "nudge",
+            "bot_status",
         ),
-        param_keys=("kook_upload_max_mb", "kook_pinned_shown", "kook_thread_body_chars"),
+        param_keys=(),
     ),
     BuiltinSkillSpec(
-        id=stickers_skill.ID,
-        name="表情包检索与收藏",
-        description=stickers_skill.DESCRIPTION,
-        tools=("search_stickers", "pick_sticker", "save_sticker"),
-        param_keys=("stickers_pool_limit",),
+        id=memory_skill.ID,
+        name="记忆整理与画像管理",
+        description=memory_skill.DESCRIPTION,
+        tools=(
+            "list_topics",
+            "edit_topic",
+            "set_topic_status",
+            "save_term",
+            "delete_term",
+            "list_facts",
+            "save_fact",
+            "set_fact_status",
+            "edit_profile",
+            "clear_profile",
+            "set_recording",
+        ),
+        param_keys=(),
     ),
 )
 
@@ -545,7 +566,12 @@ def _describe_provenance_from_db(
         return "ready", "独立凭据", f"使用独立加密凭据（{base}）"
 
     for cand in providers.values():
-        if cand.enabled and cand.api_format == "openai" and cand.api_key and "api.openai.com" in cand.base_url.lower():
+        if (
+            cand.enabled
+            and cand.api_format in OPENAI_API_FORMATS
+            and cand.api_key
+            and "api.openai.com" in cand.base_url.lower()
+        ):
             return "ready", f"自动匹配 {cand.name}", f"自动匹配 OpenAI 官方提供商「{cand.name}」"
 
     if APP_CONFIG.openai_api_key.strip():
@@ -568,7 +594,7 @@ def _diagnose_tool(
     if not enabled:
         if spec.id == "generate_image":
             return "disabled", "默认关闭", "需配置 image 模型路由后按需开启"
-        return "disabled", "全局默认关闭", "可在「服务器与频道」单独覆盖开启"
+        return "disabled", "全局默认关闭", "可在「群管理」单独覆盖开启"
 
     t = effective.tools
     enabled_search = [s for s in search_providers if s.enabled]
@@ -663,18 +689,21 @@ def _diagnose_tool(
         pname = (
             providers[img_route.provider_id].name if img_route.provider_id in providers else f"#{img_route.provider_id}"
         )
+        precise = routes.get("image_precise")
+        precise_note = f"精细：{precise.model}" if precise else "精细路由未配置"
         return (
             "ready",
             "画图路由就绪",
-            f"使用 {pname} / {img_route.model}（参考图上限 {t.generate_image_max_references} 张）",
+            f"快速 / 默认：{pname} / {img_route.model}；{precise_note}"
+            f"（参考图上限 {t.generate_image_max_references} 张）",
         )
 
     if spec.id == "sandbox":
         if not APP_CONFIG.sandbox_token:
             return "unconfigured", "未部署沙盒", "需配置环境变量 YGG_SANDBOX_TOKEN 启用工作区后端"
         if not t.sandbox_enabled:
-            return "disabled", "总开关已关闭", "tools.sandbox_enabled 为 false，所有频道均不挂载工作区"
-        notes = [f"全局上限 {t.sandbox_max_workspaces} 个 / 每频道 {t.sandbox_max_workspaces_per_channel} 个"]
+            return "disabled", "总开关已关闭", "tools.sandbox_enabled 为 false，所有群均不挂载工作区"
+        notes = [f"全局上限 {t.sandbox_max_workspaces} 个 / 每群 {t.sandbox_max_workspaces_per_group} 个"]
         if APP_CONFIG.sandbox_link_domain:
             notes.append("支持公开链接")
         if t.sandbox_delegate and APP_CONFIG.relay_url and "agent" in routes:
@@ -698,7 +727,7 @@ async def _load_tools_overview() -> ToolsOverviewOut:
 
     global_val = dict(global_row.value) if global_row and isinstance(global_row.value, dict) else {}
     secrets_val = dict(secrets_row.value) if secrets_row and isinstance(secrets_row.value, dict) else {}
-    effective = merge_settings(global_val)
+    effective = effective_settings(global_val, None)
     defaults = Settings()
 
     providers = {p.id: _provider_info(p) for p in provider_rows}
@@ -759,7 +788,7 @@ async def _load_skills_overview() -> SkillsOverviewOut:
 
     global_val = dict(global_row.value) if global_row and isinstance(global_row.value, dict) else {}
     skills_val = dict(skills_row.value) if skills_row and isinstance(skills_row.value, dict) else {}
-    effective = merge_settings(global_val)
+    effective = effective_settings(global_val, None)
     defaults = Settings()
 
     eff_tools = effective.tools.model_dump(mode="json")
@@ -800,13 +829,13 @@ async def _load_skills_overview() -> SkillsOverviewOut:
 def _save_global_tools_patch(existing_global: dict[str, Any], tools_patch: dict[str, Any]) -> dict[str, Any]:
     """Merge ``tools_patch`` into global settings, validate via ``Settings``, and return clean sparse doc."""
     base_defaults = Settings().model_dump(mode="json")
-    merged = merge_settings(existing_global).model_dump(mode="json")
+    merged = effective_settings(existing_global, None).model_dump(mode="json")
     merged_tools = dict(merged["tools"])
     merged_tools.update(tools_patch)
     merged["tools"] = merged_tools
     sparse = _sparse_diff(merged, base_defaults)
     clean_doc = sparse if isinstance(sparse, dict) else {}
-    settings_api.validate_layers(clean_doc, check=clean_doc)
+    settings_api.validate_doc(clean_doc, None)
     return clean_doc
 
 
@@ -877,7 +906,7 @@ async def update_tool_config(tool_id: ToolName, body: ToolConfigPatchIn, actor: 
     async with change(actor, "tools", "update", tool_id) as c:
         global_row = await c.session.get(SettingsDoc, "global")
         existing_global = dict(global_row.value) if global_row and isinstance(global_row.value, dict) else {}
-        effective = merge_settings(existing_global)
+        effective = effective_settings(existing_global, None)
 
         patch: dict[str, Any] = dict(body.params)
         if body.enabled is not None:
@@ -941,7 +970,7 @@ async def test_provenance_tool(body: ProvenanceTestIn) -> ProvenanceTestOut:
 
     global_val = dict(global_row.value) if global_row and isinstance(global_row.value, dict) else {}
     secrets_val = dict(secrets_row.value) if secrets_row and isinstance(secrets_row.value, dict) else {}
-    effective = merge_settings(global_val)
+    effective = effective_settings(global_val, None)
     sec_raw = secrets_val.get("check_provenance")
     secret = _secret_info(sec_raw if isinstance(sec_raw, dict) else None)
     providers = {p.id: _provider_info(p) for p in provider_rows}
@@ -997,7 +1026,12 @@ async def test_provenance_tool(body: ProvenanceTestIn) -> ProvenanceTestOut:
             (
                 p
                 for p in providers.values()
-                if p.enabled and p.api_format == "openai" and p.api_key and "api.openai.com" in p.base_url.lower()
+                if (
+                    p.enabled
+                    and p.api_format in OPENAI_API_FORMATS
+                    and p.api_key
+                    and "api.openai.com" in p.base_url.lower()
+                )
             ),
             None,
         )
@@ -1063,7 +1097,7 @@ async def update_builtin_skill(skill_id: str, body: BuiltinSkillPatchIn, actor: 
     async with change(actor, "skills", "update_builtin", skill_id) as c:
         global_row = await c.session.get(SettingsDoc, "global")
         existing_global = dict(global_row.value) if global_row and isinstance(global_row.value, dict) else {}
-        effective = merge_settings(existing_global)
+        effective = effective_settings(existing_global, None)
 
         patch: dict[str, Any] = dict(body.params)
         if body.enabled is not None:

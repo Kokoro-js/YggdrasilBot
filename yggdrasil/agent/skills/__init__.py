@@ -2,8 +2,8 @@
 
 A skill is a pydantic-ai capability with ``defer_loading``: until the model calls the framework's ``load_capability``
 with its id, the instructions carry only its one-line description (the framework's catalog) and none of its tools or
-instructions. Built-in skills (``qq``, ``memory``) are enabled in ``tools.skills`` for group chat runs; dashboard-managed
-custom skills can target ``chat`` and/or ``tldr`` and optionally private chats.
+instructions. Built-in skills (``qq``, ``memory``) are enabled in ``tools.skills`` for group chat runs;
+dashboard-managed custom skills can target ``chat`` and/or ``tldr`` and optionally private chats.
 
 One more bundle is loaded the same way and needs no entry in ``tools.skills``, because ``tools.enabled`` already turns
 its tools on: ``draw``, the ``render_*`` / ``generate_image`` tools of a chat run.

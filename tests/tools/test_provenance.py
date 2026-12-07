@@ -9,7 +9,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
-from tests.support.kook import FakeKook
+from tests.support.qq import FakeQQ
 from yggdrasil.agent.deps import Deps, Handles
 from yggdrasil.agent.tools import attachments
 from yggdrasil.config import APP_CONFIG
@@ -27,8 +27,10 @@ from yggdrasil.transcript.notes import TraceNotes
 FAKE_PNG = b"\x89PNG\r\n\x1a\n-raw-original-bytes-with-c2pa"
 
 
-def _provider(pid: int, name: str, base_url: str, api_key: str | None = "sk-test") -> ProviderInfo:
-    return ProviderInfo(pid, name, base_url, api_key, {}, True, ("gpt-5",), "openai", {})
+def _provider(
+    pid: int, name: str, base_url: str, api_key: str | None = "sk-test", api_format: str = "openai"
+) -> ProviderInfo:
+    return ProviderInfo(pid, name, base_url, api_key, {}, True, ("gpt-5",), api_format, {})
 
 
 def test_resolve_provenance_endpoint_priority(
@@ -63,16 +65,17 @@ def test_resolve_provenance_endpoint_priority(
     assert resolve_provenance_endpoint() == ("https://custom.example.com/v1", "sk-custom", {"X-Org": "acme"})
     assert describe_provenance_source().mode == "custom"
 
-    # 3. Auto-detect official api.openai.com provider when standalone secret is disabled
-    snapshot(
-        providers={
-            1: _provider(1, "OpenRouter", "https://openrouter.ai/api/v1", "sk-or"),
-            2: _provider(2, "OpenAI Official", "https://api.openai.com/v1", "sk-official"),
-        },
-        tool_secrets={"check_provenance": ToolSecretInfo(enabled=False, api_key="sk-custom")},
-    )
-    assert resolve_provenance_endpoint()[:2] == ("https://api.openai.com/v1", "sk-official")
-    assert describe_provenance_source().mode == "auto_provider"
+    # 3. Auto-detect official api.openai.com provider when standalone secret is disabled (both OpenAI formats)
+    for fmt in ("openai", "openai_responses"):
+        snapshot(
+            providers={
+                1: _provider(1, "OpenRouter", "https://openrouter.ai/api/v1", "sk-or"),
+                2: _provider(2, "OpenAI Official", "https://api.openai.com/v1", "sk-official", api_format=fmt),
+            },
+            tool_secrets={"check_provenance": ToolSecretInfo(enabled=False, api_key="sk-custom")},
+        )
+        assert resolve_provenance_endpoint()[:2] == ("https://api.openai.com/v1", "sk-official")
+        assert describe_provenance_source().mode == "auto_provider"
 
     # 4. Fallback to OPENAI_API_KEY env var when no official provider is registered
     snapshot(providers={1: _provider(1, "OpenRouter", "https://openrouter.ai/api/v1", "sk-or")})
@@ -138,7 +141,9 @@ async def test_check_provenance_tool_uploads_raw_bytes_untouched(
     snapshot(providers={1: _provider(1, "OpenAI", "https://api.openai.com/v1", "sk-live")})
     uploaded: list[tuple[bytes, str]] = []
 
-    async def fake_media_bytes(_h: Any, _max_bytes: int, **_kw: Any) -> tuple[bytes, str]:
+    async def fake_media_bytes(
+        _qq: Any, _group_id: Any, _user_id: Any, _h: Any, _max_bytes: int, **_kw: Any
+    ) -> tuple[bytes, str]:
         return FAKE_PNG, "orig.png"
 
     async def fake_check(data: bytes, filename: str, **_kw: Any) -> Any:
@@ -157,10 +162,9 @@ async def test_check_provenance_tool_uploads_raw_bytes_untouched(
     key = handles.add("image", {"url": "https://img.kookapp.cn/orig.png", "name": "orig.png"})
     assert key == "img#1"
     deps = Deps(
-        kook=FakeKook(),
-        channel_id="ch-1",
-        guild_id="g-1",
-        user_id="u-1",
+        qq=FakeQQ(),
+        group_id=10001,
+        user_id=20001,
         settings=Settings(),
         handles=handles,
         task="chat",

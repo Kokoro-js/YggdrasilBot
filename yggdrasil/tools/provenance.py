@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import httpx
 
 from yggdrasil.config import APP_CONFIG
+from yggdrasil.llm.registry import OPENAI_API_FORMATS
 from yggdrasil.runtime import ProviderInfo, ToolSecretInfo, snapshot
 
 OPENAI_DEFAULT_BASE = "https://api.openai.com/v1"
@@ -130,7 +131,7 @@ def describe_provenance_source(
         )
 
     for p in snapshot().providers.values():
-        if p.enabled and p.api_format == "openai" and p.api_key and _is_official_openai(p.base_url):
+        if p.enabled and p.api_format in OPENAI_API_FORMATS and p.api_key and _is_official_openai(p.base_url):
             return ProvenanceSourceStatus(
                 mode="auto_provider",
                 configured=True,
@@ -183,7 +184,7 @@ def resolve_provenance_endpoint(
         return base, sec.api_key, dict(sec.headers)
 
     for p in snapshot().providers.values():
-        if p.enabled and p.api_format == "openai" and p.api_key and _is_official_openai(p.base_url):
+        if p.enabled and p.api_format in OPENAI_API_FORMATS and p.api_key and _is_official_openai(p.base_url):
             return p.base_url.rstrip("/"), p.api_key, dict(p.headers)
 
     if APP_CONFIG.openai_api_key.strip():

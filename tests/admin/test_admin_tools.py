@@ -123,7 +123,7 @@ async def test_tools_overview_and_per_tool_config_updates(
     assert resp.status_code == 200, resp.text
     body = resp.json()
     items = {i["id"]: i for i in body["items"]}
-    assert len(items) == 17
+    assert len(items) == 18
     assert items["check_provenance"]["status"] == "ready"
     assert "OpenAI Official" in items["check_provenance"]["status_label"]
     assert items["web_search"]["status"] == "ready"
@@ -215,18 +215,18 @@ async def test_skills_builtin_and_custom_crud(
     resp = await client.get("/api/skills")
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert [b["id"] for b in data["builtin"]] == ["kook", "stickers"]
+    assert [b["id"] for b in data["builtin"]] == ["qq", "memory"]
     assert data["custom"] == []
 
-    # 2. Update built-in kook skill params & extra instructions
+    # 2. Update built-in qq skill enabled flag & extra instructions
     upd_b = await client.put(
-        "/api/skills/builtin/kook",
-        json={"params": {"kook_upload_max_mb": 15, "kook_pinned_shown": 8}, "extra_instructions": "保持简洁。"},
+        "/api/skills/builtin/qq",
+        json={"enabled": True, "extra_instructions": "保持简洁。"},
     )
     assert upd_b.status_code == 200, upd_b.text
-    kook_item = next(b for b in upd_b.json()["builtin"] if b["id"] == "kook")
-    assert kook_item["params"]["kook_upload_max_mb"] == 15
-    assert kook_item["extra_instructions"] == "保持简洁。"
+    qq_item = next(b for b in upd_b.json()["builtin"] if b["id"] == "qq")
+    assert qq_item["enabled"] is True
+    assert qq_item["extra_instructions"] == "保持简洁。"
 
     # 3. Create custom skill
     create_resp = await client.post(
@@ -249,7 +249,7 @@ async def test_skills_builtin_and_custom_crud(
     # Duplicate or builtin-colliding or invalid IDs are rejected
     dup = await client.post("/api/skills/custom", json=create_resp.json())
     assert dup.status_code == 409
-    clash = await client.post("/api/skills/custom", json={**create_resp.json(), "id": "kook"})
+    clash = await client.post("/api/skills/custom", json={**create_resp.json(), "id": "qq"})
     assert clash.status_code == 409
     bad_id = await client.post("/api/skills/custom", json={**create_resp.json(), "id": "bad:id"})
     assert bad_id.status_code == 422

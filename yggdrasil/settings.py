@@ -9,6 +9,27 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
+ToolName = Literal[
+    "read_url",
+    "web_search",
+    "read_x",
+    "search_x",
+    "read_file",
+    "view_image",
+    "expand_forward",
+    "check_provenance",
+    "search_history",
+    "get_messages_around",
+    "recent_chat",
+    "lookup_glossary",
+    "get_profile",
+    "render_mermaid",
+    "render_markdown",
+    "render_html",
+    "generate_image",
+    "sandbox",
+]
+
 
 class PersonaSettings(BaseModel):
     name: str = Field(default="尤克特拉希尔", description="bot 的名字，出现在提示词里")

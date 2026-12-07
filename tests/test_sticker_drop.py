@@ -21,6 +21,7 @@ from yggdrasil.db.models import MemoryVector, Message, Sticker, StickerBlob, Sti
 from yggdrasil.db.session import get_session
 from yggdrasil.ingest.writer import IncomingMessage
 from yggdrasil.llm import registry
+from yggdrasil.llm.decisions import Answer, ChoiceAnswer, ChoiceQuestion, PredicateAnswer, RefusalAnswer
 from yggdrasil.qq import client as qq_client
 from yggdrasil.qq.model import Login, QQError
 from yggdrasil.runtime import GroupInfo, Route, Snapshot
@@ -104,11 +105,17 @@ def decisions(monkeypatch: pytest.MonkeyPatch) -> Decisions:
     return made
 
 
-def _answers(fit: float, choice: str) -> dict[str, Any]:
+def _answers(fit: float, choice: str) -> dict[str, Answer]:
     return {
-        "fit": {"type": "noul", "noul": fit},
-        "pick": {"type": "choice", "choice": choice, "confidence": 0.8, "probabilities": {choice: 0.9}},
+        "fit": PredicateAnswer(probability=fit),
+        "pick": ChoiceAnswer(choice=choice, confidence=0.8, probabilities={choice: 0.9}),
     }
+
+
+def _candidate_keys(request: dict[str, Any]) -> list[str]:
+    pick = request["questions"]["pick"]
+    assert isinstance(pick, ChoiceQuestion)
+    return [k for k in pick.choices if k != "skip"]
 
 
 def _install(snapshot: Callable[..., Snapshot], **sticker_drop: Any) -> None:
@@ -145,7 +152,7 @@ async def test_a_fitting_moment_queues_a_pick_within_the_gap_and_the_daily_cap(
     assert (first.outcome, first.sticker_id) == ("sent", stickers[0])
     [request] = decisions.requests
     # not the disabled one, nor the one flagged unsafe
-    assert sorted(request["questions"]["pick"]["criteria"]) == sorted(f"s{i}" for i in stickers[:3])
+    assert sorted(_candidate_keys(request)) == sorted(f"s{i}" for i in stickers[:3])
     assert "哈哈哈笑死" in request["state"]["群聊最近的消息"]
 
     assert (await drop.maybe_drop(GROUP, now=NOW + timedelta(minutes=10))).outcome == "gap"
@@ -183,7 +190,7 @@ async def test_the_candidates_are_the_stickers_nearest_to_the_chat_less_the_ones
         await insert_message(GROUP, "笑死", sent_at=NOW + timedelta(minutes=minute, seconds=-30))
         decisions.answers.append(answers)
         await drop.maybe_drop(GROUP, now=NOW + timedelta(minutes=minute), rng=random.Random(seed))
-        return list(decisions.requests[-1]["questions"]["pick"]["criteria"])
+        return _candidate_keys(decisions.requests[-1])
 
     assert await offered(0, _answers(0.9, f"s{near}"), seed=0) == [f"s{near}", f"s{mid}"]  # nearest first; sent
     # Sent once this week, it stays in with probability 0.2: seed 0 draws 0.84 first (out), seed 1 draws 0.13 (in).
@@ -206,7 +213,7 @@ async def test_without_usable_vectors_the_candidates_are_the_weighted_sample(
         await insert_message(GROUP, "笑死", sent_at=NOW + timedelta(minutes=minute, seconds=-30))
         decisions.answers.append(_answers(0.9, f"s{stickers[0]}"))
         await drop.maybe_drop(GROUP, now=NOW + timedelta(minutes=minute))
-        return set(decisions.requests[-1]["questions"]["pick"]["criteria"])
+        return set(_candidate_keys(decisions.requests[-1]))
 
     sendable = {f"s{i}" for i in stickers[:3]}
     first = await offered(0)  # no sticker has a vector yet
@@ -255,7 +262,7 @@ async def test_a_decision_waits_for_enough_new_messages_from_members(
     ("answers", "outcome"),
     [
         (_answers(0.3, "s0"), "unfit"),
-        ({"fit": {"type": "refusal"}, "pick": {"type": "refusal"}}, "refused"),
+        ({"fit": RefusalAnswer(), "pick": RefusalAnswer()}, "refused"),
         (_answers(0.9, "s999999999"), "refused"),  # not one of the candidates
     ],
 )

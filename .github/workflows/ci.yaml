@@ -17,10 +17,10 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE: ghcr.io/fywinds/yggdrasil-bot
-  SANDBOX_IMAGE: ghcr.io/fywinds/yggdrasil-sandbox
-  RENDER_IMAGE: ghcr.io/fywinds/yggdrasil-render
-  BROWSER_IMAGE: ghcr.io/fywinds/yggdrasil-browser
+  IMAGE: ghcr.io/kokoro-js/yggdrasil-bot
+  SANDBOX_IMAGE: ghcr.io/kokoro-js/yggdrasil-sandbox
+  RENDER_IMAGE: ghcr.io/kokoro-js/yggdrasil-render
+  BROWSER_IMAGE: ghcr.io/kokoro-js/yggdrasil-browser
 
 jobs:
   check:
