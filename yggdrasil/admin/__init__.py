@@ -109,5 +109,7 @@ def mount(app: FastAPI) -> None:
     Call after the OneBot adapter registered its routes: the SPA catch-all is a GET
     route added last, so it never shadows earlier routes or websockets.
     """
+    if APP_CONFIG.auth_disabled:
+        LOGGER.warning("YGG_AUTH_DISABLED=true: dashboard authentication is disabled (use on trusted LAN/VPN only)")
     app.mount("/api", build_api())
     _mount_spa(app, Path(APP_CONFIG.web_dist))
