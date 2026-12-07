@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import UsageLimits
 
@@ -35,11 +35,13 @@ class Script:
         self.offered: list[set[str]] = []
         self.instructions: list[str] = []
         self.returned: list[Any] = []
+        self.prompts: list[str] = []
 
     def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         self.offered.append({t.name for t in info.function_tools})
         self.instructions.append(info.instructions or "")
         self.returned += [p.content for p in messages[-1].parts if isinstance(p, ToolReturnPart)]
+        self.prompts.append("\n".join(str(p.content) for p in messages[-1].parts if isinstance(p, UserPromptPart)))
         return ModelResponse(parts=[self.turns.pop(0)])
 
 
@@ -64,9 +66,8 @@ async def test_chat_offers_the_picture_tools_only_after_the_model_loads_them() -
     assert script.offered[0] == {"read_url", "load_capability"}
     assert "按群友的描述画图" in script.instructions[0]  # the catalog line says what loading it is for
     assert script.offered[1] >= {*RENDER, "generate_image"}
-    [loaded] = script.returned
-    assert "render_markdown" in loaded["instructions"]
-    assert "generate_image" in loaded["instructions"]
+    assert "render_markdown" in script.prompts[1]
+    assert "generate_image" in script.prompts[1]
 
 
 async def test_the_skill_says_nothing_about_a_tool_the_group_has_off() -> None:
@@ -75,7 +76,7 @@ async def test_the_skill_says_nothing_about_a_tool_the_group_has_off() -> None:
 
     assert "画图、改图" not in script.instructions[0]
     assert "generate_image" not in script.offered[1]
-    assert "generate_image" not in script.returned[0]["instructions"]
+    assert "generate_image" not in script.prompts[1]
 
 
 async def test_a_chat_run_without_picture_tools_and_a_tldr_run_have_no_skill() -> None:

@@ -143,7 +143,9 @@ def main() -> None:
     p.add_argument("name")
     p.add_argument("base_url", help="including /v1")
     p.add_argument("--key-env", help="environment variable holding the API key")
-    p.add_argument("--format", choices=["openai", "openai_responses", "anthropic"], default="openai", help="chat wire format")
+    p.add_argument(
+        "--format", choices=["openai", "openai_responses", "anthropic"], default="openai", help="chat wire format"
+    )
     p.set_defaults(fn=provider_add)
 
     p = sub.add_parser("provider-refresh", help="fetch /models for a provider")

@@ -383,9 +383,9 @@ async def test_both_image_tiers_send_animation_intact(snapshot, monkeypatch, gen
         return ImageVerdict(True)
 
     monkeypatch.setattr(images, "check_image", safe)
-    kook = FakeKook(bot_id="10000")
+    qq = _qq()
     result = await images.generate_image(
-        _ctx(kook, moderated=True),
+        _ctx(qq, moderated=True),
         "循环眨眼",
         variant=variant,
         output_format="gif",
@@ -400,24 +400,26 @@ async def test_both_image_tiers_send_animation_intact(snapshot, monkeypatch, gen
     assert body["frame_duration_ms"] == 120
     assert body["size"] == "768x432"
     assert checked == [animation]
-    assert kook.uploaded[0][0].endswith(".gif")
-    assert kook.uploaded[0][1] == animation
-    with Image.open(io.BytesIO(kook.uploaded[0][1])) as sent:
+    [message] = _sent(qq)
+    image_seg = next(seg for seg in message if seg["type"] == "image")
+    sent_bytes = base64.b64decode(image_seg["data"]["uri"].removeprefix("base64://"))
+    assert sent_bytes == animation
+    with Image.open(io.BytesIO(sent_bytes)) as sent:
         assert getattr(sent, "n_frames", 1) == 2
         assert sent.info["loop"] == 2
         assert sent.info["duration"] == 120
         sent.seek(1)
         assert sent.info["duration"] == 240
-    assert "图已经发到频道" in str(result)
+    assert "图已经发到群里" in str(result)
 
 
 async def test_precise_request_does_not_silently_use_fast_route(upstream):
-    kook = FakeKook(bot_id="10000")
-    result = await images.generate_image(_ctx(kook), "用 Sunburst 精修", variant="precise")
+    qq = _qq()
+    result = await images.generate_image(_ctx(qq), "用 Sunburst 精修", variant="precise")
     assert "工具不可用" in str(result)
     assert "image_precise" in str(result)
     assert upstream.seen == []
-    assert kook.uploaded == []
+    assert _sent(qq) == []
 
 
 async def test_gif_reference_edit_uses_native_frame_options(snapshot):
@@ -453,7 +455,7 @@ async def test_gif_reference_edit_uses_native_frame_options(snapshot):
 async def test_tool_tells_chat_model_which_tiers_are_configured(upstream):
     from yggdrasil.agent.tools import tools_for
 
-    definition = await tools_for(["generate_image"])[0].prepare_tool_def(_ctx(FakeKook(bot_id="10000")))
+    definition = await tools_for(["generate_image"])[0].prepare_tool_def(_ctx(_qq()))
     assert definition is not None
     assert definition.description is not None
     assert f"fast={MODEL}" in definition.description

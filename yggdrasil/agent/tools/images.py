@@ -243,10 +243,11 @@ async def generate_image(
     prompt 写清画面内容、风格、构图和图里要出现的文字；用户说得简单时按他的意思补全细节，不要改变意图。
     references 是参考图（最多 4 张）：img#N 句柄、图片格式的 file#N，或聊天记录里的消息编号 #N（有多张时 #N/2 取第 2
     张）；“把这张图改成……”时传被引用的那张。aspect_ratio 是画幅，用户没要求就用 auto。text 是随图发的一句话，可以留空。
-    variant: fast 用快速画图路由，precise 用精细路由；用户明确指定快/精细时优先遵从，精细路由已配置时，密集文字、复杂排版、
-    需要精确保留细节的改图选 precise；仅配置 fast 时普通请求用 fast，用户明确要求 precise 而不可用时说明情况不自行降档。
-    用户要求动图、动画或循环 GIF 时 output_format="gif"，在 prompt 描述动作与循环；frame_count（2–16）和
-    frame_duration_ms（20–2000）只用于 GIF。生成要几十秒。发出后没有别的要说就选 mode=done，不要在合并转发里再描述这张图。"""
+    variant: fast 用快速画图路由，precise 用精细路由；用户明确指定快/精细时优先遵从。精细路由已配置时，
+    密集文字、复杂排版、需要精确保留细节的改图选 precise；仅配置 fast 时普通请求用 fast，
+    用户明确要求 precise 而不可用时说明情况不自行降档。用户要求动图、动画或循环 GIF 时 output_format="gif"，
+    在 prompt 描述动作与循环；frame_count（2–16）和 frame_duration_ms（20–2000）只用于 GIF。
+    生成要几十秒。发出后没有别的要说就选 mode=done，不要在合并转发里再描述这张图。"""
     deps = ctx.deps
     if len(references or []) > MAX_REFERENCES:
         raise ToolError(f"参考图最多 {MAX_REFERENCES} 张")

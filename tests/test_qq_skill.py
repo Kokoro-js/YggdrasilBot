@@ -8,7 +8,14 @@ from uuid import uuid4
 
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.workspaces import FileEntry
@@ -96,7 +103,8 @@ async def test_once_loaded_the_model_can_call_its_tools() -> None:
     deps = _deps(FakeQQ())
     await _agent(script, ["qq"]).run("把群头像发我看看", deps=deps)
 
-    assert script.returned(1, "load_capability") == [{"instructions": qq_skill.INSTRUCTIONS}]
+    injected = "\n".join(str(p.content) for p in script.seen[1][-1].parts if isinstance(p, UserPromptPart))
+    assert qq_skill.INSTRUCTIONS in injected
     assert script.tools[1].keys() >= QQ_TOOLS
     assert script.returned(2, "get_avatar") == ["本群的头像：img#1"]
     avatar = deps.handles.get("img#1")

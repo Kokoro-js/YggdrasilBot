@@ -488,7 +488,7 @@ def _openai_config() -> dict[str, Any]:
 
 async def _openai_token(job_id: str = "job-oai", **kw: int) -> str:
     args: dict[str, Any] = {"max_input_tokens": 1_000_000, "max_output_tokens": 100_000, "ttl_s": 600, **kw}
-    return await issue_token(channel_id="ch-10001", job_id=job_id, models=[OPENAI_MODEL], **args)
+    return await issue_token(group_id=10001, job_id=job_id, models=[OPENAI_MODEL], **args)
 
 
 async def test_openai_stream_passes_through_injects_usage_and_records_usage(

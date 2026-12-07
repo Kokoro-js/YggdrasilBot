@@ -49,13 +49,10 @@ POLL_S = 2
 # Short lines and criteria keep the request under ~32 KB of text, past which Jev switches to a slower, less accurate
 # long-context mode (UTF-8 Chinese is 3 bytes a character).
 LINE_MAX_CHARS = 80
-<<<<<<< HEAD
 # How much of the chat the candidates are retrieved for: the fit question is about "the last few messages" too.
 QUERY_MESSAGES = 8
-=======
 # Decisions allows 255 choices; reserve one for the explicit skip option.
 MAX_CANDIDATES = 254
->>>>>>> d4aab2b (fix(stickers): reserve a decision option for skipping)
 
 
 def sent_key(group_id: int) -> str:

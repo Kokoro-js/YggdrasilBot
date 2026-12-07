@@ -81,8 +81,8 @@ async def test_decisions_protocols_preserve_sticker_outcome(snapshot, base, para
     assert result.input_tokens == 12
     assert result.cost == 0.01
     assert result.model == "gw/decision-model"
-    assert drop._judge("ch", result.answers, 42, 0.8, 1, random.Random()).outcome == "sent"
-    assert drop._judge("ch", result.answers, 42, 0.99, 1, random.Random()).outcome == "unfit"
+    assert drop._judge(10001, result.answers, 42, 0.8, 1, random.Random()).outcome == "sent"
+    assert drop._judge(10001, result.answers, 42, 0.99, 1, random.Random()).outcome == "unfit"
 
 
 @pytest.mark.parametrize(
@@ -114,7 +114,7 @@ async def test_refusals_preserve_no_send(snapshot):
     )
     async with upstream.client() as client:
         result = await registry.decide("sticker_pick", STATE, QUESTIONS, client=client)
-    assert drop._judge("ch", result.answers, None, 0.8, 1, random.Random()).outcome == "refused"
+    assert drop._judge(10001, result.answers, None, 0.8, 1, random.Random()).outcome == "refused"
 
 
 @pytest.mark.parametrize(
@@ -171,7 +171,7 @@ def test_sticker_skip_is_a_business_option():
     assert isinstance(pick, ChoiceQuestion)
     assert pick.choices == {"s42": "笑；适合：玩梗", "skip": "没有适合当前聊天的表情包，不发送"}
     answers = {"fit": PredicateAnswer(probability=0.99), "pick": ChoiceAnswer(choice="skip")}
-    assert drop._judge("ch", answers, None, 0.8, 1, random.Random()).outcome == "unfit"
+    assert drop._judge(10001, answers, None, 0.8, 1, random.Random()).outcome == "unfit"
 
 
 @pytest.mark.parametrize("api", ["openai", "openrouter"])
