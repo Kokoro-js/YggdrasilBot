@@ -71,7 +71,7 @@ def _display(incoming: Incoming) -> QQContextDisplay:
     return QQContextDisplay(trigger=snapshot_of(incoming), quoted=quoted, blocks=blocks)
 
 
-def _prompt(instruction: str, quoted: QuotedMessage | None, nonce: str) -> str:
+def _prompt(instruction: str, quoted: QuotedMessage | None, nonce: str, *, now: str = "") -> str:
     def block(tag: str, body: str) -> str:
         return f"<{tag}-{nonce}>\n{body.replace(nonce, '*' * len(nonce))}\n</{tag}-{nonce}>"
 
@@ -79,6 +79,8 @@ def _prompt(instruction: str, quoted: QuotedMessage | None, nonce: str) -> str:
     if quoted is not None:
         parts.append(block("被引用的消息", ("（你自己发的）" if quoted.is_self else "") + quoted.text))
     parts.append(block("指令", instruction.strip()))
+    current_time = now or datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %A")
+    parts.append(f"现在是 {current_time}（北京时间），以这个时间为准。")
     return "\n\n".join(parts)
 
 
@@ -118,7 +120,6 @@ async def run_ops(qq: QQ, incoming: Incoming, instruction: str) -> Outcome:
                 deps_type=OpsDeps,
                 instructions=render(
                     "ops_system",
-                    now=datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %A"),
                     where=f"群「{group.name if group else ''}」（{group_id}）" if group_id is not None else "私聊",
                     in_group=group_id is not None,
                     protocol=qq.protocol,

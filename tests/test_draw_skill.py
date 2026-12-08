@@ -17,7 +17,11 @@ from yggdrasil.agent.schema import PLAIN_MAX_CHARS, PLAIN_MAX_IMAGES, BotReply, 
 from yggdrasil.agent.skills import draw, skills_for
 from yggdrasil.agent.tools import tools_for
 from yggdrasil.llm.registry import ResolvedModel
+from yggdrasil.ops import agent as ops_agent
 from yggdrasil.pipeline import invoke
+from yggdrasil.pipeline.prompt import instructions, nonce_note
+from yggdrasil.prompts import render
+from yggdrasil.runtime import GroupInfo
 from yggdrasil.settings import Settings
 from yggdrasil.triggers.index import Resolved
 
@@ -148,3 +152,64 @@ async def test_what_a_model_writes_before_its_json_answer_is_dropped(turns: list
 
     assert result.output == BotReply(mode="plain", sections=[Section(content="四")])
     assert result.usage.requests == requests
+
+
+async def test_prompt_prefix_keeps_static_rules_before_group_context_and_nonce(snapshot) -> None:
+    g1, g2 = fresh_group(), fresh_group()
+    snapshot(
+        groups={
+            g1: GroupInfo(g1, "大厅群", True, {}),
+            g2: GroupInfo(g2, "技术群", True, {}),
+        },
+    )
+    settings = Settings()
+    p1 = instructions("chat", settings, g1, tools=["web_search"], sandbox=None, draw=False, report=False, nonce="aaa")
+    p2 = instructions("chat", settings, g1, tools=["web_search"], sandbox=None, draw=False, report=False, nonce="bbb")
+    assert p1 == p2
+    assert "aaa" not in p1
+    assert "北京时间" not in p1.splitlines()[0]
+
+    p_other = instructions(
+        "chat", settings, g2, tools=["web_search"], sandbox=None, draw=False, report=False, nonce="ccc"
+    )
+    marker = "## 当前群聊"
+    assert p1.split(marker, 1)[0] == p_other.split(marker, 1)[0]
+    assert "大厅群" in p1.split(marker, 1)[1]
+    assert "技术群" in p_other.split(marker, 1)[1]
+
+    tldr1 = instructions("tldr", settings, g1, tools=["read_url"], sandbox=None, draw=False, report=False, nonce="aaa")
+    tldr2 = instructions("tldr", settings, g2, tools=["read_url"], sandbox=None, draw=False, report=False, nonce="bbb")
+    assert "北京时间" not in tldr1.splitlines()[0]
+    assert tldr1.split(marker, 1)[0] == tldr2.split(marker, 1)[0]
+    assert "大厅群" in tldr1.split(marker, 1)[1]
+    assert "技术群" in tldr2.split(marker, 1)[1]
+
+    told: list[str] = []
+
+    def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        told.append(info.instructions or "")
+        return ModelResponse(parts=[TextPart('{"mode": "plain", "sections": [{"content": "好"}]}')])
+
+    resolved = ResolvedModel("chat", FunctionModel(respond), {}, UsageLimits(), "test", prompted=True)
+    m = incoming("hi", group_id=GROUP, user_id=ALICE, self_id=SELF, to_me=True)
+    inv = invoke.Invocator(FakeQQ(self_id=SELF), m, CHAT, "chat", "", settings, GROUP)
+    agent = inv._agent(resolved, tools=[], capabilities=[], instructions=p1, nonce="deadbe")  # pyright: ignore[reportPrivateUsage]
+    await agent.run("hi", deps=run_ctx().deps)
+    full = told[0]
+    assert full.index(marker) < full.index(reply_format()) < full.index(nonce_note("deadbe"))
+
+    ops = render(
+        "ops_system",
+        where=f"群「大厅群」（{g1}）",
+        in_group=True,
+        protocol="milky",
+        nonce="ops123",
+    )
+    assert "北京时间" not in ops.splitlines()[0]
+    assert ops.index("## 输出") < ops.index("## 当前上下文") < ops.index("ops123")
+
+    ops_prompt = ops_agent._prompt("查一下", None, "opsabc", now="2026-12-07 16:00 Monday")  # pyright: ignore[reportPrivateUsage]
+    assert (
+        ops_prompt
+        == "<指令-opsabc>\n查一下\n</指令-opsabc>\n\n现在是 2026-12-07 16:00 Monday（北京时间），以这个时间为准。"
+    )

@@ -26,7 +26,7 @@ from yggdrasil.llm.streaming import RunStats
 from yggdrasil.people import member_label
 from yggdrasil.pipeline import ratelimit
 from yggdrasil.pipeline.invoke import Invocator
-from yggdrasil.pipeline.prompt import instructions, workspace_rules
+from yggdrasil.pipeline.prompt import instructions, now_text, workspace_rules
 from yggdrasil.qq import client as qq_client
 from yggdrasil.qq.client import QQ
 from yggdrasil.runtime import snapshot
@@ -151,7 +151,7 @@ class ReportInvocator(Invocator):
         image_notes = await self._attach_images(deps)
         nonce = secrets.token_hex(3)
         requester = await member_label(self.group_id, self.user_id)
-        prompt = build_prompt(job, nonce=nonce, requester=requester, image_notes=image_notes)
+        prompt = build_prompt(job, nonce=nonce, requester=requester, image_notes=image_notes, now=now_text())
         agent = self._agent(
             resolved_model,
             tools=tools_for(upfront) + suite.tools,
@@ -166,6 +166,7 @@ class ReportInvocator(Invocator):
                 report=True,
                 nonce=nonce,
             ),
+            nonce=nonce,
         )
         mod_text = f"{job.request_text}\n{job.result[:4000]}"
         return await self._execute(agent, prompt, deps, resolved_model, mod_text)
@@ -229,7 +230,7 @@ class ReportInvocator(Invocator):
         await super().deliver(reply)
 
 
-def build_prompt(job: Job, *, nonce: str, requester: str, image_notes: list[str]) -> str:
+def build_prompt(job: Job, *, nonce: str, requester: str, image_notes: list[str], now: str = "") -> str:
     """The report's user prompt: the job and its outcome as data blocks."""
 
     def block(tag: str, body: str) -> str:
@@ -264,7 +265,7 @@ def build_prompt(job: Job, *, nonce: str, requester: str, image_notes: list[str]
     if job.links:
         parts.append(block("公开链接", "\n".join(f"{x.get('url')}（端口 {x.get('port')}）" for x in job.links)))
     attached = len(job.images) - len(image_notes) if job.images else 0
-    notes = []
+    notes = [f"现在是 {now or now_text()}（北京时间），以这个时间为准。"]
     if attached > 0:
         notes.append(f"任务给出的 {attached} 张图已经附在这次回复的合并转发里，正文不用再描述图里的内容。")
     notes += image_notes

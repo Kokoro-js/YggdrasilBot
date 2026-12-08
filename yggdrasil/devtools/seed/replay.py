@@ -147,9 +147,12 @@ async def _prompt(run: Run, chat: Chat | None, trigger: Message | None, notes: T
             asker = QQMessage(user_id=run.user_id, sender_name=MEMBERS[run.user_id], segments=[text_segment(text)])
         notes.context = QQContextDisplay(trigger=asker, blocks=["请求"])
         instructions = render(
-            "ops_system", now=now, where=where, in_group=run.group_id is not None, protocol="milky", nonce=nonce
+            "ops_system", where=where, in_group=run.group_id is not None, protocol="milky", nonce=nonce
         )
-        return instructions, f'<请求-{nonce} 发送者="{who}">\n{text}\n</请求-{nonce}>'
+        return (
+            instructions,
+            f'<请求-{nonce} 发送者="{who}">\n{text}\n</请求-{nonce}>\n\n现在是 {now}（北京时间），以这个时间为准。',
+        )
     settings = Settings()
     tool_names = [t.__name__ for t in CHAT_TOOLS]
     if run.handler == "report":
@@ -169,6 +172,7 @@ async def _prompt(run: Run, chat: Chat | None, trigger: Message | None, notes: T
                 self_id=SELF,
                 bot_name=PERSONA,
                 request_text=request_text,
+                now=now,
             )
         notes.context = ctx.display
         prompt, nonce = ctx.prompt, ctx.nonce
@@ -176,12 +180,11 @@ async def _prompt(run: Run, chat: Chat | None, trigger: Message | None, notes: T
         f"{'chat' if run.handler == 'report' else run.handler}_system",
         persona=settings.persona,
         group_name=GROUPS.get(run.group_id or 0, "本群"),
-        now=now,
         tools=tool_names,
         sandbox=False,
         report=run.handler == "report",
         style=render("style_rules", draw=False),
-        data_rules=render("data_rules", nonce=nonce, me=self_label(PERSONA), sandbox=False),
+        data_rules=render("data_rules", me=self_label(PERSONA), sandbox=False),
     )
     return instructions, prompt
 

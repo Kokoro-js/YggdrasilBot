@@ -254,6 +254,7 @@ async def build_context(
     self_id: int,
     bot_name: str,
     request_text: str,
+    now: str = "",
     workspace: bool = False,
     recall: bool | None = None,
 ) -> BuiltContext:
@@ -392,6 +393,8 @@ async def build_context(
         blocks.add("关注点", f"{request_text}{trigger_suffix}", sender)
     else:
         blocks.add("请求", f"{request_text or trigger.text}{trigger_suffix}", sender)
+    current_time = now or datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %A")
+    blocks.note(f"现在是 {current_time}（北京时间），以这个时间为准。")
     if recall is not None:
         blocks.note(render("recall_note", allowed=recall))
     if bare_tldr and recent_ids:

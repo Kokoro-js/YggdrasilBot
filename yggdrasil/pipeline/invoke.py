@@ -40,7 +40,7 @@ from yggdrasil.moderation.guard import Verdict, moderate
 from yggdrasil.pipeline import ack as ack_mod
 from yggdrasil.pipeline import ratelimit, recalls, record, repeats
 from yggdrasil.pipeline import session as sessions
-from yggdrasil.pipeline.prompt import inline_images, instructions, now_text, workspace_rules
+from yggdrasil.pipeline.prompt import inline_images, instructions, nonce_note, now_text, workspace_rules
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import Incoming
 from yggdrasil.runtime import snapshot
@@ -305,6 +305,7 @@ class Invocator:
                 self_id=ident.self_id,
                 bot_name=persona,
                 request_text=self.request_text,
+                now=now_text(),
                 workspace=sandbox_on,
                 recall=recall,
             )
@@ -369,6 +370,7 @@ class Invocator:
             tools=tools_for(upfront) + action_tools() + suite.tools,
             capabilities=suite.capabilities + skills_for(skill_list, drawing),
             instructions=system,
+            nonce=ctx.nonce,
         )
         prompt = await inline_images(
             ctx, self.qq, self.group_id, self.user_id, route, self.settings.context.inline_images, self.notes
@@ -393,15 +395,21 @@ class Invocator:
         tools: list[Tool[Deps]],
         capabilities: list[AbstractCapability[Deps]],
         instructions: str,
+        nonce: str = "",
     ) -> Agent[Deps, BotReply]:
-        # A model that answers in text gets our description of the reply (shorter than pydantic-ai's JSON schema)
-        # after the instructions, not in them: a kept session's instructions then work with a later description.
+        # Static rules and group context come first, then reply_format() (static), and the per-request boundary
+        # nonce last so cross-request prompt caches hit up to the very end of the system prompt.
         prompted = resolved_model.prompted
+        inst_parts = [instructions]
+        if prompted:
+            inst_parts.append(reply_format())
+        if nonce:
+            inst_parts.append(nonce_note(nonce))
         agent = Agent(
             resolved_model.model,
             output_type=PromptedOutput(BotReply, template=False) if prompted else BotReply,
             deps_type=Deps,
-            instructions=[instructions, reply_format()] if prompted else instructions,
+            instructions=inst_parts if len(inst_parts) > 1 else instructions,
             tools=tools,
             # The recorder sees every call, the budget's skipped ones too; the skipped ones reach no other wrapper.
             capabilities=[self.recorder, self._budget(), ReplyRepair(), *capabilities],
