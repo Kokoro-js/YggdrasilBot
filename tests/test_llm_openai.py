@@ -251,3 +251,56 @@ async def test_openai_responses_provider_hits_responses_endpoint_with_tools_and_
     assert paths == ["/v1/responses", "/v1/responses"]
     assert bodies[0]["reasoning"]["effort"] == "medium"
     assert any(t.get("name") == "ping" for t in bodies[0]["tools"])
+
+
+def test_gemini_openai_profile_enables_cumulative_usage_and_omitted_reasoning() -> None:
+    profile = registry._openai_profile(  # pyright: ignore[reportPrivateUsage]
+        "google/gemini-2.5-pro", _provider("https://generativelanguage.googleapis.com/v1beta/openai"), False
+    )
+    assert profile.get("openai_chat_streaming_repeats_usage_totals") is True
+    assert profile.get("openai_chat_completion_tokens_omit_reasoning") is True
+
+
+async def test_gemini_stream_does_not_double_count_usage_and_counts_omitted_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gemini OpenAI-compat repeats cumulative usage on chunks and omits thinking tokens from completion_tokens."""
+    chunks = [
+        {
+            "id": "cmpl_g",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "gemini-2.5-pro",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "你好"}, "finish_reason": None}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 420},
+        },
+        {
+            "id": "cmpl_g",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "gemini-2.5-pro",
+            "choices": [{"index": 0, "delta": {"content": "世界"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 450},
+        },
+    ]
+    sse = "".join(f"data: {json.dumps(c, ensure_ascii=False)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+    def handle(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode())
+
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+    client = AsyncOpenAI(
+        api_key="k", base_url="https://generativelanguage.googleapis.com/v1beta/openai", http_client=http
+    )
+    monkeypatch.setattr(registry, "openai_client", lambda _p: client)
+    provider = _provider("https://generativelanguage.googleapis.com/v1beta/openai")
+    agent = Agent(registry._build_model("chat", "gemini-2.5-pro", provider, False))  # pyright: ignore[reportPrivateUsage]
+
+    from yggdrasil.llm.streaming import drain_events
+
+    result = await agent.run("hi", event_stream_handler=drain_events)
+    assert result.output == "你好世界"
+    usage = result.usage
+    assert usage.input_tokens == 100
+    assert usage.output_tokens == 350  # 50 completion + 300 thinking (450 - 100 - 50)
+    assert usage.output_reasoning_tokens == 300

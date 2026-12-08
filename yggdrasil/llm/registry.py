@@ -359,6 +359,16 @@ def _openai_profile(name: str, p: ProviderInfo, forced_tool_choice: bool) -> Mod
                 openai_chat_send_back_thinking_parts="field",
             ),
         )
+    if vendor == "google":
+        # Gemini's OpenAI-compatible stream repeats cumulative usage totals on chunks and reports thinking
+        # tokens in total_tokens instead of completion_tokens (matching pydantic-ai's OpenAIProvider defaults).
+        profile = merge_profile(
+            profile,
+            OpenAIModelProfile(
+                openai_chat_streaming_repeats_usage_totals=True,
+                openai_chat_completion_tokens_omit_reasoning=True,
+            ),
+        )
     if not forced_tool_choice:
         profile = merge_profile(profile, _NO_FORCED_TOOL_CHOICE)
     return profile

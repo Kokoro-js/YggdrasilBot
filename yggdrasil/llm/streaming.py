@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic_ai import RunContext
-from pydantic_ai.messages import AgentStreamEvent, ModelMessage
+from pydantic_ai.messages import AgentStreamEvent, ModelMessage, ThinkingPart
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
@@ -67,6 +67,16 @@ async def drain_events(_ctx: RunContext[Any], events: AsyncIterable[AgentStreamE
         pass
 
 
+def _has_streamed_thinking(response: StreamedResponse) -> bool:
+    """Whether the stream emitted visible thinking text/raw CoT (not merely an end-of-reasoning signature)."""
+    for part in response.get().parts:
+        if isinstance(part, ThinkingPart) and (
+            part.content or (part.provider_details and part.provider_details.get("raw_content"))
+        ):
+            return True
+    return False
+
+
 class MeteredModel(WrapperModel):
     """Records ``ygg.llm.ttft`` and ``ygg.llm.output_speed`` for each streamed request."""
 
@@ -92,7 +102,14 @@ class MeteredModel(WrapperModel):
         ttft = response.time_to_first_chunk(started)
         if ttft is None:
             return
-        stat = RequestStat(self._display, ttft, time.perf_counter() - started - ttft, response.usage.output_tokens or 0)
+        usage = response.usage
+        tokens = usage.output_tokens or 0
+        reasoning = usage.output_reasoning_tokens or usage.details.get("reasoning_tokens", 0)
+        if reasoning and not _has_streamed_thinking(response):
+            # When reasoning is not streamed (OpenAI Chat Completions, OpenAI Responses without summaries,
+            # Gemini OpenAI-compat), thinking latency lands in ttft and generating only spans visible output.
+            tokens = max(0, tokens - reasoning)
+        stat = RequestStat(self._display, ttft, time.perf_counter() - started - ttft, tokens)
         LLM_TTFT.record(ttft, self._attrs)
         if stat.measurable:
             LLM_OUTPUT_SPEED.record(stat.tokens / stat.generating, self._attrs)
