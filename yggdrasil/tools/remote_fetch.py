@@ -12,6 +12,7 @@ import httpx
 
 from yggdrasil.core.log import LOGGER
 from yggdrasil.runtime import SearchProviderInfo
+from yggdrasil.tools.net import outbound_client
 from yggdrasil.tools.search import reserve_quota
 from yggdrasil.tools.web import Extracted, RemoteFetch
 
@@ -47,7 +48,8 @@ async def deepseek_fetch(
     request.extensions["timeout"] = httpx.Timeout(_TIMEOUT).as_dict()
     try:
         if client is None:
-            async with httpx.AsyncClient() as own:
+            provider_proxy = str(provider.params.get("proxy") or "").strip() or None
+            async with outbound_client(target_url=str(request.url), proxy=provider_proxy) as own:
                 resp = await own.send(request)
         else:
             resp = await client.send(request)

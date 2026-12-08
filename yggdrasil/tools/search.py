@@ -19,6 +19,7 @@ from yggdrasil.core.telemetry import TRACER
 from yggdrasil.kv import redis_client
 from yggdrasil.runtime import SearchProviderInfo
 from yggdrasil.tools.errors import ToolError
+from yggdrasil.tools.net import outbound_client
 
 WEB_KINDS = ("searxng", "exa", "deepseek", "gemini")
 KINDS = (*WEB_KINDS, "x", "grok")
@@ -135,7 +136,8 @@ async def search_with(
     request.extensions["timeout"] = httpx.Timeout(_TIMEOUT).as_dict()
     try:
         if client is None:
-            async with httpx.AsyncClient() as own:
+            provider_proxy = str(p.params.get("proxy") or "").strip() or None
+            async with outbound_client(target_url=str(request.url), proxy=provider_proxy) as own:
                 response = await own.send(request)
         else:
             response = await client.send(request)
@@ -449,17 +451,22 @@ def _is_grounding_redirect(url: str) -> bool:
 
 
 async def _resolve_redirect(url: str, client: httpx.AsyncClient) -> str:
-    """Resolve Google's grounding redirect via HEAD (without touching the destination host); falls back to ``url``."""
+    """Resolve Google's grounding redirect via a header-only GET (no body read, no destination contact)."""
     try:
-        resp = await client.head(url, follow_redirects=False, timeout=_GEMINI_REDIRECT_TIMEOUT)
-        if resp.status_code == 405:
-            resp = await client.get(url, follow_redirects=False, timeout=_GEMINI_REDIRECT_TIMEOUT)
-    except httpx.HTTPError:
-        return url
-    if 300 <= resp.status_code < 400:
-        location = resp.headers.get("location")
-        if _is_web_url(location):
-            return location
+        async with client.stream(
+            "GET",
+            url,
+            follow_redirects=False,
+            timeout=_GEMINI_REDIRECT_TIMEOUT,
+            headers={"User-Agent": "Mozilla/5.0"},
+        ) as resp:
+            if 300 <= resp.status_code < 400:
+                location = resp.headers.get("location")
+                if _is_web_url(location):
+                    return location
+            LOGGER.warning("gemini grounding redirect returned HTTP {} without valid location", resp.status_code)
+    except httpx.HTTPError as exc:
+        LOGGER.warning("gemini grounding redirect failed: {!r}", exc)
     return url
 
 
@@ -491,10 +498,11 @@ async def _gemini_hits(
 ) -> list[SearchHit]:
     request = _gemini_request(p, query, time_range)
     request.extensions["timeout"] = httpx.Timeout(_GEMINI_TIMEOUT).as_dict()
+    provider_proxy = str(p.params.get("proxy") or "").strip() or None
 
-    async def _run(c: httpx.AsyncClient) -> list[SearchHit]:
+    async def _send_and_parse(api_client: httpx.AsyncClient) -> list[SearchHit]:
         try:
-            response = await c.send(request)
+            response = await api_client.send(request)
         except httpx.HTTPError as e:
             raise SearchBackendError(f"{type(e).__name__}: {e}") from e
         if response.status_code != 200:
@@ -504,13 +512,18 @@ async def _gemini_hits(
         except ValueError as e:
             raise SearchBackendError("response is not JSON") from e
         # Parse a few extra chunks before redirect resolution so deduplicated redirects don't leave fewer than n hits.
-        hits = parse_gemini(payload, n + 4)
-        return await _resolve_grounding_urls(hits, c, n)
+        return parse_gemini(payload, n + 4)
 
     if client is not None:
-        return await _run(client)
-    async with httpx.AsyncClient() as own:
-        return await _run(own)
+        hits = await _send_and_parse(client)
+        return await _resolve_grounding_urls(hits, client, n)
+
+    async with outbound_client(target_url=str(request.url), proxy=provider_proxy) as api_client:
+        hits = await _send_and_parse(api_client)
+    if not any(_is_grounding_redirect(h.url) for h in hits):
+        return hits[:n]
+    async with outbound_client(target_url=f"https://{_GEMINI_REDIRECT_HOST}/", proxy=provider_proxy) as redirect_client:
+        return await _resolve_grounding_urls(hits, redirect_client, n)
 
 
 # --- helpers -----------------------------------------------------------------

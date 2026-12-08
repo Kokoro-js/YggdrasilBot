@@ -18,6 +18,7 @@ The cluster NetworkPolicy egress rules are the second line of defence.
 
 import asyncio
 import ipaddress
+import os
 import re
 import socket
 import ssl
@@ -200,14 +201,26 @@ def _unique(addrs: Iterable[IPAddress]) -> list[IPAddress]:
     return list(dict.fromkeys(addrs))
 
 
-async def check_url(url: str) -> str:
+def _default_proxy(override: str | None = None) -> str | None:
+    """Outbound HTTP(S) proxy for untrusted fetches (keeps this module importable in the minimal browser image)."""
+    if override is not None:
+        return override.strip() or None
+    try:
+        from yggdrasil.tools.net import web_proxy
+    except ImportError:
+        return os.environ.get("YGG_WEB_PROXY", "").strip() or None
+    return web_proxy()
+
+
+async def check_url(url: str, *, proxy: str | None = None) -> str:
     """Validate a user-supplied URL and return it normalized (fragment dropped, numeric hosts canonical).
 
     Raises :class:`ToolError` for non-http(s) schemes, credentials, internal host names and
-    hosts resolving to any non-public address.
+    hosts resolving to any non-public address. When an admin-configured outbound proxy is active,
+    static host vetting still applies while DNS resolution is delegated to the proxy.
     """
     parsed, host, ip = _vet_static(_parse(url))
-    if ip is None:
+    if ip is None and not _default_proxy(proxy):
         await resolve_public(host, parsed.port or (443 if parsed.scheme == "https" else 80))
     return str(parsed)
 
@@ -251,10 +264,13 @@ class _GuardedBackend(httpcore.AsyncNetworkBackend):
 
 
 class GuardedTransport(httpx.AsyncHTTPTransport):
-    """httpx transport that vets every request URL and pins vetted IPs at connect time."""
+    """httpx transport that vets every request URL and pins vetted IPs at connect time (or routes via proxy)."""
 
-    def __init__(self, *, limits: httpx.Limits | None = None) -> None:
+    def __init__(self, *, limits: httpx.Limits | None = None, proxy: str | None = None) -> None:
         limits = limits or httpx.Limits(max_connections=20, max_keepalive_connections=5)
+        if proxy:
+            super().__init__(proxy=proxy, trust_env=False, limits=limits)
+            return
         super().__init__(trust_env=False, limits=limits)
         # httpx does not expose ``network_backend``; swap the pool it built for an equivalent guarded one.
         self._pool = httpcore.AsyncConnectionPool(
@@ -271,11 +287,15 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
 
 
 def guarded_client(
-    *, timeout: float = 20, headers: dict[str, str] | None = None, follow_redirects: bool = True
+    *,
+    timeout: float = 20,
+    headers: dict[str, str] | None = None,
+    follow_redirects: bool = True,
+    proxy: str | None = None,
 ) -> httpx.AsyncClient:
     """AsyncClient for untrusted URLs: every hop is SSRF-checked, at most :data:`MAX_REDIRECTS` redirects."""
     return httpx.AsyncClient(
-        transport=GuardedTransport(),
+        transport=GuardedTransport(proxy=_default_proxy(proxy)),
         follow_redirects=follow_redirects,
         max_redirects=MAX_REDIRECTS,
         timeout=timeout,
@@ -301,28 +321,43 @@ async def impersonated_stream(
     *,
     timeout: float = 20,  # noqa: ASYNC109 - per-request network timeout, not a cancel scope
     headers: dict[str, str] | None = None,
+    proxy: str | None = None,
 ) -> AsyncGenerator[GuardedResponse]:
-    """GET ``url`` with a Chrome-impersonating client; every hop is SSRF-checked and IP-pinned.
+    """GET ``url`` with a Chrome-impersonating client; every hop is SSRF-checked and IP-pinned (or routed via proxy).
 
     Raises :class:`ToolError` for unsafe hops or more than :data:`MAX_REDIRECTS` redirects;
     transport failures surface as ``curl_cffi`` ``RequestException``.
     """
     from curl_cffi import AsyncSession, CurlOpt
 
+    resolved_proxy = _default_proxy(proxy)
     # One session per call: cookies set on redirect hops carry over, pins never leak between calls.
-    async with AsyncSession(impersonate="chrome", trust_env=False, allow_redirects=False, timeout=timeout) as session:
+    async with AsyncSession(
+        impersonate="chrome",
+        proxy=resolved_proxy,
+        trust_env=False,
+        allow_redirects=False,
+        timeout=timeout,
+    ) as session:
         for _ in range(MAX_REDIRECTS + 1):
             parsed, host, literal = _vet_static(_parse(url))
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            addrs = [literal] if literal is not None else await resolve_public(host, port)
-            pins = [] if literal is not None else [f"{host}:{port}:" + ",".join(_curl_addr(a) for a in addrs)]
-            session.curl_options = {
-                CurlOpt.RESOLVE: pins,
-                CurlOpt.PROTOCOLS_STR: "http,https",
-                CurlOpt.REDIR_PROTOCOLS_STR: "http,https",
-            }
+            addrs: list[IPAddress] = []
+            if resolved_proxy:
+                session.curl_options = {
+                    CurlOpt.PROTOCOLS_STR: "http,https",
+                    CurlOpt.REDIR_PROTOCOLS_STR: "http,https",
+                }
+            else:
+                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                addrs = [literal] if literal is not None else await resolve_public(host, port)
+                pins = [] if literal is not None else [f"{host}:{port}:" + ",".join(_curl_addr(a) for a in addrs)]
+                session.curl_options = {
+                    CurlOpt.RESOLVE: pins,
+                    CurlOpt.PROTOCOLS_STR: "http,https",
+                    CurlOpt.REDIR_PROTOCOLS_STR: "http,https",
+                }
             async with session.stream("GET", str(parsed), headers=headers) as resp:
-                if _peer(resp.primary_ip) not in addrs:
+                if not resolved_proxy and _peer(resp.primary_ip) not in addrs:
                     raise ToolError("不允许访问内网或保留地址")
                 location = resp.headers.get("location")
                 if resp.status_code in _REDIRECT_STATUSES and location:

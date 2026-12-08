@@ -84,27 +84,40 @@ type ParamFieldSpec = {
   key: string;
   label: string;
   hint?: string;
-  type: "int" | "bool";
+  type: "int" | "bool" | "string";
   unit?: string;
   min?: number;
   max?: number;
+  placeholder?: string;
+};
+
+const WEB_PROXY_FIELD: ParamFieldSpec = {
+  key: "web_proxy",
+  label: "联网代理",
+  hint: "read_url / web_search / read_x / search_x 共用，支持 http:// 或 https://；留空回退环境变量 YGG_WEB_PROXY，内网/本地地址自动直连",
+  type: "string",
+  placeholder: "http://127.0.0.1:7890",
 };
 
 const TOOL_PARAM_SPECS: Record<string, ParamFieldSpec[]> = {
   read_url: [
     { key: "read_url_max_chars", label: "单页最大字符数", hint: "与 read_x 共用，超出后自动分页", type: "int", unit: "字", min: 1000, max: 100000 },
+    WEB_PROXY_FIELD,
     { key: "browser_fallback", label: "浏览器渲染回退", hint: "遇到反爬/JS 渲染页面时自动切换浏览器服务（需配置 YGG_BROWSER_URL）", type: "bool" },
     { key: "remote_fetch", label: "DeepSeek 远程抓取兜底", hint: "本地与浏览器都无法读取时，尝试由 DeepSeek 搜索源远程抓取", type: "bool" },
   ],
   web_search: [
     { key: "search_results", label: "默认返回结果数", hint: "同时影响 search_x 的新闻模式返回条数", type: "int", unit: "条", min: 1, max: 20 },
+    WEB_PROXY_FIELD,
   ],
   read_x: [
     { key: "read_url_max_chars", label: "单页最大字符数", hint: "与 read_url 共用分页字数上限", type: "int", unit: "字", min: 1000, max: 100000 },
+    WEB_PROXY_FIELD,
   ],
   search_x: [
     { key: "search_x_default_hours", label: "默认回溯时间", hint: "模型未指定 hours 参数时往前搜索的小时数", type: "int", unit: "小时", min: 1, max: 720 },
     { key: "search_results", label: "默认返回结果数", hint: "X API 新闻模式最多返回条数（与 web_search 共用）", type: "int", unit: "条", min: 1, max: 20 },
+    WEB_PROXY_FIELD,
   ],
   read_file: [
     { key: "file_max_mb", label: "附件下载上限", hint: "也作用于工作区 sandbox_put 与 check_provenance 下载限额", type: "int", unit: "MB", min: 1, max: 100 },
@@ -205,12 +218,16 @@ function summarizeParams(tool: ToolItemOut): string[] {
     if (tool.secret?.enabled && tool.secret.api_key_masked) out.push(`独立 Key ${tool.secret.api_key_masked}`);
   } else if (tool.id === "read_url") {
     out.push(`单页 ${p.read_url_max_chars} 字`, p.browser_fallback ? "浏览器回退开" : "浏览器回退关", p.remote_fetch ? "远程抓取开" : "远程抓取关");
+    if (p.web_proxy) out.push("代理已开");
   } else if (tool.id === "read_x") {
     out.push(`单页 ${p.read_url_max_chars} 字`);
+    if (p.web_proxy) out.push("代理已开");
   } else if (tool.id === "web_search") {
     out.push(`返回 ${p.search_results} 条`);
+    if (p.web_proxy) out.push("代理已开");
   } else if (tool.id === "search_x") {
     out.push(`默认回溯 ${p.search_x_default_hours}h`, `新闻 ${p.search_results} 条`);
+    if (p.web_proxy) out.push("代理已开");
   } else if (tool.id === "read_file") {
     out.push(`${p.file_max_mb}MB`, `最多 ${p.file_max_pages} 页`, `${p.file_max_chars} 字`);
   } else if (tool.id === "search_history") {
@@ -828,6 +845,18 @@ function ParamField({
     return (
       <Field label={spec.label} hint={hint} orientation="horizontal">
         <Switch checked={Boolean(value)} onCheckedChange={onChange} />
+      </Field>
+    );
+  }
+  if (spec.type === "string") {
+    return (
+      <Field label={spec.label} hint={spec.hint}>
+        <Input
+          className="font-mono text-xs"
+          value={typeof value === "string" ? value : ""}
+          placeholder={spec.placeholder}
+          onChange={(e) => onChange(e.target.value)}
+        />
       </Field>
     );
   }

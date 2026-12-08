@@ -17,6 +17,7 @@ import httpx
 from yggdrasil.core.log import LOGGER
 from yggdrasil.runtime import SearchProviderInfo
 from yggdrasil.tools.errors import ToolError
+from yggdrasil.tools.net import outbound_client
 
 KIND = "grok"
 DEFAULT_BASE_URL = "https://api.x.ai"
@@ -77,7 +78,8 @@ async def x_search(p: SearchProviderInfo, query: str, *, hours: int, client: htt
     url = p.base_url.rstrip("/") + "/v1/responses"
     try:
         if client is None:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
+            provider_proxy = str(p.params.get("proxy") or "").strip() or None
+            async with outbound_client(target_url=url, proxy=provider_proxy, timeout=_TIMEOUT) as own:
                 resp = await own.post(url, json=body, headers=headers)
         else:
             resp = await client.post(url, json=body, headers=headers, timeout=_TIMEOUT)

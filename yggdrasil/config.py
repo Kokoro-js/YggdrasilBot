@@ -86,6 +86,8 @@ class AppConfig(BaseSettings):
     dev_admin_email: str | None = Field(default=None, alias="YGG_DEV_ADMIN_EMAIL")
     # Browser service (yggdrasil.browser) for read_url's browser tier; unset keeps read_url to plain HTTP.
     browser_url: str | None = Field(default=None, alias="YGG_BROWSER_URL")
+    # Optional HTTP(S) proxy fallback for read_url / web_search / read_x / search_x (dashboard tools.web_proxy wins).
+    web_proxy: str | None = Field(default=None, alias="YGG_WEB_PROXY")
     # Render service for the render_* tools; unset disables them.
     render_url: str | None = Field(default=None, alias="YGG_RENDER_URL")
     web_dist: str = Field(default="web/dist", alias="YGG_WEB_DIST")

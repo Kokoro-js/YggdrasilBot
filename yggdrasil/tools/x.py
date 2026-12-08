@@ -19,6 +19,7 @@ import httpx
 from yggdrasil.core.log import LOGGER
 from yggdrasil.runtime import SearchProviderInfo
 from yggdrasil.tools.errors import ToolError
+from yggdrasil.tools.net import outbound_client
 from yggdrasil.tools.search import reserve_quota
 
 KIND = "x"
@@ -461,7 +462,7 @@ async def api_get(
     """One authenticated GET against the X API; HTTP and API errors become :class:`ToolError`."""
     headers = {"Authorization": f"Bearer {api.api_key}", "User-Agent": USER_AGENT}
     try:
-        async with _client(client) as c:
+        async with _client(client, target_url=api.base_url) as c:
             resp = await c.get(api.base_url.rstrip("/") + path, params=params, headers=headers, timeout=_TIMEOUT)
     except httpx.TimeoutException as exc:
         raise ToolError("X API 超时") from exc
@@ -609,9 +610,11 @@ def _media_label(m: Media) -> str:
 # --------------------------------------------------------------------------- helpers
 
 
-def _client(client: httpx.AsyncClient | None) -> AbstractAsyncContextManager[httpx.AsyncClient]:
-    """``async with`` over the caller's client (left open) or a fresh one."""
-    return nullcontext(client) if client is not None else httpx.AsyncClient()
+def _client(
+    client: httpx.AsyncClient | None, *, target_url: str | None = None
+) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+    """``async with`` over the caller's client (left open) or a fresh proxy-aware one."""
+    return nullcontext(client) if client is not None else outbound_client(target_url=target_url)
 
 
 def _large(url: str) -> str:

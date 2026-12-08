@@ -7,7 +7,7 @@ from ``Settings.model_json_schema()``, so every field here is editable.
 
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 ToolName = Literal[
     "read_url",
@@ -209,6 +209,11 @@ class ToolSettings(BaseModel):
         description="耗时工具：回复末尾的元数据里显示它们的累计耗时",
     )
     read_url_max_chars: int = Field(default=16000, ge=1000, le=100_000, description="read_url / read_x 单页最大字符数")
+    web_proxy: str = Field(
+        default="",
+        description="read_url / web_search / read_x / search_x 共用的 HTTP(S) 代理地址（如 http://127.0.0.1:7890）；"
+        "留空时回退到环境变量 YGG_WEB_PROXY，本地/内网目标（如自建 SearXNG）自动直连",
+    )
     browser_fallback: bool = Field(
         default=True, description="read_url 遇到验证页或 JS 渲染页时自动切换浏览器抓取（需配置 YGG_BROWSER_URL）"
     )
@@ -254,6 +259,14 @@ class ToolSettings(BaseModel):
     stickers_pool_limit: int = Field(
         default=200, ge=20, le=1000, description="stickers 技能 search_stickers 候选表情包检索池上限"
     )
+
+    @field_validator("web_proxy")
+    @classmethod
+    def _validate_web_proxy(cls, v: str) -> str:
+        from yggdrasil.tools.net import validate_proxy_url
+
+        return validate_proxy_url(v)
+
     request_limit: int = Field(default=12, ge=1, le=100, description="无工作区工具时的单次对话模型调用上限")
     tool_calls_limit: int = Field(default=16, ge=1, le=200, description="无工作区工具时的单次对话工具调用上限")
     sandbox_enabled: bool = Field(
