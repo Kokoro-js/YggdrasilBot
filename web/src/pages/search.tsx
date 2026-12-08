@@ -55,6 +55,14 @@ const KINDS: {
   limit: number | null;
 }[] = [
   {
+    value: "gemini",
+    label: "Gemini",
+    note: "Google Search Grounding，支持按时间范围过滤",
+    url: "留空使用 https://generativelanguage.googleapis.com；key 填 Gemini API key",
+    params: { model: "gemini-2.5-flash" },
+    limit: null,
+  },
+  {
     value: "exa",
     label: "Exa",
     url: "留空使用 https://api.exa.ai",

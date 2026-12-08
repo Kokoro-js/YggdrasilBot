@@ -2571,7 +2571,7 @@ export type RouteOut = {
     updated_at: string;
 };
 
-export type SearchKind = 'searxng' | 'exa' | 'deepseek' | 'x' | 'grok';
+export type SearchKind = 'searxng' | 'exa' | 'deepseek' | 'gemini' | 'x' | 'grok';
 
 /**
  * SearchProviderIn

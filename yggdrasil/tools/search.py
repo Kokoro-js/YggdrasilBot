@@ -5,6 +5,7 @@ the X API token for ``search_x`` / ``read_x`` (``yggdrasil.tools.x``) and the ``
 ``search_x`` (``yggdrasil.tools.grok``); neither is part of the ``web_search`` pool.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -19,20 +20,27 @@ from yggdrasil.kv import redis_client
 from yggdrasil.runtime import SearchProviderInfo
 from yggdrasil.tools.errors import ToolError
 
-WEB_KINDS = ("searxng", "exa", "deepseek")
+WEB_KINDS = ("searxng", "exa", "deepseek", "gemini")
 KINDS = (*WEB_KINDS, "x", "grok")
 DEFAULT_BASE_URLS = {
     "exa": "https://api.exa.ai",
     "deepseek": "https://api.deepseek.com",
+    "gemini": "https://generativelanguage.googleapis.com",
     "x": "https://api.x.com",
     "grok": "https://api.x.ai",
 }
 TIME_RANGES = frozenset({"day", "week", "month", "year"})
 _TIME_RANGE_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}
 _SNIPPET_CHARS = 300
-# Exa highlights and DeepSeek summaries are written for models: worth more room than SearXNG's engine snippets.
+# Exa highlights, DeepSeek summaries and Gemini grounding segments are written for models: worth more room.
 _LONG_SNIPPET_CHARS = 600
 _DEEPSEEK_MAX_QUERY = 128
+_GEMINI_DEFAULT_MODEL = "gemini-2.5-flash"
+_GEMINI_TIMEOUT = 30.0
+_GEMINI_REDIRECT_TIMEOUT = 5.0
+_GEMINI_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
+_GEMINI_REDIRECT_PREFIX = "/grounding-api-redirect/"
+_GEMINI_SYSTEM = "使用 Google Search 检索用户查询并返回简明、客观的事实摘要，只写检索到的内容，不要编造。"
 _TIMEOUT = 15.0
 
 
@@ -111,6 +119,8 @@ async def search_with(
         return await _x_news_hits(p, query, n, client)
     if p.kind == "grok":
         return await _grok_hits(p, query, client)
+    if p.kind == "gemini":
+        return await _gemini_hits(p, query, n, time_range, client)
     if p.kind == "searxng":
         request = _searxng_request(p, query, time_range)
         parse = parse_searxng
@@ -320,6 +330,187 @@ def parse_deepseek(payload: object, n: int) -> list[SearchHit]:
         if len(hits) >= n:
             break
     return hits
+
+
+# --- Gemini Search Grounding -------------------------------------------------
+
+
+def _gemini_root(base_url: str) -> str:
+    """Strip optional API version / OpenAI-compat suffixes so the native v1beta path doesn't double up."""
+    root = base_url.rstrip("/")
+    for suffix in ("/v1beta/openai", "/v1/openai", "/v1beta", "/v1"):
+        if root.endswith(suffix):
+            return root[: -len(suffix)]
+    return root
+
+
+def _gemini_request(p: SearchProviderInfo, query: str, time_range: str | None) -> httpx.Request:
+    model = str(p.params.get("model") or _GEMINI_DEFAULT_MODEL).strip().removeprefix("models/")
+    google_search: dict[str, object] = {}
+    if time_range:
+        now = datetime.now(UTC)
+        start = now - timedelta(days=_TIME_RANGE_DAYS[time_range])
+        google_search["timeRangeFilter"] = {
+            "startTime": start.isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "endTime": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        }
+    gen_config: dict[str, object] = {"temperature": 0.1, "maxOutputTokens": 1024}
+    if isinstance(tc := p.params.get("thinkingConfig"), dict):
+        gen_config["thinkingConfig"] = tc
+    elif (budget := p.params.get("thinking_budget")) is not None and not isinstance(budget, bool):
+        gen_config["thinkingConfig"] = {"thinkingBudget": int(budget)}
+    body: dict[str, object] = {
+        "systemInstruction": {"parts": [{"text": _GEMINI_SYSTEM}]},
+        "contents": [{"role": "user", "parts": [{"text": query}]}],
+        "tools": [{"googleSearch": google_search}],
+        "generationConfig": gen_config,
+    }
+    url = f"{_gemini_root(p.base_url)}/v1beta/models/{model}:generateContent"
+    return httpx.Request("POST", url, json=body, headers={"x-goog-api-key": p.api_key or ""})
+
+
+def _segment_text(seg: dict[str, object], summary_bytes: bytes) -> str:
+    if text := _clean(seg.get("text")):
+        return text
+    end = seg.get("endIndex")
+    start = seg.get("startIndex", 0)
+    if isinstance(end, int) and isinstance(start, int) and 0 <= start < end <= len(summary_bytes):
+        return _clean(summary_bytes[start:end].decode("utf-8", errors="ignore"))
+    return ""
+
+
+def parse_gemini(payload: object, n: int) -> list[SearchHit]:
+    """Extract grounded web citations and their supporting answer segments from a Gemini generateContent payload."""
+    candidates = payload.get("candidates") if isinstance(payload, dict) else None
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        return []
+    cand = candidates[0]
+    content = cand.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    summary = "".join(
+        part["text"]
+        for part in (parts if isinstance(parts, list) else ())
+        if isinstance(part, dict) and not part.get("thought") and isinstance(part.get("text"), str)
+    )
+    summary_bytes = summary.encode("utf-8")
+
+    meta = cand.get("groundingMetadata")
+    if not isinstance(meta, dict):
+        return []
+    chunks = meta.get("groundingChunks")
+    if not isinstance(chunks, list):
+        return []
+
+    snippets_by_chunk: dict[int, list[str]] = {}
+    supports = meta.get("groundingSupports")
+    for sup in supports if isinstance(supports, list) else ():
+        if not isinstance(sup, dict):
+            continue
+        seg = sup.get("segment")
+        text = _segment_text(seg, summary_bytes) if isinstance(seg, dict) else ""
+        if not text:
+            continue
+        indices = sup.get("groundingChunkIndices")
+        for idx in indices if isinstance(indices, list) else ():
+            if isinstance(idx, int):
+                bucket = snippets_by_chunk.setdefault(idx, [])
+                if text not in bucket:
+                    bucket.append(text)
+
+    hits: list[SearchHit] = []
+    seen: set[str] = set()
+    for idx, chunk in enumerate(chunks):
+        if not isinstance(chunk, dict):
+            continue
+        web = chunk.get("web")
+        if not isinstance(web, dict):
+            continue
+        url = web.get("uri")
+        if not _is_web_url(url) or (key := _dedupe_key(url)) in seen:
+            continue
+        seen.add(key)
+        snippet = _clip(" … ".join(snippets_by_chunk.get(idx, ())), _LONG_SNIPPET_CHARS)
+        hits.append(SearchHit(title=_clean(web.get("title")) or url, url=url, snippet=snippet, engine="google"))
+        if len(hits) >= n:
+            break
+
+    if hits and not any(h.snippet for h in hits) and (clean_summary := _clean(summary)):
+        first = hits[0]
+        hits[0] = SearchHit(first.title, first.url, _clip(clean_summary, _LONG_SNIPPET_CHARS), first.engine)
+    return hits
+
+
+def _is_grounding_redirect(url: str) -> bool:
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        return False
+    return parsed.host.lower() == _GEMINI_REDIRECT_HOST and parsed.path.startswith(_GEMINI_REDIRECT_PREFIX)
+
+
+async def _resolve_redirect(url: str, client: httpx.AsyncClient) -> str:
+    """Resolve Google's grounding redirect via HEAD (without touching the destination host); falls back to ``url``."""
+    try:
+        resp = await client.head(url, follow_redirects=False, timeout=_GEMINI_REDIRECT_TIMEOUT)
+        if resp.status_code == 405:
+            resp = await client.get(url, follow_redirects=False, timeout=_GEMINI_REDIRECT_TIMEOUT)
+    except httpx.HTTPError:
+        return url
+    if 300 <= resp.status_code < 400:
+        location = resp.headers.get("location")
+        if _is_web_url(location):
+            return location
+    return url
+
+
+async def _resolve_grounding_urls(hits: list[SearchHit], client: httpx.AsyncClient, n: int) -> list[SearchHit]:
+    if not any(_is_grounding_redirect(h.url) for h in hits):
+        return hits[:n]
+    resolved_urls = await asyncio.gather(
+        *(_resolve_redirect(h.url, client) if _is_grounding_redirect(h.url) else asyncio.sleep(0, h.url) for h in hits)
+    )
+    out: list[SearchHit] = []
+    seen: set[str] = set()
+    for hit, url in zip(hits, resolved_urls, strict=True):
+        if (key := _dedupe_key(url)) in seen:
+            continue
+        seen.add(key)
+        title = url if hit.title == hit.url else hit.title
+        out.append(SearchHit(title, url, hit.snippet, hit.engine))
+        if len(out) >= n:
+            break
+    return out
+
+
+async def _gemini_hits(
+    p: SearchProviderInfo,
+    query: str,
+    n: int,
+    time_range: str | None,
+    client: httpx.AsyncClient | None,
+) -> list[SearchHit]:
+    request = _gemini_request(p, query, time_range)
+    request.extensions["timeout"] = httpx.Timeout(_GEMINI_TIMEOUT).as_dict()
+
+    async def _run(c: httpx.AsyncClient) -> list[SearchHit]:
+        try:
+            response = await c.send(request)
+        except httpx.HTTPError as e:
+            raise SearchBackendError(f"{type(e).__name__}: {e}") from e
+        if response.status_code != 200:
+            raise SearchBackendError(f"HTTP {response.status_code}: {response.text[:200]}")
+        try:
+            payload = response.json()
+        except ValueError as e:
+            raise SearchBackendError("response is not JSON") from e
+        # Parse a few extra chunks before redirect resolution so deduplicated redirects don't leave fewer than n hits.
+        hits = parse_gemini(payload, n + 4)
+        return await _resolve_grounding_urls(hits, c, n)
+
+    if client is not None:
+        return await _run(client)
+    async with httpx.AsyncClient() as own:
+        return await _run(own)
 
 
 # --- helpers -----------------------------------------------------------------

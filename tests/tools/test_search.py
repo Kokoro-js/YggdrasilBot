@@ -51,7 +51,12 @@ EXA_PAYLOAD = {
 def _provider(
     kind: str, pid: int = 1, *, enabled: bool = True, limit: int | None = None, **params: Any
 ) -> SearchProviderInfo:
-    base = {"searxng": "http://searxng:8080", "exa": "https://api.exa.ai", "deepseek": "https://api.deepseek.com"}
+    base = {
+        "searxng": "http://searxng:8080",
+        "exa": "https://api.exa.ai",
+        "deepseek": "https://api.deepseek.com",
+        "gemini": "https://generativelanguage.googleapis.com",
+    }
     return SearchProviderInfo(
         pid, f"{kind}{pid}", kind, base[kind], None if kind == "searxng" else "k", enabled, pid, limit, params
     )
@@ -191,3 +196,114 @@ async def test_invalid_arguments_are_rejected_before_request(
         with pytest.raises(ToolError):
             await web_search(query, providers, time_range=time_range, client=client, reserve=_always)
     assert routes.seen == []
+
+
+async def test_gemini_search_grounding_request_parse_and_redirect_resolution() -> None:
+    summary = "Python 3.15 已发布。主要特性包括延迟导入。"
+    seg2_start = len("Python 3.15 已发布。".encode())
+    seg2_end = len(summary.encode())
+    payload = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"text": "internal thought", "thought": True},
+                        {"text": summary},
+                    ]
+                },
+                "groundingMetadata": {
+                    "groundingChunks": [
+                        {
+                            "web": {
+                                "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc",
+                                "title": "docs.python.org",
+                            }
+                        },
+                        {
+                            "web": {
+                                "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/dup",
+                                "title": "duplicate",
+                            }
+                        },
+                        {
+                            "web": {
+                                "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/fail",
+                                "title": "peps.python.org",
+                            }
+                        },
+                    ],
+                    "groundingSupports": [
+                        {"segment": {"text": "Python 3.15 已发布。"}, "groundingChunkIndices": [0]},
+                        {"segment": {"startIndex": seg2_start, "endIndex": seg2_end}, "groundingChunkIndices": [0, 2]},
+                    ],
+                },
+            }
+        ]
+    }
+    routes = Routes(
+        {
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent": httpx.Response(
+                200, json=payload
+            ),
+            "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc": httpx.Response(
+                302, headers={"location": "https://docs.python.org/3.15/whatsnew/"}
+            ),
+            "https://vertexaisearch.cloud.google.com/grounding-api-redirect/dup": httpx.Response(
+                302, headers={"location": "https://www.docs.python.org/3.15/whatsnew"}
+            ),
+            "https://vertexaisearch.cloud.google.com/grounding-api-redirect/fail": httpx.Response(500),
+        }
+    )
+    provider = SearchProviderInfo(
+        1,
+        "gem",
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        "gk",
+        True,
+        1,
+        None,
+        {"model": "gemini-2.5-flash", "thinking_budget": 0},
+    )
+    async with routes.client() as client:
+        hits = await web_search("Python 3.15", [provider], n=5, time_range="week", client=client, reserve=_always)
+
+    req = routes.seen[0]
+    body = json.loads(req.content)
+    assert req.url.path == "/v1beta/models/gemini-2.5-flash:generateContent"
+    assert req.headers["x-goog-api-key"] == "gk"
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    time_filter = body["tools"][0]["googleSearch"]["timeRangeFilter"]
+    assert time_filter["startTime"].endswith("Z")
+    assert time_filter["endTime"].endswith("Z")
+
+    assert len(hits) == 2  # dup collapsed after redirect resolution
+    assert hits[0] == SearchHit(
+        title="docs.python.org",
+        url="https://docs.python.org/3.15/whatsnew/",
+        snippet="Python 3.15 已发布。 … 主要特性包括延迟导入。",
+        engine="google",
+    )
+    assert hits[1] == SearchHit(
+        title="peps.python.org",
+        url="https://vertexaisearch.cloud.google.com/grounding-api-redirect/fail",
+        snippet="主要特性包括延迟导入。",
+        engine="google",
+    )
+
+
+async def test_gemini_search_grounding_falls_back_to_summary_without_supports() -> None:
+    payload = {
+        "candidates": [
+            {
+                "content": {"parts": [{"text": "一句话总结。"}]},
+                "groundingMetadata": {
+                    "groundingChunks": [{"web": {"uri": "https://example.com/a", "title": "Example"}}],
+                },
+            }
+        ]
+    }
+    routes = Routes({"generativelanguage.googleapis.com": httpx.Response(200, json=payload)})
+    async with routes.client() as client:
+        hits = await web_search("test", [_provider("gemini")], n=3, client=client, reserve=_always)
+    assert hits == [SearchHit(title="Example", url="https://example.com/a", snippet="一句话总结。", engine="google")]

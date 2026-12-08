@@ -21,9 +21,9 @@ from yggdrasil.tools.search import DEFAULT_BASE_URLS, SearchBackendError, monthl
 
 router = APIRouter(prefix="/search-providers", tags=["search"])
 
-type SearchKind = Literal["searxng", "exa", "deepseek", "x", "grok"]
+type SearchKind = Literal["searxng", "exa", "deepseek", "gemini", "x", "grok"]
 
-_KEYED = {"exa": "Exa", "deepseek": "DeepSeek", "x": "X API", "grok": "Grok"}
+_KEYED = {"exa": "Exa", "deepseek": "DeepSeek", "gemini": "Gemini", "x": "X API", "grok": "Grok"}
 
 
 class SearchProviderOut(BaseModel):

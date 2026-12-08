@@ -612,7 +612,7 @@ def _diagnose_tool(
     if spec.id == "web_search":
         web_list = [s.name for s in enabled_search if s.kind in WEB_KINDS]
         if not web_list:
-            return "unconfigured", "无可用搜索源", "请在「搜索源」添加 Exa、DeepSeek 或 SearXNG"
+            return "unconfigured", "无可用搜索源", "请在「搜索源」添加 Gemini、Exa、DeepSeek 或 SearXNG"
         return "ready", f"{len(web_list)} 个搜索源", f"当前可用：{'、'.join(web_list)}"
 
     if spec.id == "read_x":
