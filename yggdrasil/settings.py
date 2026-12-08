@@ -251,15 +251,6 @@ class ToolSettings(BaseModel):
     generate_image_max_references: int = Field(
         default=4, ge=0, le=10, description="generate_image 单次最多允许传入的参考图张数"
     )
-    kook_upload_max_mb: int = Field(default=20, ge=1, le=50, description="kook 技能 upload_file 单文件上传上限（MB）")
-    kook_pinned_shown: int = Field(default=5, ge=1, le=20, description="kook 技能 channel_info 展示置顶消息条数")
-    kook_thread_body_chars: int = Field(
-        default=6000, ge=1000, le=30_000, description="kook 技能 read_forum_thread 主楼正文最大字符数"
-    )
-    stickers_pool_limit: int = Field(
-        default=200, ge=20, le=1000, description="stickers 技能 search_stickers 候选表情包检索池上限"
-    )
-
     @field_validator("web_proxy")
     @classmethod
     def _validate_web_proxy(cls, v: str) -> str:
