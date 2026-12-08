@@ -416,8 +416,17 @@ class Invocator:
             name=self.handler,
             retries=2,
         )
-        agent.output_validator(check_reply_images)
-        agent.output_validator(self._check_plain)
+
+        # Both validators are fast in-memory checks; registering them as async avoids hopping to a worker thread
+        # via anyio.to_thread.run_sync (which also races with simulated event-loop clocks like looptime).
+        async def _validate_images(ctx: RunContext[Deps], reply: BotReply) -> BotReply:
+            return check_reply_images(ctx, reply)
+
+        async def _validate_plain(ctx: RunContext[Deps], reply: BotReply) -> BotReply:
+            return self._check_plain(ctx, reply)
+
+        agent.output_validator(_validate_images)
+        agent.output_validator(_validate_plain)
         return agent
 
     def _check_plain(self, ctx: RunContext[Deps], reply: BotReply) -> BotReply:
