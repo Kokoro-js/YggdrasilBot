@@ -251,6 +251,7 @@ class ToolSettings(BaseModel):
     generate_image_max_references: int = Field(
         default=4, ge=0, le=10, description="generate_image 单次最多允许传入的参考图张数"
     )
+
     @field_validator("web_proxy")
     @classmethod
     def _validate_web_proxy(cls, v: str) -> str:
