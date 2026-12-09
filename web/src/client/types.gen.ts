@@ -88,6 +88,20 @@ export type AliasesResult = {
 export type ApiFormat = 'openai' | 'openai_responses' | 'anthropic';
 
 /**
+ * AppOut
+ */
+export type AppOut = {
+    /**
+     * Version
+     */
+    version: string;
+    /**
+     * Host
+     */
+    host: string;
+};
+
+/**
  * ArchiveIn
  */
 export type ArchiveIn = {
@@ -256,6 +270,10 @@ export type BridgeCall = {
     } & HitsDisplay) | ({
         kind: 'images';
     } & ImagesDisplay) | null;
+    /**
+     * Calls
+     */
+    calls?: Array<SubCall> | null;
 };
 
 /**
@@ -564,12 +582,17 @@ export type EmbedSpaceOut = {
  * Entry
  *
  * One turn. Fields beyond ``kind``/``at``/``parts`` apply to some kinds only (noted per field).
+ *
+ * ``request``: what a model request carried besides its messages and instructions. One stands before the first
+ * answer of a run and before every later answer whose request differed; it holds what differed (a skill loaded
+ * in between shows as the tools it brought). Tool definitions and settings are code and configuration, so they
+ * are kept in ``metadata`` mode too.
  */
 export type Entry = {
     /**
      * Kind
      */
-    kind: 'system' | 'user' | 'assistant' | 'tool' | 'event';
+    kind: 'system' | 'user' | 'request' | 'assistant' | 'tool' | 'event';
     /**
      * At
      */
@@ -635,6 +658,32 @@ export type Entry = {
      * Level
      */
     level?: 'info' | 'warn' | 'error' | null;
+    /**
+     * Tools
+     */
+    tools?: Array<ToolSpec> | null;
+    /**
+     * Dropped
+     */
+    dropped?: Array<string> | null;
+    /**
+     * Tool Count
+     */
+    tool_count?: number | null;
+    /**
+     * Settings
+     */
+    settings?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Output Mode
+     */
+    output_mode?: string | null;
+    /**
+     * Calls
+     */
+    calls?: Array<SubCall> | null;
 };
 
 /**
@@ -749,6 +798,68 @@ export type FactOut = {
      * 管理员恢复过，或有人要求记下、改写过：整理任务不再归档它
      */
     locked: boolean;
+};
+
+/**
+ * FeedbackOut
+ */
+export type FeedbackOut = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Group Id
+     */
+    group_id: number | null;
+    /**
+     * User Id
+     */
+    user_id: number;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Summary
+     */
+    summary: string;
+    /**
+     * Quote
+     */
+    quote: string;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Note
+     */
+    note: string;
+    /**
+     * Handled By
+     */
+    handled_by: string | null;
+    /**
+     * Handled At
+     */
+    handled_at: string | null;
+    /**
+     * Invocation Id
+     *
+     * 记录这条反馈的那次调用
+     */
+    invocation_id: string | null;
+    /**
+     * About Invocation Id
+     *
+     * 群友回复的那条 bot 消息所属的调用（被评价的回答）
+     */
+    about_invocation_id: string | null;
 };
 
 /**
@@ -961,6 +1072,20 @@ export type HttpValidationError = {
      * Detail
      */
     detail?: Array<ValidationError>;
+};
+
+/**
+ * HandleIn
+ */
+export type HandleIn = {
+    /**
+     * Status
+     */
+    status: 'open' | 'done' | 'invalid';
+    /**
+     * Note
+     */
+    note?: string;
 };
 
 /**
@@ -1735,6 +1860,20 @@ export type PageEventOut = {
      * Items
      */
     items: Array<EventOut>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * Page[FeedbackOut]
+ */
+export type PageFeedbackOut = {
+    /**
+     * Items
+     */
+    items: Array<FeedbackOut>;
     /**
      * Total
      */
@@ -3132,6 +3271,24 @@ export type StickerOut = {
 export type StickerStatus = 'fetching' | 'untagged' | 'ready' | 'failed';
 
 /**
+ * SubCall
+ *
+ * A model call a tool or the pipeline made on the side (describing a picture for a model that cannot see,
+ * moderating a picture, writing a notice), as its own short conversation: its instructions, what it was sent,
+ * what the request carried, the answer. Kept on the tool entry that made it, or on an event entry.
+ */
+export type SubCall = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Entries
+     */
+    entries?: Array<Entry>;
+};
+
+/**
  * TaskRouteRow
  */
 export type TaskRouteRow = {
@@ -3355,6 +3512,33 @@ export type ToolSecretOut = {
 };
 
 /**
+ * ToolSpec
+ *
+ * A tool as a model request showed it to the model: what the model read about it. A tool of a skill not yet
+ * loaded is sent too, but hidden until then: it is no part of what the model saw.
+ */
+export type ToolSpec = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string;
+    /**
+     * Parameters
+     */
+    parameters?: {
+        [key: string]: unknown;
+    };
+    /**
+     * Output
+     */
+    output?: boolean;
+};
+
+/**
  * ToolsOverviewOut
  */
 export type ToolsOverviewOut = {
@@ -3474,6 +3658,7 @@ export type TranscriptOut = {
         [key: string]: string;
     };
     bot?: BotOut | null;
+    app?: AppOut | null;
     /**
      * Updated At
      */
@@ -3691,6 +3876,10 @@ export type Usage = {
      * Cached
      */
     cached?: number;
+    /**
+     * Cache Write
+     */
+    cache_write?: number;
 };
 
 /**
@@ -5453,6 +5642,82 @@ export type DecideReviewResponses = {
 };
 
 export type DecideReviewResponse = DecideReviewResponses[keyof DecideReviewResponses];
+
+export type ListFeedbackData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: 'unverified' | 'open' | 'done' | 'invalid' | null;
+        /**
+         * Kind
+         */
+        kind?: 'bug' | 'answer' | 'wish' | 'praise' | 'other' | null;
+        /**
+         * Group Id
+         */
+        group_id?: number | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/feedback';
+};
+
+export type ListFeedbackErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListFeedbackError = ListFeedbackErrors[keyof ListFeedbackErrors];
+
+export type ListFeedbackResponses = {
+    /**
+     * Successful Response
+     */
+    200: PageFeedbackOut;
+};
+
+export type ListFeedbackResponse = ListFeedbackResponses[keyof ListFeedbackResponses];
+
+export type HandleFeedbackData = {
+    body: HandleIn;
+    path: {
+        /**
+         * Feedback Id
+         */
+        feedback_id: number;
+    };
+    query?: never;
+    url: '/feedback/{feedback_id}/handle';
+};
+
+export type HandleFeedbackErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type HandleFeedbackError = HandleFeedbackErrors[keyof HandleFeedbackErrors];
+
+export type HandleFeedbackResponses = {
+    /**
+     * Successful Response
+     */
+    200: FeedbackOut;
+};
+
+export type HandleFeedbackResponse = HandleFeedbackResponses[keyof HandleFeedbackResponses];
 
 export type ListEventsData = {
     body?: never;

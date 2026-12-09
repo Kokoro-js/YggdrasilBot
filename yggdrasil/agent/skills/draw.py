@@ -3,11 +3,10 @@
 Few chat requests need a picture, so chat runs offer these tools on demand instead of up front; a group still turns
 each one on in ``tools.enabled``. tldr keeps its ``render_*`` tools at hand."""
 
-from pydantic_ai import Tool
 from pydantic_ai.capabilities import Capability
 
 from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.tools import ALL_TOOLS
+from yggdrasil.agent.tools import tools_for
 
 ID = "draw"
 RENDER = ("render_mermaid", "render_markdown", "render_html")
@@ -21,8 +20,9 @@ RENDER_INSTRUCTIONS = (
     "没引用的图不会发，改好重画后只引用新的那张。"
 )
 GENERATE_INSTRUCTIONS = (
-    "群友要你画图、生成图片或改图（“画一只……”“把这张图改成……”）时用 generate_image，这类请求不用先查证。它把图直接"
-    "作为一条图片消息发到群里，不进合并转发；画完没有别的要说就选 mode=done，不要再写一篇介绍。"
+    "群友要你画图、生成图片或改图（“画一只……”“把这张图改成……”）时用 generate_image，这类请求不用先查证。它只生成图、"
+    "返回 img#N 句柄，要发得把句柄写进回复某一节的 images：只发图就选 mode=plain，正文留空或写一句话，不要再写一篇"
+    "介绍；没引用的图不会发，重画后只引用要发的那张。"
 )
 
 
@@ -40,6 +40,6 @@ def capability(names: list[str]) -> Capability[Deps]:
         id=ID,
         description="；".join(described) + "。要做这些事时先加载它。",
         instructions="\n".join(told),
-        tools=[Tool(ALL_TOOLS[name], takes_ctx=True) for name in names],
+        tools=tools_for(names),
         defer_loading=True,
     )

@@ -122,7 +122,7 @@ async def send_image(
         stored = (await qq.message(group_id=group_id, user_id=user_id, message_id=message_id)).segments
     except Exception as e:
         LOGGER.warning("fetching the sent images back failed: {}", e)
-        stored = [_unseen_image() if s["type"] == "image" else s for s in segments]
+        stored = [own_image() if s["type"] == "image" else s for s in segments]
     record_self(group_id, self_id, nickname, message_id, await _keep_pictures(stored, images))
     return message_id
 
@@ -164,23 +164,30 @@ async def send_plain(
         raise MessageDropped(str(e)) from e
 
 
-def _unseen_image() -> Segment:
-    """A picture we sent but couldn't fetch back from QQ: no ref or url, only the kept copy (``_keep_pictures``)."""
-    return {"type": "image", "data": {"ref": "", "url": "", "summary": "[图片]", "sticker": False, "sha1": ""}}
+def own_image(blob: str = "") -> Segment:
+    """A picture we sent, as our record keeps it without QQ's copy of the segment (it couldn't be fetched back, or
+    the picture went out inside a forward): no ref or url, only our kept copy ``blob`` (:func:`keep_pictures`)."""
+    data = {"ref": "", "url": "", "summary": "[图片]", "sticker": False, "sha1": ""}
+    return {"type": "image", "data": {**data, "blob": blob} if blob else data}
+
+
+async def keep_pictures(pictures: list[bytes]) -> list[str] | None:
+    """Keep pictures the bot sent in ``transcript_blobs``; their sha256 there, in order, or None when that failed."""
+    shas = [blob_id(p) for p in pictures]
+    try:
+        await store_blobs({sha: Blob(p, media_type(p)) for sha, p in zip(shas, pictures, strict=True)})
+    except Exception as e:
+        LOGGER.warning("keeping sent pictures failed: {}", e)
+        return None
+    return shas
 
 
 async def _keep_pictures(segments: list[Segment], pictures: list[bytes]) -> list[Segment]:
     """Stamp each image segment with the sha256 of the picture we sent, stored in ``transcript_blobs``: QQ may hand
     our own pictures back without a usable url, which left them unreadable to a later reply."""
     shown = [s for s in segments if s.get("type") == "image"]
-    if len(shown) != len(pictures):
+    if len(shown) != len(pictures) or (kept := await keep_pictures(pictures)) is None:
         return segments
-    blobs = {blob_id(p): Blob(p, media_type(p)) for p in pictures}
-    try:
-        await store_blobs(blobs)
-    except Exception as e:
-        LOGGER.warning("keeping sent pictures failed: {}", e)
-        return segments
-    for s, picture in zip(shown, pictures, strict=True):
-        s["data"] = {**(s.get("data") or {}), "blob": blob_id(picture)}
+    for s, blob in zip(shown, kept, strict=True):
+        s["data"] = {**(s.get("data") or {}), "blob": blob}
     return segments

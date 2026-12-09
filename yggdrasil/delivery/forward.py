@@ -12,7 +12,15 @@ from typing import Literal
 
 from yggdrasil.agent.schema import BotReply
 from yggdrasil.core.log import LOGGER
-from yggdrasil.delivery.send import SEND_IMAGE_TIMEOUT_S, MessageDropped, notify_dropped, record_self, send_text
+from yggdrasil.delivery.send import (
+    SEND_IMAGE_TIMEOUT_S,
+    MessageDropped,
+    keep_pictures,
+    notify_dropped,
+    own_image,
+    record_self,
+    send_text,
+)
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import Dropped, Node, QQError, Sent, Unconfirmed
@@ -253,7 +261,7 @@ async def _sent_forward_id(qq: QQ, group_id: int, user_id: int, message_id: int)
     return _forward_id(sent.segments)
 
 
-def _record_forward(
+async def _record_forward(
     group_id: int,
     self_id: int,
     nickname: str,
@@ -263,14 +271,14 @@ def _record_forward(
     nodes: list[Node],
     meta_text: str | None,
 ) -> None:
-    # Keep the node texts with our own record, so a later "reply to the bot's forward" reads what was in it without
-    # asking QQ (which may not hand self-sent forwards back).
+    # Keep the node texts and pictures with our own record, so a later "reply to the bot's forward" reads what was in
+    # it without asking QQ (which may not hand self-sent forwards back).
     data = {
         "forward_id": forward_id,
         "title": title,
         "preview": [],
         "summary": "",
-        "nodes": _stored_nodes(nodes, meta_text),
+        "nodes": await _stored_nodes(nodes, meta_text),
     }
     record_self(group_id, self_id, nickname, message_id, [{"type": "forward", "data": data}])
 
@@ -345,7 +353,7 @@ async def send_forward(
         if group_id is None:
             return outcome.message_id
         forward_id = outcome.forward_id or await _sent_forward_id(qq, group_id, user_id, outcome.message_id)
-        _record_forward(group_id, self_id, nickname, outcome.message_id, forward_id, title, nodes, meta_text)
+        await _record_forward(group_id, self_id, nickname, outcome.message_id, forward_id, title, nodes, meta_text)
         return outcome.message_id
     if group_id is not None and isinstance(outcome, Dropped):
         # Not "maybe delivered": QQ answered and posted nothing. The text copy would carry the same content.
@@ -363,7 +371,7 @@ async def send_forward(
                 LOGGER.info(
                     "forward to {} was not confirmed ({}) but is in the history as {}", target, outcome, message_id
                 )
-                _record_forward(group_id, self_id, nickname, message_id, forward_id, title, nodes, meta_text)
+                await _record_forward(group_id, self_id, nickname, message_id, forward_id, title, nodes, meta_text)
                 return message_id
             case "unknown":
                 LOGGER.warning(
@@ -399,19 +407,26 @@ async def send_forward(
     )
 
 
-def _stored_nodes(nodes: list[Node], meta_text: str | None) -> list[ForwardNodeData]:
-    """What our message record keeps of a sent forward: its nodes stamped with the send time, images as "[图片]"
-    (no base64 PNGs in the message log), and no metadata node (it describes the run, not the answer, so a later
-    expand_forward must not hand it to the model as content)."""
+async def _stored_nodes(nodes: list[Node], meta_text: str | None) -> list[ForwardNodeData]:
+    """What our message record keeps of a sent forward: its nodes stamped with the send time, each picture as an
+    image segment naming our kept copy of it (``blob``; no base64 in the message log), so a later expand_forward
+    hands the pictures to the model as ``img#N`` handles; "[图片]" when they couldn't be kept. No metadata node (it
+    describes the run, not the answer, so expand_forward must not hand it to the model as content)."""
     sent = int(datetime.now(UTC).timestamp())
     meta = [seg.text(meta_text)] if meta_text else None
+    shown = [s for n in nodes for s in n.segments if s["type"] == "image"]
+    pictures = [base64.b64decode(str(s["data"]["uri"]).removeprefix("base64://")) for s in shown]
+    kept = await keep_pictures(pictures) if pictures else []
+    blobs = iter(kept or [""] * len(shown))
+
+    def stored(s: Segment) -> Segment:
+        if s["type"] != "image":
+            return s
+        blob = next(blobs)
+        return own_image(blob) if blob else seg.text("[图片]")
+
     return [
-        {
-            "user_id": n.user_id,
-            "name": n.name,
-            "time": sent,
-            "segments": [seg.text("[图片]") if s["type"] == "image" else s for s in n.segments],
-        }
+        {"user_id": n.user_id, "name": n.name, "time": sent, "segments": [stored(s) for s in n.segments]}
         for n in nodes
         if n.segments != meta
     ]

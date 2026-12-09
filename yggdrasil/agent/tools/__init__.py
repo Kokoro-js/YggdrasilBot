@@ -1,10 +1,10 @@
 """Agent tools; failures are returned as text so the model can adapt.
 
 Everything in ``ALL_TOOLS`` is read-only. Action tools (``action_tools``) change things; every chat and tldr run has
-them, and each acts only when the code has already decided the speaker may (``Deps.recall_target``). The sandbox
-workspace suite lives in ``agent/tools/sandbox.py`` (its job tools in ``agent/tools/jobs.py``). This module never
-imports them, and the suite's gate ``suite_enabled`` sits here, next to the handler policy it reads, so they need
-nothing from it.
+them. ``recall_message`` acts only when the code has already decided the speaker may (``Deps.recall_target``);
+``record_feedback`` (``agent/tools/feedback.py``) only writes down what the model heard. The sandbox workspace suite
+lives in ``agent/tools/sandbox.py`` (its job tools in ``agent/tools/jobs.py``). This module never imports them, and
+the suite's gate ``suite_enabled`` sits here, next to the handler policy it reads, so they need nothing from it.
 """
 
 from collections.abc import Awaitable, Callable
@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from pydantic_ai import RunContext, Tool
 
 from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.tools import attachments, history, images, web
+from yggdrasil.agent.tools import attachments, feedback, history, images, web
 from yggdrasil.agent.tools.base import ToolResult, chat_tool
 from yggdrasil.settings import Settings
 from yggdrasil.tools.errors import ToolError
@@ -94,4 +94,4 @@ async def recall_message(ctx: RunContext[Deps]) -> str:
 def action_tools() -> list[Tool[Deps]]:
     """The action tools. The same in every run, so a reply that continues an answer sends the tools that answer had
     (``pipeline.session``); whether this run may act is ``Deps``' business."""
-    return [Tool(recall_message, takes_ctx=True)]
+    return [Tool(recall_message, takes_ctx=True), Tool(feedback.record_feedback, takes_ctx=True)]

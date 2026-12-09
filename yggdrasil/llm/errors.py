@@ -1,9 +1,10 @@
 """What a failed model run is recorded and shown as."""
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic_ai.exceptions import ContentFilterError, UnexpectedModelBehavior
+from pydantic_ai.exceptions import ContentFilterError, ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
 
 # What a provider says about an answer it cut off (Anthropic's stop_details, Google's block reason).
@@ -50,3 +51,19 @@ def describe(exc: BaseException) -> str:
         lines = "".join(f"\n{key}: {details[key]}" for key in _DETAIL_KEYS if details.get(key))
         return f"{name}: {exc.message}{lines}"
     return f"{name}: {exc}"
+
+
+# What the earlier models of a route failed with during the model request being recorded (None: nobody records).
+# ``FallbackModel`` moves on to the next model without a word, so an answer from the fallback model looked like the
+# route's first choice having answered.
+FALLBACK_ERRORS: ContextVar[list[str] | None] = ContextVar("fallback_errors", default=None)
+
+
+def note_fallback(exc: Exception) -> bool:
+    """``fallback_on`` of a route's ``FallbackModel``: the next model on an API error, as by default, with the error
+    noted for the record."""
+    if not isinstance(exc, ModelAPIError):
+        return False
+    if (noted := FALLBACK_ERRORS.get()) is not None:
+        noted.append(describe(exc)[:_SUB_CHARS])
+    return True

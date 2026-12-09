@@ -12,9 +12,9 @@ if TYPE_CHECKING:
     from yggdrasil.sandbox import Session
 
 _PREFIX = {"image": "img", "file": "file", "forward": "fwd", "card": "card", "url": "url"}
-# What identifies an attachment, most specific first: a file, the content hash, the protocol's media handle, a
-# forward, a link.
-_IDENTITY_KEYS = ("file_id", "sha1", "ref", "forward_id", "url")
+# What identifies an attachment, most specific first: a file, the content hash, the protocol's media handle, our kept
+# copy of a picture the bot made or sent, a forward, a link.
+_IDENTITY_KEYS = ("file_id", "sha1", "ref", "blob", "forward_id", "url")
 
 
 def _identity(data: dict[str, Any]) -> tuple[str, str] | None:
@@ -89,6 +89,7 @@ class Deps:
     task: str  # route serving this run (chat / tldr); decides whether view_image hands over the raw image
     # QQ id of the replied-to bot message the speaker may recall (None: no recall tool this run)
     recall_target: int | None = None
+    answer_message_id: int | None = None  # QQ id of the bot message this request replies to, whoever may recall it
     self_id: int = 0  # the bot's QQ id; only used to render its own messages/mentions as {bot_name}(你)
     bot_nickname: str = ""  # the bot's QQ nickname, for recording messages tools send themselves
     actions: list[str] = field(default_factory=list)  # side effects done by action tools, for mode=done
@@ -104,10 +105,14 @@ class Deps:
     trigger_message_id: int | None = None
     invocation_id: str | None = None
     request_text: str = ""
+    quoted_text: str = ""  # the message this request replies to, when a member wrote it
     notes: TraceNotes = field(default_factory=TraceNotes)  # what tools showed the model, for the transcript
     # Bytes of the images this run made (render_*, workspace show()) by the sha256 their img#N handle names as
     # ``blob``; the handle data stays JSON-safe for continuations, which read the bytes back from the blob store.
     made_images: dict[str, bytes] = field(default_factory=dict)
+    # One entry per picture generate_image drew or is drawing this run, for its cap (``tools.images.MAX_DRAWN``).
+    # A list, not a count: calls through the tool bridge run on a copy of these Deps and must count on the same one.
+    drawn: list[str] = field(default_factory=list)
     # Tool results must be text (calls through the tool bridge): view_image and scanned read_file pages are described
     # by the vision model instead of handed over as images.
     text_only: bool = False

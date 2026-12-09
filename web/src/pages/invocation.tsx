@@ -153,6 +153,20 @@ export function InvocationPage() {
                       ),
                     ],
                     ["trace", d.trace_url ? <ExternalLink href={d.trace_url}>在 Grafana 打开</ExternalLink> : "—"],
+                    [
+                      "版本",
+                      t?.app ? (
+                        <Meta
+                          className="text-sm"
+                          items={[
+                            <span className="font-mono text-foreground">{t.app.version}</span>,
+                            <span className="font-mono text-xs">{t.app.host}</span>,
+                          ]}
+                        />
+                      ) : (
+                        "—"
+                      ),
+                    ],
                   ]}
                 />
                 {d.error && <Code title="错误" value={d.error} variant="destructive" className="max-h-60" />}

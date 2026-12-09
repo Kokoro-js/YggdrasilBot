@@ -114,9 +114,9 @@ async def upsert_route(task: str, body: RouteIn, actor: Actor) -> TaskRouteRow:
     if (
         task == "sticker_pick"
         and (api := body.params.get("api")) is not None
-        and api not in ("auto", "openrouter", "openai")
+        and api not in ("auto", "openrouter", "openai", "google")
     ):
-        raise unprocessable(f"{task} 路由的 api 参数只能是 auto / openrouter / openai")
+        raise unprocessable(f"{task} 路由的 api 参数只能是 auto / openrouter / openai / google")
     async with change(actor, "route", "upsert", task) as c:
         for pid, model in {(body.provider_id, body.model.strip()), (fallback_provider_id, fallback_model)}:
             if pid is None or model is None:

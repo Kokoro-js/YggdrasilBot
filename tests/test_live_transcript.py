@@ -98,12 +98,12 @@ async def test_the_console_follows_a_run_that_waits_on_a_tool(monkeypatch: pytes
         await waiting.wait()
         await asyncio.sleep(0.1)
         # The request and the model's tool call are there; the tool is still running, so it has no result yet.
-        assert saves[-1] == (True, ["user", "assistant"])
+        assert saves[-1] == (True, ["user", "request", "assistant"])
         assert rows[-1][0] == "running"
         assert rows[-1][1] > 0
         release.set()
         assert await task == "ok"
-    assert saves[-1] == (False, ["user", "assistant", "tool:wait", "assistant"])
+    assert saves[-1] == (False, ["user", "request", "assistant", "tool:wait", "assistant"])
     assert [live for live, _ in saves].count(False) == 1  # nothing is written after the final save
     assert rows[-1][0] == "ok"
 

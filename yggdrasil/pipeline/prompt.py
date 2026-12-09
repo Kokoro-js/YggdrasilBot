@@ -11,6 +11,7 @@ from yggdrasil.config import APP_CONFIG
 from yggdrasil.core.telemetry import TRACER
 from yggdrasil.llm.registry import sees_images
 from yggdrasil.people import self_label
+from yggdrasil.pipeline.session import SWITCH_MARK
 from yggdrasil.prompts import render
 from yggdrasil.qq.client import QQ
 from yggdrasil.relay import relay_url
@@ -98,6 +99,22 @@ def workspace_rules(cfg: ToolSettings, tools: list[str]) -> str:
         sandbox_links=bool(APP_CONFIG.sandbox_link_domain),
         sandbox_bridge=_bridged(cfg),
     )
+
+
+def switch_note(
+    settings: Settings,
+    group_id: int | None,
+    *,
+    tools: list[str],
+    sandbox: ToolSettings | None,
+    skills: list[str],
+    nonce: str,
+) -> str:
+    """What a chat request that goes on from a tldr answer is told, in a system message after the request
+    (``pipeline.session``): the chat instructions for a run with ``tools``, and what the skills it has at hand say
+    about theirs (``skills``, the texts). Nothing is loaded on demand in such a run, the draw tools included."""
+    told = instructions("chat", settings, group_id, tools=tools, sandbox=sandbox, draw=False, report=False, nonce=nonce)
+    return SWITCH_MARK + render("chat_switch", instructions=told, skills=skills)
 
 
 def now_text() -> str:

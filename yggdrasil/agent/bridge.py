@@ -1,5 +1,5 @@
 """The tool bridge, bot side: code in a workspace (``sh`` / ``py`` of a chat run, background jobs) calls the bot's
-read-only tools (a live chat run's code also its render tools) and fetches chat attachments by reference over HTTP on
+read-only tools (a live chat run's code also its picture tools) and fetches chat attachments by reference over HTTP on
 the relay's port (:mod:`yggdrasil.relay.bridge`).
 
 Credentials: a chat run gets one token at its first ``sh`` / ``py`` call (``bridge_file``: written as ``bridge.json``
@@ -51,7 +51,7 @@ from yggdrasil.sandbox.job_model import Job
 from yggdrasil.sandbox.jobs import runner
 from yggdrasil.settings import Settings
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.transcript.capture import text_part
+from yggdrasil.transcript.capture import take_side_calls, text_part
 from yggdrasil.transcript.notes import TraceNotes
 from yggdrasil.transcript.schema import BridgeCall, Entry
 from yggdrasil.transcript.store import append_job
@@ -73,7 +73,7 @@ TOOLS = (
 """Chat tools workspace code may call (when the group has them enabled for chat)."""
 QQ_TOOLS = ("member_info", "group_info", "group_files")
 """``qq`` skill tools workspace code may call (when the group has the skill)."""
-RENDER_TOOLS = ("render_mermaid", "render_markdown", "render_html")
+PICTURE_TOOLS = ("render_mermaid", "render_markdown", "render_html", "generate_image")
 """Chat tools only the code of a live chat run's ``sh`` / ``py`` may call: the picture becomes an ``img#N`` handle of
 that run, named in the ``sh`` / ``py`` result, for the reply to embed. A background job has no reply to embed it in."""
 MEDIA = "media"
@@ -93,7 +93,7 @@ class Refused(Exception):
 
 @cache
 def _registry() -> dict[str, Tool[Deps]]:
-    fns = {name: ALL_TOOLS[name] for name in (*TOOLS, *RENDER_TOOLS)} | {
+    fns = {name: ALL_TOOLS[name] for name in (*TOOLS, *PICTURE_TOOLS)} | {
         "member_info": qq_skill.member_info,
         "group_info": qq_skill.group_info,
         "group_files": qq_skill.group_files,
@@ -103,10 +103,10 @@ def _registry() -> dict[str, Tool[Deps]]:
 
 def allowed_tools(settings: Settings, group_id: int | None, *, live: bool = False) -> tuple[str, ...]:
     """The bridge tools of a chat run in this group: its enabled tools among ``TOOLS``, plus ``QQ_TOOLS`` when it has
-    the ``qq`` skill, plus ``RENDER_TOOLS`` for the run's own ``sh`` / ``py`` (``live``; not for the jobs it starts).
+    the ``qq`` skill, plus ``PICTURE_TOOLS`` for the run's own ``sh`` / ``py`` (``live``; not for the jobs it starts).
     Handler exclusions don't apply: chat leaves ``recent_chat`` out only because its prompt already carries the
     recent chat, which workspace code doesn't see."""
-    names = [name for name in (*TOOLS, *(RENDER_TOOLS if live else ())) if name in settings.tools.enabled]
+    names = [name for name in (*TOOLS, *(PICTURE_TOOLS if live else ())) if name in settings.tools.enabled]
     if qq_skill.ID in skill_names(settings, "chat", group_id):
         names += QQ_TOOLS
     return tuple(names)
@@ -341,6 +341,7 @@ async def _record(
         outcome="error" if failed else "ok",
         duration_ms=int(elapsed * 1000),
         display=notes.displays.pop(call_id, None),
+        calls=take_side_calls(notes, call_id),
     )
     LOGGER.bind(audit="sandbox", action="bridge_call", group=grant.group_id, job=grant.job_id).info(
         "tool bridge {}: {} {} in {:.1f}s", grant.job_id, name, call.outcome, elapsed
@@ -383,12 +384,12 @@ async def call_tool(grant: Grant, name: str, args: object) -> str:
             tool_name=name, content=e.errors(include_url=False, include_context=False), outcome="retried"
         )
         raise Refused(422, err.model_response_str()) from e
-    target = await _admit(grant, scope, live_only=name in RENDER_TOOLS)
+    target = await _admit(grant, scope, live_only=name in PICTURE_TOOLS)
 
     async def body(ctx: RunContext[Deps]) -> tuple[str, str]:
         text = _text(await tool.function_schema.call(valid, ctx))
         run, parent, failed = ctx.deps.bridge, target.parent, ctx.tool_call_id in ctx.deps.notes.errors
-        if name in RENDER_TOOLS and run is not None and parent is not None and not failed:
+        if name in PICTURE_TOOLS and run is not None and parent is not None and not failed:
             run.made.setdefault(parent.tool_call_id or "", []).append(f"{name}：{text}")
         return text, text
 

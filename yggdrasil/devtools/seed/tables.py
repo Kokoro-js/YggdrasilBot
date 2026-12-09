@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from yggdrasil.db.models import (
     BotEvent,
     DailyDigest,
+    Feedback,
     GlossaryCandidate,
     GlossaryTerm,
     Group,
@@ -501,6 +502,67 @@ async def add_reviews(review_inv: UUID) -> None:
                     verdict=verdict_record("output", ("Controversial", 0.66, "review", ["违规"])),
                     status="expired",
                     expires_at=NOW - timedelta(days=1),
+                ),
+            ]
+        )
+
+
+async def add_feedback(about: UUID, by: UUID) -> None:
+    """Three remarks in the tech group: an open one about the answer of run ``about`` (recorded by run ``by``), an
+    open wish and a handled one."""
+    async with get_session() as s:
+        answer = await s.scalar(select(Invocation).where(Invocation.id == about))
+        assert answer is not None
+        s.add_all(
+            [
+                Feedback(
+                    created_at=NOW - timedelta(minutes=5),
+                    group_id=TECH,
+                    user_id=20003,
+                    invocation_id=by,
+                    about_qq_message_id=answer.reply_qq_message_id,
+                    kind="answer",
+                    summary="上一条回答里的柱状图把 3.13 和 3.14 的数据标反了，结论因此也反了。",
+                    quote="你这图画反了吧，快的那根明明是 3.14t",
+                ),
+                Feedback(
+                    created_at=NOW - timedelta(hours=6),
+                    group_id=TECH,
+                    user_id=20002,
+                    kind="wish",
+                    summary="希望总结长聊天记录时能按人分开列出各自的观点。",
+                    quote="总结能不能按人分一下，谁说了啥",
+                ),
+                Feedback(
+                    created_at=NOW - timedelta(hours=2),
+                    group_id=TECH,
+                    user_id=20003,
+                    kind="other",
+                    summary="placeholder",
+                    status="unverified",
+                ),
+                Feedback(
+                    created_at=NOW - timedelta(hours=9),
+                    group_id=TECH,
+                    user_id=20002,
+                    kind="bug",
+                    summary="Bot 失误：点评群名片时误调了 sandbox_put 去处理一张不存在的图片。",
+                    status="invalid",
+                    note="模型把自己的失误记成了反馈",
+                    handled_by="admin@example.com",
+                    handled_at=NOW - timedelta(hours=8),
+                ),
+                Feedback(
+                    created_at=NOW - timedelta(days=1),
+                    group_id=TECH,
+                    user_id=20004,
+                    kind="bug",
+                    summary="读 B 站视频链接时只返回了标题，没有字幕内容。",
+                    quote="b站那个链接你根本没看内容啊",
+                    status="done",
+                    note="字幕接口换了签名，已在适配器里修复",
+                    handled_by="admin@example.com",
+                    handled_at=NOW - timedelta(hours=20),
                 ),
             ]
         )

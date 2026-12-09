@@ -8,6 +8,7 @@ never raises into the caller: a transcript is a record, not part of the reply.
 import asyncio
 import contextlib
 import json
+import socket
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
@@ -15,6 +16,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from yggdrasil import __version__
 from yggdrasil.core.log import LOGGER
 from yggdrasil.db.models import Message, Transcript, TranscriptBlob
 from yggdrasil.db.session import get_session
@@ -76,8 +78,10 @@ async def store_blobs(blobs: dict[str, Blob]) -> None:
 
 
 async def build_context(notes: TraceNotes, group_id: int | None, items: list[Entry]) -> dict[str, Any]:
-    """What the entries point at: message snapshots, group cards, the image keys whose bytes we kept."""
+    """What the entries point at: message snapshots, group cards, the image keys whose bytes we kept. And which
+    build on which host wrote it: a run during a rollout is on the old or the new code."""
     context: dict[str, Any] = {"version": VERSION, "group_id": group_id}
+    context["app"] = {"version": __version__, "host": socket.gethostname()}
     if notes.bot:
         context["bot"] = {"user_id": notes.bot[0], "name": notes.bot[1]}
     if not notes.full:

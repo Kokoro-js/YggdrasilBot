@@ -8,6 +8,12 @@ group said since, and the request (``agent.context.build_followup_context``). Ev
 byte for byte what the provider saw last time, so its prompt cache hits; this is why instructions never depend on
 the request. The run's handles and block nonce carry over, so ``fwd#1`` or ``<请求-ab12cd>`` in the old messages
 still mean what they meant.
+
+A tldr answer was given with the tldr tools and instructions, and the reply to it is a chat request. Where the
+route's models can take it (``llm.registry.pins``), that reply goes on as chat without losing the cache: one system
+message after the request (``pipeline.prompt.switch_note``, starting with ``SWITCH_MARK``) carries the chat
+instructions and defines the tools the tldr run did not have. The kept ``Setup`` still names the tldr route,
+instructions and tools, since those are what stays in front; ``sandbox`` and ``skills`` are then the chat run's.
 """
 
 import json
@@ -17,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from pydantic import ValidationError
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, SystemPromptPart
 from sqlalchemy import delete, select
 
 from yggdrasil.agent.deps import Handles
@@ -28,6 +34,7 @@ from yggdrasil.db.session import get_session
 # A bigger run (mostly inline images, kept as base64) is not kept: replies to it start over with the full context.
 MAX_HISTORY_CHARS = 4_000_000
 RETENTION = timedelta(days=1)  # rows older than this are deleted whenever a new one is saved
+SWITCH_MARK = "【任务变更】"
 
 
 @dataclass(slots=True)
@@ -50,6 +57,16 @@ class Session:
     nonce: str
     seen_message_id: int | None  # the newest chat message the conversation had seen (messages.id)
     created_at: datetime
+
+    @property
+    def switched(self) -> bool:
+        """Whether the conversation went on as chat after a tldr answer: it holds the message that says so."""
+        return any(
+            isinstance(part, SystemPromptPart) and part.content.startswith(SWITCH_MARK)
+            for message in self.messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+        )
 
 
 async def save(

@@ -10,6 +10,7 @@ import {
   MessagesSquareIcon,
   ScrollTextIcon,
   SearchIcon,
+  SlidersHorizontalIcon,
   TerminalIcon,
   TriangleAlertIcon,
   WrenchIcon,
@@ -25,6 +26,7 @@ import type {
   PageDisplay,
   QqContextDisplay,
   QqMessage,
+  SubCall,
   ToolCallPart,
   TranscriptOut,
 } from "@/client/types.gen";
@@ -253,6 +255,65 @@ function SystemEntry({ entry }: { entry: Entry }) {
       }
     >
       {missing ? <Missing chars={chars} /> : <Code value={text} language="markdown" className="max-h-[32rem]" />}
+    </Row>
+  );
+}
+
+/** What a model request carried besides its messages: the settings and the tools in the model's sight. The first
+ * one of a run lists them all; a later one only what changed (a skill loaded in between). The names sit in a
+ * wrapping row; one at a time opens to its description and arguments. */
+function RequestEntry({ entry }: { entry: Entry }) {
+  const tools = entry.tools ?? [];
+  const dropped = entry.dropped ?? [];
+  const total = entry.tool_count ?? tools.length;
+  const whole = tools.length === total && dropped.length === 0;
+  const [open, setOpen] = useState<string | null>(null);
+  const shown = tools.find((tool) => tool.name === open);
+  const facts: [string, ReactNode][] = [];
+  if (entry.settings) facts.push(["模型设置", <code className="font-mono text-xs wrap-anywhere">{JSON.stringify(entry.settings)}</code>]);
+  if (entry.output_mode) facts.push(["输出方式", <span className="font-mono text-xs">{entry.output_mode}</span>]);
+  if (dropped.length) facts.push(["不再可见", <span className="font-mono text-xs wrap-anywhere">{dropped.join(" ")}</span>]);
+  return (
+    <Row
+      at={entry.at}
+      line={
+        <TraceLine>
+          <TraceIcon>
+            <SlidersHorizontalIcon />
+          </TraceIcon>
+          <TraceTitle>请求参数</TraceTitle>
+          <TraceDescription>
+            {whole ? `模型可见的工具 ${total} 个` : `模型可见的工具 ${total} 个，其中变动 ${tools.length + dropped.length} 个`}
+          </TraceDescription>
+        </TraceLine>
+      }
+    >
+      {facts.length > 0 && <Facts items={facts} />}
+      {tools.length > 0 && (
+        <div className="grid min-w-0 gap-2">
+          <SubHeading>{whole ? "模型可见的工具" : "新出现或有变动的工具"}</SubHeading>
+          <div className="flex flex-wrap gap-1">
+            {tools.map((tool) => (
+              <Button
+                key={tool.name}
+                size="sm"
+                variant={tool.name === open ? "secondary" : "outline"}
+                aria-pressed={tool.name === open}
+                className="h-6 px-2 font-mono text-xs font-normal"
+                onClick={() => setOpen(tool.name === open ? null : tool.name)}
+              >
+                {tool.name}
+              </Button>
+            ))}
+          </div>
+          {shown && (
+            <div className="grid min-w-0 gap-2">
+              {shown.description && <Code title={shown.name} value={shown.description} language="markdown" className="max-h-60" />}
+              <Code title="参数" value={JSON.stringify(shown.parameters ?? {}, null, 2)} language="json" className="max-h-60" />
+            </div>
+          )}
+        </div>
+      )}
     </Row>
   );
 }
@@ -544,6 +605,7 @@ function BridgeCards({ calls }: { calls: BridgeCall[] }) {
             outcome: c.outcome,
             duration_ms: c.duration_ms,
             display: c.display,
+            calls: c.calls,
           }}
         />
       ))}
@@ -634,6 +696,7 @@ function ToolCard({ call, entry }: { call?: ToolCallPart; entry?: Entry }) {
           <BridgeCards calls={entry.bridge} />
         </div>
       )}
+      {!!entry?.calls?.length && <SideCalls calls={entry.calls} />}
     </Row>
   );
 }
@@ -663,10 +726,13 @@ function FinalResult({ call, entry }: { call: ToolCallPart; entry?: Entry }) {
 
 function UsageText({ usage }: { usage: NonNullable<Entry["usage"]> }) {
   return (
-    <Hint content={`输入 ${usage.input ?? 0} tokens，其中缓存 ${usage.cached ?? 0}\n输出 ${usage.output ?? 0} tokens`}>
+    <Hint
+      content={`输入 ${usage.input ?? 0} tokens，其中读缓存 ${usage.cached ?? 0}、写缓存 ${usage.cache_write ?? 0}\n输出 ${usage.output ?? 0} tokens`}
+    >
       <span className="inline-flex flex-wrap gap-x-2 tabular-nums">
         <span>输入 {fmtTokens(usage.input ?? 0)}</span>
         {!!usage.cached && <span>缓存 {fmtTokens(usage.cached)}</span>}
+        {!!usage.cache_write && <span>写缓存 {fmtTokens(usage.cache_write)}</span>}
         <span>输出 {fmtTokens(usage.output ?? 0)}</span>
       </span>
     </Hint>
@@ -759,8 +825,45 @@ function EventEntry({ entry }: { entry: Entry }) {
         </TraceLine>
       }
     >
-      {body || undefined}
+      {body || entry.calls?.length ? (
+        <>
+          {body}
+          {!!entry.calls?.length && <SideCalls calls={entry.calls} />}
+        </>
+      ) : undefined}
     </Row>
+  );
+}
+
+const NO_RESULTS = new Map<string, Entry>();
+
+/** Model calls a tool or the pipeline made on the side (describing a picture, moderating one, a notice), each as
+ * the short conversation it was: instructions, what it was sent, what the request carried, the answer. */
+function SideCalls({ calls }: { calls: SubCall[] }) {
+  return (
+    <div className="grid gap-1">
+      <SubHeading>另外调用的模型</SubHeading>
+      {calls.map((c, i) => (
+        <Disclosure key={i} label={<span className="font-mono text-foreground">{c.name}</span>}>
+          <div className="grid min-w-0 gap-3 border-l pl-3">
+            {(c.entries ?? []).map((e, j) => {
+              switch (e.kind) {
+                case "system":
+                  return <SystemEntry key={j} entry={e} />;
+                case "request":
+                  return <RequestEntry key={j} entry={e} />;
+                case "user":
+                  return <UserEntry key={j} entry={e} source="pydantic-ai" />;
+                case "assistant":
+                  return <AssistantEntry key={j} entry={e} results={NO_RESULTS} />;
+                default:
+                  return <EventEntry key={j} entry={e} />;
+              }
+            })}
+          </div>
+        </Disclosure>
+      ))}
+    </div>
   );
 }
 
@@ -829,6 +932,8 @@ export function Transcript({ transcript: t, startedAt }: { transcript: Transcrip
           switch (e.kind) {
             case "system":
               return <SystemEntry key={i} entry={e} />;
+            case "request":
+              return <RequestEntry key={i} entry={e} />;
             case "user":
               return <UserEntry key={i} entry={e} source={t.source} />;
             case "assistant":

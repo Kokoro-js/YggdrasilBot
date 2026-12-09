@@ -5,7 +5,8 @@ variables name, which must then be reachable; without it they skip. Any other te
 
 Redis: every ``kv.redis_client()`` is one in-process fake, emptied before each test; no test reaches a server.
 
-Also the runtime config a test runs under, the bot's own messages, and the embedding space search runs against."""
+Also the runtime config a test runs under, the bot's own messages and the pictures it keeps of them, and the embedding
+space search runs against."""
 
 import dataclasses
 import os
@@ -19,8 +20,10 @@ from sqlalchemy import event, text
 
 from tests.support.db import embed_space, unit_vector
 from yggdrasil import kv, runtime
+from yggdrasil.agent import media
 from yggdrasil.config import DB_CONFIG
 from yggdrasil.db import session
+from yggdrasil.delivery import send
 from yggdrasil.ingest.writer import WRITER, IncomingMessage
 from yggdrasil.llm import registry
 
@@ -123,6 +126,22 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> list[IncomingMessage]:
     out: list[IncomingMessage] = []
     monkeypatch.setattr(WRITER, "submit", out.append)
     return out
+
+
+@pytest.fixture
+def kept_pictures(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
+    """The pictures the bot keeps of what it sent (``transcript_blobs``, by sha256), held here instead of stored."""
+    store: dict[str, bytes] = {}
+
+    async def put(blobs: dict[str, Any]) -> None:
+        store.update({sha: blob.data for sha, blob in blobs.items()})
+
+    async def get(sha: str) -> SimpleNamespace | None:
+        return SimpleNamespace(data=store[sha]) if sha in store else None
+
+    monkeypatch.setattr(send, "store_blobs", put)
+    monkeypatch.setattr(media, "stored_blob", get)
+    return store
 
 
 @pytest.fixture

@@ -26,6 +26,7 @@ from yggdrasil.db.models.memory import (
 )
 from yggdrasil.db.models.ops import (
     BotEvent,
+    Feedback,
     Invocation,
     InvocationSession,
     ModerationResult,
@@ -42,6 +43,7 @@ __all__ = [
     "ConfigAudit",
     "DailyDigest",
     "EmbedSpace",
+    "Feedback",
     "GlossaryCandidate",
     "GlossaryTerm",
     "Group",

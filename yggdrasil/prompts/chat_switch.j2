@@ -1,0 +1,11 @@
+{# vars: instructions (the chat instructions as chat_system renders them for this run), skills (what each skill the run has at hand says about its tools; a list of texts). Sent once, as a system message after the request, when a chat request replies to a tldr answer and the conversation goes on with the chat tools (pipeline.session). The code puts a fixed mark in front; the JSON shape of the reply is already in the instructions above it. #}
+上面的总结任务已经结束。这条请求是群友回复你那篇总结提出的：从这里起按下面的答疑要求回答，前面关于总结的要求不再适用，回复的 JSON 格式不变。你手里的工具也比刚才多了，下面提到的都可以直接用。
+
+{{ instructions }}
+{% if skills %}
+
+## 这次还能用的工具
+{% for text in skills %}
+{{ text }}
+{% endfor %}
+{% endif %}

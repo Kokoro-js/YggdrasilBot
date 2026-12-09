@@ -9,6 +9,7 @@ Fails closed: any error or unparsable answer counts as unsafe.
 import asyncio
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic_ai import Agent
 
@@ -17,6 +18,7 @@ from yggdrasil.core.log import LOGGER
 from yggdrasil.llm.registry import chat_model
 from yggdrasil.llm.streaming import drain_events
 from yggdrasil.prompts import render
+from yggdrasil.transcript.capture import TranscriptRecorder
 
 _ANSWER = re.compile(r"^\s*(SAFE|UNSAFE)\b\s*:?\s*([a-z_]*)", re.IGNORECASE)
 
@@ -28,6 +30,8 @@ class ImageVerdict:
     model: str = ""  # route label, for token accounting ("" when no model was called)
     input_tokens: int = 0
     output_tokens: int = 0
+    # The ``TranscriptRecorder`` that watched the call, for whoever keeps a record of the run it was made for.
+    record: Any = None
 
 
 def parse_answer(text: str) -> tuple[bool, str]:
@@ -46,9 +50,12 @@ async def check_image(blob: bytes) -> ImageVerdict:
     except Exception as e:
         LOGGER.warning("image moderation unavailable: {}", e)
         return ImageVerdict(False, "error")
+    recorder = TranscriptRecorder()
     try:
         image = await asyncio.to_thread(model_image, blob)  # an animation is checked frame by frame
-        agent = Agent(resolved.model, instructions=render("image_moderation"), name="image_moderation")
+        agent = Agent(
+            resolved.model, instructions=render("image_moderation"), name="image_moderation", capabilities=[recorder]
+        )
         result = await agent.run(
             [f"审核这张图片。{image.note}", image.content],
             model_settings=resolved.settings,
@@ -56,9 +63,11 @@ async def check_image(blob: bytes) -> ImageVerdict:
         )
     except Exception as e:
         LOGGER.warning("image moderation failed: {}", e)
-        return ImageVerdict(False, "error", resolved.label)
+        return ImageVerdict(False, "error", resolved.label, record=recorder)
     usage = result.usage
     safe, category = parse_answer(result.output)
     if category == "error":
         LOGGER.warning("image moderation gave no verdict: {!r}", result.output[:200])
-    return ImageVerdict(safe, category, resolved.label, usage.input_tokens or 0, usage.output_tokens or 0)
+    return ImageVerdict(
+        safe, category, resolved.label, usage.input_tokens or 0, usage.output_tokens or 0, record=recorder
+    )

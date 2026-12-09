@@ -1,24 +1,33 @@
-"""Streamed model requests: per-request TTFT and generation speed, and the shared event handler.
+"""Streamed model requests: per-request TTFT and generation speed, the limits on a stream that says nothing, and
+the shared event handler.
 
 Every ``agent.run`` passes ``event_stream_handler=drain_events`` so pydantic-ai streams each model
 request; the time between chunks is what tells first-token latency apart from generation speed.
 A caller that wants the numbers for its own run (the reply metadata) sets ``RUN_STATS`` first.
 """
 
+import asyncio
 import time
-from collections.abc import AsyncGenerator, AsyncIterable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic_ai import RunContext
-from pydantic_ai.messages import AgentStreamEvent, ModelMessage, ThinkingPart
+from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.messages import AgentStreamEvent, ModelMessage, ModelResponseStreamEvent, ThinkingPart
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 
 from yggdrasil.core.metrics import LLM_OUTPUT_SPEED, LLM_TTFT
+
+# A stream that says nothing is cut (owner, 2026-12-09): a request went out, the gateway answered 200, and nothing
+# came for minutes while the run sat there; the HTTP read timeout never fires on a stream that keeps its
+# connection alive. Before the first event the route's next model takes over; later the request fails.
+FIRST_EVENT_S = 30.0  # from sending the request to the first event of the answer (thinking counts)
+IDLE_S = 60.0  # between two events of an answer
 
 # Short outputs (a tool call, a one-word reply) end before the speed means anything, and a response a
 # proxy delivers in one burst after the first chunk would read as thousands of tokens per second.
@@ -77,8 +86,26 @@ def _has_streamed_thinking(response: StreamedResponse) -> bool:
     return False
 
 
+async def _alive(
+    first: list[ModelResponseStreamEvent], events: AsyncIterator[ModelResponseStreamEvent], model: str
+) -> AsyncIterator[ModelResponseStreamEvent]:
+    """``first`` (the event already taken), then the rest of ``events``; ends the request when ``IDLE_S`` pass
+    without one."""
+    for event in first:
+        yield event
+    while True:
+        try:
+            event = await asyncio.wait_for(anext(events), IDLE_S)
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            raise ModelAPIError(model, f"流式输出中途停了 {IDLE_S:g} 秒，已中断") from None
+        yield event
+
+
 class MeteredModel(WrapperModel):
-    """Records ``ygg.llm.ttft`` and ``ygg.llm.output_speed`` for each streamed request."""
+    """Records ``ygg.llm.ttft`` and ``ygg.llm.output_speed`` for each streamed request, and cuts a stream that
+    says nothing (``FIRST_EVENT_S``, ``IDLE_S``)."""
 
     def __init__(self, wrapped: Model, *, task: str, label: str, display: str) -> None:
         super().__init__(wrapped)
@@ -94,9 +121,24 @@ class MeteredModel(WrapperModel):
         run_context: RunContext[Any] | None = None,
     ) -> AsyncGenerator[StreamedResponse]:
         started = time.perf_counter()
-        async with self.wrapped.request_stream(
-            messages, model_settings, model_request_parameters, run_context
-        ) as response:
+        async with AsyncExitStack() as stack:
+            # The first event is waited for here, before the response is handed on: an error while the stream
+            # opens is the only one a FallbackModel answers by trying its next model.
+            first: list[ModelResponseStreamEvent] = []
+            try:
+                async with asyncio.timeout(FIRST_EVENT_S):
+                    response = await stack.enter_async_context(
+                        self.wrapped.request_stream(messages, model_settings, model_request_parameters, run_context)
+                    )
+                    events = aiter(response)
+                    try:
+                        first.append(await anext(events))
+                    except StopAsyncIteration:
+                        pass
+            except TimeoutError:
+                raise ModelAPIError(self.model_name, f"{FIRST_EVENT_S:g} 秒内没有开始输出，已中断") from None
+            # What the agent iterates from here on: the same events, watched for silence.
+            response._event_iterator = _alive(first, events, self.model_name)  # pyright: ignore[reportPrivateUsage]
             yield response
         # The agent exits this context only after it has consumed the whole stream.
         ttft = response.time_to_first_chunk(started)

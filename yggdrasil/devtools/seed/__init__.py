@@ -22,6 +22,7 @@ from sqlalchemy import delete, or_, select
 from yggdrasil.db.models import (
     BotEvent,
     DailyDigest,
+    Feedback,
     GlossaryCandidate,
     GlossaryTerm,
     Group,
@@ -62,6 +63,7 @@ from yggdrasil.devtools.seed.scenarios import PRIVATE_OPS, RUNS
 from yggdrasil.devtools.seed.tables import (
     add_base,
     add_events,
+    add_feedback,
     add_memory,
     add_reviews,
     add_sticker_drops,
@@ -81,6 +83,7 @@ async def reset() -> None:
             delete(Invocation).where(or_(Invocation.group_id.in_(groups), Invocation.trace_id.startswith(TRACE_PREFIX)))
         )
         await s.execute(delete(ReviewItem).where(ReviewItem.group_id.in_(groups)))
+        await s.execute(delete(Feedback).where(Feedback.group_id.in_(groups)))
         await s.execute(delete(BotEvent).where(seeded_events))
         await s.execute(delete(SandboxJob).where(SandboxJob.id.in_(JOB_IDS)))
         await s.execute(delete(Message).where(Message.group_id.in_(groups)))
@@ -125,4 +128,5 @@ async def seed() -> None:
         ids[run.key] = await invoke(run, chats)
     await invoke(PRIVATE_OPS, chats)
     await add_reviews(ids["ask_review"])
+    await add_feedback(ids["ask_chart"], ids["ask_plain"])
     await add_jobs(chats)

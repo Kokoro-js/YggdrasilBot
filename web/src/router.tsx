@@ -2,6 +2,7 @@ import { createRootRoute, createRoute, createRouter } from "@tanstack/react-rout
 import { Layout } from "@/components/layout";
 import { AdminsPage } from "@/pages/admins";
 import { EventsPage } from "@/pages/events";
+import { FeedbackPage } from "@/pages/feedback";
 import { GroupsPage } from "@/pages/groups";
 import { InvocationPage } from "@/pages/invocation";
 import { InvocationsPage } from "@/pages/invocations";
@@ -38,6 +39,7 @@ const routeTree = rootRoute.addChildren([
   page("/settings", SettingsPage),
   page("/prompts", PromptsPage),
   page("/reviews", ReviewsPage),
+  page("/feedback", FeedbackPage),
   page("/events", EventsPage),
   page("/memory", MemoryPage),
   page("/invocations", InvocationsPage),

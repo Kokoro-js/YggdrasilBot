@@ -4,6 +4,7 @@ The transport only translates representation. Callers own the questions, options
 thresholds and actions; no provider adapter adds choices or invents answers.
 """
 
+import json
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
@@ -17,6 +18,8 @@ class DecisionError(Exception):
 class PredicateQuestion(BaseModel):
     type: Literal["predicate"] = "predicate"
     instructions: str
+    true_description: str | None = None
+    false_description: str | None = None
 
 
 class ChoiceQuestion(BaseModel):
@@ -64,7 +67,7 @@ _ANSWER = TypeAdapter(Annotated[Answer, Field(discriminator="type")])
 
 
 def encode(
-    api: Literal["openai", "openrouter"], state: str | dict[str, Any], questions: Mapping[str, Question]
+    api: Literal["openai", "openrouter", "google"], state: str | dict[str, Any], questions: Mapping[str, Question]
 ) -> dict[str, Any]:
     if api == "openai":
         named = []
@@ -82,15 +85,28 @@ def encode(
     keyed = {}
     for name, q in questions.items():
         wire = {"type": "noul" if isinstance(q, PredicateQuestion) else q.type, "instructions": q.instructions}
-        if isinstance(q, ChoiceQuestion):
+        if isinstance(q, PredicateQuestion):
+            criteria: dict[str, str] = {}
+            if q.true_description is not None:
+                criteria["true_description" if api == "google" else "true"] = q.true_description
+            if q.false_description is not None:
+                criteria["false_description" if api == "google" else "false"] = q.false_description
+            if criteria:
+                wire["criteria"] = criteria
+        elif isinstance(q, ChoiceQuestion):
             wire["criteria"] = q.choices
         elif isinstance(q, ScoreQuestion):
             wire["criteria"] = q.levels
         keyed[name] = wire
+    if api == "google":
+        text = state if isinstance(state, str) else json.dumps(state, ensure_ascii=False)
+        return {"input": text, "questions": keyed}
     return {"state": state, "questions": keyed}
 
 
-def decode(api: Literal["openai", "openrouter"], raw: Any, questions: Mapping[str, Question]) -> dict[str, Answer]:
+def decode(
+    api: Literal["openai", "openrouter", "google"], raw: Any, questions: Mapping[str, Question]
+) -> dict[str, Answer]:
     """Validate both providers equally, including answer identity, type and allowed values."""
     try:
         if api == "openai":
@@ -112,7 +128,7 @@ def decode(api: Literal["openai", "openrouter"], raw: Any, questions: Mapping[st
             if not isinstance(wire, dict):
                 raise ValueError("expected typed answer")
             data = dict(wire)
-            if api == "openrouter" and data.get("type") == "noul":
+            if api in ("openrouter", "google") and data.get("type") == "noul":
                 data = {"type": "predicate", "probability": data.get("noul")}
             if api == "openai" and "probabilities" in data:
                 values = data["probabilities"]

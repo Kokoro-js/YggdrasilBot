@@ -5,16 +5,19 @@ Anthropic Messages API (new-api serves both; its Claude channels only support to
 latter). Embeddings, rerank and model listing always use OpenAI-compatible routes.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlparse
 
 import httpx
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic_ai.models import Model
-from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.exceptions import UserError
+from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models import Model, ModelRequestParameters
+from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.profiles import ModelProfile, merge_profile
@@ -39,8 +42,9 @@ from yggdrasil.llm import decisions
 from yggdrasil.llm import images as image_api
 from yggdrasil.llm.catalog import UPSTREAM_PREFIX, ModelCaps
 from yggdrasil.llm.decisions import Answer, DecisionError, Question
+from yggdrasil.llm.errors import note_fallback
 from yggdrasil.llm.images import GeneratedImages, ImageOptions, ImageVariant
-from yggdrasil.llm.protocols import resolve_api
+from yggdrasil.llm.protocols import gemini_root, resolve_api
 from yggdrasil.llm.streaming import MeteredModel
 from yggdrasil.runtime import ProviderInfo, Route, Snapshot, snapshot
 
@@ -68,7 +72,8 @@ TASKS = (
     # and Gemini native :generateContent.
     "image",
     "image_precise",
-    # Judges sticker timing and selection (yggdrasil.stickers.drop) via OpenAI or OpenRouter Decisions.
+    # Picks a sticker to drop into the chat (yggdrasil.stickers.drop): a decision model via OpenAI, OpenRouter,
+    # or Google's Decisions API, not a chat model.
     "sticker_pick",
 )
 CHAT_TASKS = tuple(
@@ -255,17 +260,102 @@ def display_name(p: ProviderInfo, model: str) -> str:
     return model.rsplit("/", 1)[-1]
 
 
-def _anthropic_profile(name: str, forced_tool_choice: bool) -> ModelProfile:
+_CLAUDE_VERSION = re.compile(r"claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)")
+# The first version of each family that takes a system message and tool definitions between the messages
+# (Anthropic's "Mid-conversation system messages and tool changes", read 2026-12-08). Sonnet 5 does not.
+_INLINE_SINCE = {"fable": (5, 0), "mythos": (5, 0), "opus": (4, 8), "sonnet": (5, 5), "haiku": (5, 5)}
+INLINE_TOOLS_BETA = "inline-tools-2026-09-15"
+
+
+def _claude(model: str) -> tuple[str, tuple[int, int]] | None:
+    """Family and version of a Claude model id; gateway prefixes are fine."""
+    m = _CLAUDE_VERSION.search(model)
+    return None if m is None else (m[1], (int(m[2]), int(m[3] or 0)))
+
+
+def _takes_inline_tools(model: str) -> bool:
+    claude = _claude(model)
+    return claude is not None and claude[1] >= _INLINE_SINCE[claude[0]]
+
+
+@dataclass(frozen=True, slots=True)
+class Pinned:
+    """What a conversation's earlier requests declared ahead of the messages, for a run that offers more tools than
+    they did.
+
+    A changed ``tools`` array loses the provider's prompt cache of the whole conversation. So the model sends the
+    array as it was (``tools``: the names it had) and defines every other tool inside the conversation, where the
+    run starts to have it: in the system message that starts with ``mark``, which the run's messages hold as a
+    ``SystemPromptPart``. Everything before that message is then what the provider has cached."""
+
+    tools: frozenset[str]
+    mark: str
+
+
+class _AnthropicModel(AnthropicModel):
+    """Requests summarized thinking (via ``thinking_summary=True``) and, with ``pinned``, keeps the ``tools`` array
+    of the conversation's earlier requests (``Pinned``)."""
+
+    def __init__(self, name: str, *, provider: AnthropicProvider, profile: ModelProfile, pinned: Pinned | None) -> None:
+        super().__init__(name, provider=provider, profile=profile, settings=ModelSettings(thinking_summary=True))
+        self._pinned = pinned
+
+    def _prepare_tools_and_tool_choice(
+        self, model_settings: AnthropicModelSettings, model_request_parameters: ModelRequestParameters
+    ) -> Any:
+        tools, choice = super()._prepare_tools_and_tool_choice(model_settings, model_request_parameters)
+        if self._pinned is not None:
+            tools = [tool for tool in tools if tool.get("name") in self._pinned.tools]
+        return tools, choice
+
+    async def _map_message(
+        self,
+        messages: list[ModelMessage],
+        model_request_parameters: ModelRequestParameters,
+        model_settings: AnthropicModelSettings,
+        **kwargs: Any,
+    ) -> Any:
+        system, mapped = await super()._map_message(messages, model_request_parameters, model_settings, **kwargs)
+        if (pinned := self._pinned) is None:
+            return system, mapped
+        offered, _ = super()._prepare_tools_and_tool_choice(model_settings, model_request_parameters)
+        for message in cast("list[dict[str, Any]]", mapped):
+            blocks = message["content"]
+            if message["role"] == "system" and str(blocks[0].get("text", "")).startswith(pinned.mark):
+                # Defined by value: the definition is the entry the tools array would have held.
+                message["content"] = [
+                    *blocks,
+                    *(
+                        {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": tool}}
+                        for tool in offered
+                        if tool.get("name") not in pinned.tools
+                    ),
+                ]
+                return system, mapped
+        raise UserError(f"a run with pinned tools needs the system message that starts with {pinned.mark!r}")
+
+    def _get_betas_and_extra_headers(self, *args: Any, **kwargs: Any) -> tuple[set[str], dict[str, str]]:
+        betas, headers = super()._get_betas_and_extra_headers(*args, **kwargs)
+        if self._pinned is not None:
+            betas.add(INLINE_TOOLS_BETA)
+        return betas, headers
+
+
+def _anthropic_profile(name: str, forced_tool_choice: bool, *, inline_system: bool = False) -> ModelProfile:
     """pydantic-ai keys Claude's features (adaptive thinking, effort, structured output) by the bare model id, which
     gateways prefix (``cvp/claude-opus-5-5``); unrecognized, a Claude 5 got budget thinking without effort.
 
     Without ``forced_tool_choice`` structured output stays prompted (the schema in the instructions), as it was:
     native JSON-schema output next to function tools made Opus 5.5 end tldr runs with a junk
-    ``render_markdown("x")`` call instead of the answer in about one run in seven, against one in forty prompted."""
+    ``render_markdown("x")`` call instead of the answer in about one run in seven, against one in forty prompted.
+
+    ``inline_system``: a ``SystemPromptPart`` after the first request goes out as a system message where it stands
+    (pydantic-ai leaves that off for every Claude and wraps the text in a user message)."""
     profile = AnthropicProvider.model_profile(name.rsplit("/", 1)[-1]) or ModelProfile()
+    inline = ModelProfile(supports_inline_system_prompts=True) if inline_system else ModelProfile()
     if forced_tool_choice:
-        return profile
-    return {**profile, **_NO_FORCED_TOOL_CHOICE, "default_structured_output_mode": "prompted"}
+        return {**profile, **inline}
+    return {**profile, **inline, **_NO_FORCED_TOOL_CHOICE, "default_structured_output_mode": "prompted"}
 
 
 def _infer_openai_vendor(name: str, p: ProviderInfo) -> tuple[str | None, str]:
@@ -375,16 +465,13 @@ def _openai_profile(name: str, p: ProviderInfo, forced_tool_choice: bool) -> Mod
     return profile
 
 
-def _build_model(task: str, name: str, p: ProviderInfo, forced_tool_choice: bool) -> Model:
+def _build_model(
+    task: str, name: str, p: ProviderInfo, forced_tool_choice: bool, pinned: Pinned | None = None
+) -> Model:
     if p.api_format == "anthropic":
         provider = AnthropicProvider(anthropic_client=anthropic_client(p))
-        inner: Model = AnthropicModel(
-            name,
-            provider=provider,
-            profile=_anthropic_profile(name, forced_tool_choice),
-            # Request summarized thinking so transcripts/traces show reasoning text rather than bare signatures.
-            settings=ModelSettings(thinking_summary=True),
-        )
+        profile = _anthropic_profile(name, forced_tool_choice, inline_system=pinned is not None)
+        inner: Model = _AnthropicModel(name, provider=provider, profile=profile, pinned=pinned)
     else:
         model_cls = OpenAIResponsesModel if p.api_format == "openai_responses" else OpenAIChatModel
         inner = model_cls(
@@ -395,17 +482,25 @@ def _build_model(task: str, name: str, p: ProviderInfo, forced_tool_choice: bool
     return MeteredModel(inner, task=task, label=f"{p.name}/{name}", display=display_name(p, name))
 
 
-def chat_model(task: str, snap: Snapshot | None = None, *, default_limits: UsageLimits | None = None) -> ResolvedModel:
+def chat_model(
+    task: str,
+    snap: Snapshot | None = None,
+    *,
+    default_limits: UsageLimits | None = None,
+    pinned: Pinned | None = None,
+) -> ResolvedModel:
+    """``pinned`` (see ``Pinned``) is for a route that ``pins``."""
     snap = snap or snapshot()
     r = route(task, snap)
     primary_p = _provider(snap, r.provider_id, task)
     forced = bool(r.params.get("forced_tool_choice", False))
-    primary = _build_model(task, r.model, primary_p, forced)
+    primary = _build_model(task, r.model, primary_p, forced, pinned)
     model = primary
     if r.fallback_provider_id and r.fallback_model:
         fb_p = snap.providers.get(r.fallback_provider_id)
         if fb_p and fb_p.enabled:
-            model = FallbackModel(primary, _build_model(task, r.fallback_model, fb_p, forced))
+            fallback = _build_model(task, r.fallback_model, fb_p, forced, pinned)
+            model = FallbackModel(primary, fallback, fallback_on=note_fallback)
     settings: dict[str, Any] = {k: v for k, v in r.params.items() if k in _SETTING_KEYS}
     limits = default_limits or UsageLimits()
     if r.limits:
@@ -418,18 +513,31 @@ def chat_model(task: str, snap: Snapshot | None = None, *, default_limits: Usage
     return ResolvedModel(task, model, ModelSettings(**settings), limits, f"{primary_p.name}/{r.model}", prompted)
 
 
-def route_caps(task: str, snap: Snapshot | None = None) -> list[ModelCaps | None]:
-    """Capabilities of the route's primary and (enabled) fallback model; None where unknown."""
-    snap = snap or snapshot()
+def _served(task: str, snap: Snapshot) -> list[tuple[ProviderInfo | None, str]]:
+    """Provider and model of ``task``'s route and of its (enabled) fallback; nothing without a route."""
     r = snap.routes.get(task)
     if r is None:
         return []
-    pairs = [(r.provider_id, r.model)]
+    pairs = [(snap.providers.get(r.provider_id), r.model)]
     if r.fallback_provider_id and r.fallback_model:
         fb = snap.providers.get(r.fallback_provider_id)
         if fb and fb.enabled:
-            pairs.append((r.fallback_provider_id, r.fallback_model))
-    return [p.caps.get(m) if (p := snap.providers.get(pid)) else None for pid, m in pairs]
+            pairs.append((fb, r.fallback_model))
+    return pairs
+
+
+def route_caps(task: str, snap: Snapshot | None = None) -> list[ModelCaps | None]:
+    """Capabilities of the route's primary and (enabled) fallback model; None where unknown."""
+    return [p.caps.get(m) if p else None for p, m in _served(task, snap or snapshot())]
+
+
+def pins(task: str, snap: Snapshot | None = None) -> bool:
+    """Whether ``task``'s route can run with ``Pinned``: every model that may serve it is a Claude that takes tool
+    definitions between the messages, on an Anthropic-format provider."""
+    served = _served(task, snap or snapshot())
+    return bool(served) and all(
+        p is not None and p.api_format == "anthropic" and _takes_inline_tools(m) for p, m in served
+    )
 
 
 def sees_images(task: str, snap: Snapshot | None = None) -> bool:
@@ -530,7 +638,7 @@ async def decide(
     *,
     client: httpx.AsyncClient | None = None,
 ) -> Decisions:
-    """Typed decisions via OpenAI or OpenRouter; ``params.api`` overrides URL-based auto detection.
+    """Typed decisions via OpenAI, OpenRouter, or Google; ``params.api`` overrides URL-based auto detection.
 
     Provider wire formats stay in ``decisions``; callers use typed questions and answers.
     """
@@ -545,10 +653,19 @@ async def decide(
         raise DecisionError(str(e)) from e
     body = {**params, "model": r.model, **decisions.encode(mode, state, questions)}
     headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
-    if p.api_key:
-        headers["Authorization"] = f"Bearer {p.api_key}"
     base = p.base_url.rstrip("/")
-    url = base + "/decisions" if mode == "openai" else base.removesuffix("/v1") + "/alpha/decisions"
+    if mode == "google":
+        url = f"{gemini_root(base)}/v1beta/decisions"
+        if p.api_key:
+            headers["x-goog-api-key"] = p.api_key  # a bearer token there has to be an OAuth one
+    elif mode == "openai":
+        url = base + "/decisions"
+        if p.api_key:
+            headers["Authorization"] = f"Bearer {p.api_key}"
+    else:
+        url = base.removesuffix("/v1") + "/alpha/decisions"
+        if p.api_key:
+            headers["Authorization"] = f"Bearer {p.api_key}"
     try:
         if client is not None:
             resp = await client.post(url, json=body, headers=headers)
@@ -567,7 +684,7 @@ async def decide(
         raise DecisionError(f"{resp.status_code} {message or resp.text[:300] or resp.reason_phrase}")
     answers = decisions.decode(mode, data.get("answers"), questions)
     usage = data.get("usage") or {}
-    input_tokens = int(usage.get("input_tokens") or 0)
+    input_tokens = int(usage.get("input_tokens") or usage.get("total_input_tokens") or 0)  # the latter is Google's
     record_usage(task, r.model, input_tokens=input_tokens, output_tokens=int(usage.get("output_tokens") or 0))
     cost = usage.get("cost")
     return Decisions(

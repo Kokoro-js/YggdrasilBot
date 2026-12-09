@@ -7,6 +7,7 @@ callers leave out arguments and results then).
 """
 
 import hashlib
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,6 +40,9 @@ def blob_id(data: bytes) -> str:
 @dataclass
 class TraceNotes:
     full: bool = True
+    # Model calls made on the side (describing a picture, moderating one, a notice), by the tool call that made them
+    # ("": the pipeline itself): (name, when, the ``TranscriptRecorder`` that watches it).
+    subs: dict[str, list[tuple[str, float, Any]]] = field(default_factory=dict)
     displays: dict[str, Display] = field(default_factory=dict)  # by tool call id
     message_ids: set[int] = field(default_factory=set)  # every stored message a display or the context names
     image_keys: dict[str, str] = field(default_factory=dict)  # image segment key -> sha256 of the bytes we loaded
@@ -91,3 +95,10 @@ class TraceNotes:
     def bridged(self, call_id: str, call: BridgeCall) -> None:
         """Code run by tool call ``call_id`` called ``call`` through the tool bridge."""
         self.bridge.setdefault(call_id, []).append(call)
+
+    def sub(self, call_id: str | None, name: str, recorder: Any) -> None:
+        """A model call on the side is about to run under ``recorder`` (a ``TranscriptRecorder``), made by tool call
+        ``call_id`` or, with None, by the pipeline. Its conversation is read when the transcript is written, so a
+        call that fails or is still going shows too. Kept in metadata mode as well: the entries carry no content
+        then."""
+        self.subs.setdefault(call_id or "", []).append((name, time.time(), recorder))

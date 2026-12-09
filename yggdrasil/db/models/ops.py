@@ -101,6 +101,29 @@ class ReviewItem(Base):
     expires_at: Mapped[datetime]
 
 
+class Feedback(Base):
+    """What a member told the bot about the bot itself, written down by the model (``agent.tools.feedback``) for
+    whoever maintains it. Shown as F<id>."""
+
+    __tablename__ = "feedback"
+    __table_args__ = (Index("ix_feedback_status_created", "status", text("created_at DESC")),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    group_id: Mapped[int | None]  # None: said in a private chat
+    user_id: Mapped[int]
+    invocation_id: Mapped[UUID | None] = mapped_column(ForeignKey("invocations.id", ondelete="SET NULL"))  # the run
+    # The bot message the member was replying to (``invocations.reply_qq_message_id`` of the answer it is about).
+    about_qq_message_id: Mapped[int | None]
+    kind: Mapped[str] = mapped_column(Text)  # bug | answer | wish | praise | other
+    summary: Mapped[str] = mapped_column(Text)
+    quote: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(Text, default="open")  # unverified | open | done | invalid
+    note: Mapped[str] = mapped_column(Text, default="")
+    handled_by: Mapped[str | None] = mapped_column(Text)
+    handled_at: Mapped[datetime | None]
+
+
 class BotEvent(Base):
     """A non-message QQ event worth keeping: requests (with their decision) and notices about
     the bot itself or members of enabled groups. Shown as E<id>."""

@@ -93,7 +93,7 @@ class ForwardData(TypedDict):
     title: str
     preview: list[str]
     summary: str
-    nodes: NotRequired[list[ForwardNodeData]]  # ours: what a forward the bot sent contained (images as "[图片]")
+    nodes: NotRequired[list[ForwardNodeData]]  # ours: what a forward the bot sent contained (pictures by ``blob``)
 
 
 class MarketFaceData(TypedDict):

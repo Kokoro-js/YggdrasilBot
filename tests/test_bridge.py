@@ -20,6 +20,7 @@ from yggdrasil.agent.schema import BotReply, Section
 from yggdrasil.agent.tools import attachments, images
 from yggdrasil.agent.tools.sandbox import sh
 from yggdrasil.config import APP_CONFIG
+from yggdrasil.llm.registry import GeneratedImages
 from yggdrasil.qq import client as qq_client
 from yggdrasil.relay.grants import ToolScope
 from yggdrasil.relay.server import Relay
@@ -212,6 +213,34 @@ async def test_code_of_a_live_run_renders_a_picture_the_reply_can_embed(
     refused = await client.post("/v1/tools/render_markdown", headers=_auth(detached), json={"markdown": "x"})
     assert refused.status_code == 409
     assert len(rendered) == 1
+
+
+async def test_code_of_a_live_run_draws_a_picture_that_counts_as_the_runs(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(relay, "relay_url", lambda: URL)
+    asked: list[str] = []
+
+    async def draw(prompt: str, **_: Any) -> GeneratedImages:
+        asked.append(prompt)
+        return GeneratedImages([(png("blue"), "image/png")], "or/image-model", 12, 4000, 0.04)
+
+    monkeypatch.setattr(images, "generate_images", draw)
+    tools = {"enabled": [*Settings().tools.enabled, "generate_image"]}
+    settings = Settings.model_validate({"tools": tools, "moderation": {"enabled": False}})
+    backend = _Backend(client, ("generate_image", {"prompt": "一只蓝色的猫"}))
+    ctx = run_ctx(group_id=GROUP, settings=settings, sandbox=cast(Any, _Session(backend)), tool_call_id="call-sh")
+
+    text = str(await sh(ctx, "python3 draw.py"))
+
+    assert backend.answers[0].status_code == 200
+    assert asked == ["一只蓝色的猫"]
+    assert "generate_image：已生成 img#1" in text
+    reply = BotReply(mode="plain", sections=[Section(content="", images=["img#1"])])
+    assert colors(await images.reply_images(ctx.deps, reply)) == {"img#1": ("blue", "")}
+    assert len(ctx.deps.drawn) == 1  # toward the run's cap, like a call of the model's own
+    assert "generate_image" not in bridge.allowed_tools(settings, GROUP)  # not for the jobs a run starts
+    await bridge.close_run(ctx.deps)
 
 
 async def test_a_job_grant_resolves_the_requesting_runs_handles_as_text_and_bytes(

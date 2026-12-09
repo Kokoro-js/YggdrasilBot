@@ -416,8 +416,7 @@ def _tool(fn: Callable[..., Awaitable[ToolResult]]) -> Tool[Deps]:
     return Tool(fn, takes_ctx=True)
 
 
-def capability(*, extra_instructions: str = "") -> Capability[Deps]:
-    """The ``memory`` skill for one run."""
+def tools() -> list[Tool[Deps]]:
     fns = (
         list_topics,
         edit_topic,
@@ -431,12 +430,13 @@ def capability(*, extra_instructions: str = "") -> Capability[Deps]:
         clear_profile,
         set_recording,
     )
+    return [_tool(fn) for fn in fns]
+
+
+def capability(*, extra_instructions: str = "") -> Capability[Deps]:
+    """The ``memory`` skill for one run."""
     extra = extra_instructions.strip()
     instructions = f"{INSTRUCTIONS}\n\n{extra}" if extra else INSTRUCTIONS
     return Capability[Deps](
-        id=ID,
-        description=DESCRIPTION,
-        instructions=instructions,
-        tools=[_tool(fn) for fn in fns],
-        defer_loading=True,
+        id=ID, description=DESCRIPTION, instructions=instructions, tools=tools(), defer_loading=True
     )

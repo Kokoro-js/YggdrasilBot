@@ -2488,6 +2488,176 @@
         }
       }
     },
+    "/feedback": {
+      "get": {
+        "tags": [
+          "feedback"
+        ],
+        "summary": "List Feedback",
+        "operationId": "list_feedback",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "unverified",
+                    "open",
+                    "done",
+                    "invalid"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "bug",
+                    "answer",
+                    "wish",
+                    "praise",
+                    "other"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_FeedbackOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/feedback/{feedback_id}/handle": {
+      "post": {
+        "tags": [
+          "feedback"
+        ],
+        "summary": "Handle Feedback",
+        "description": "Mark a row handled (``done``) or not feedback at all (``invalid``), with an optional note, or open it (again,\nor for the first time when the tool kept it as ``unverified``);\nthe note is kept either way.",
+        "operationId": "handle_feedback",
+        "parameters": [
+          {
+            "name": "feedback_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Feedback Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandleIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/events": {
       "get": {
         "tags": [
@@ -4870,6 +5040,24 @@
           "anthropic"
         ]
       },
+      "AppOut": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "host": {
+            "type": "string",
+            "title": "Host"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "host"
+        ],
+        "title": "AppOut"
+      },
       "ArchiveIn": {
         "properties": {
           "archived": {
@@ -5199,6 +5387,20 @@
               }
             ],
             "title": "Display"
+          },
+          "calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SubCall"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calls"
           }
         },
         "type": "object",
@@ -5675,6 +5877,7 @@
             "enum": [
               "system",
               "user",
+              "request",
               "assistant",
               "tool",
               "event"
@@ -5901,6 +6104,82 @@
               }
             ],
             "title": "Level"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ToolSpec"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools"
+          },
+          "dropped": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dropped"
+          },
+          "tool_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Count"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings"
+          },
+          "output_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Mode"
+          },
+          "calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SubCall"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calls"
           }
         },
         "type": "object",
@@ -5908,7 +6187,7 @@
           "kind"
         ],
         "title": "Entry",
-        "description": "One turn. Fields beyond ``kind``/``at``/``parts`` apply to some kinds only (noted per field)."
+        "description": "One turn. Fields beyond ``kind``/``at``/``parts`` apply to some kinds only (noted per field).\n\n``request``: what a model request carried besides its messages and instructions. One stands before the first\nanswer of a run and before every later answer whose request differed; it holds what differed (a skill loaded\nin between shows as the tools it brought). Tool definitions and settings are code and configuration, so they\nare kept in ``metadata`` mode too."
       },
       "EventDecideIn": {
         "properties": {
@@ -6127,6 +6406,120 @@
           "locked"
         ],
         "title": "FactOut"
+      },
+      "FeedbackOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "quote": {
+            "type": "string",
+            "title": "Quote"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "handled_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handled By"
+          },
+          "handled_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handled At"
+          },
+          "invocation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invocation Id",
+            "description": "记录这条反馈的那次调用"
+          },
+          "about_invocation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "About Invocation Id",
+            "description": "群友回复的那条 bot 消息所属的调用（被评价的回答）"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "group_id",
+          "user_id",
+          "kind",
+          "summary",
+          "quote",
+          "status",
+          "note",
+          "handled_by",
+          "handled_at",
+          "invocation_id",
+          "about_invocation_id"
+        ],
+        "title": "FeedbackOut"
       },
       "ForwardNode": {
         "properties": {
@@ -6462,6 +6855,30 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HandleIn": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "done",
+              "invalid"
+            ],
+            "title": "Status"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "HandleIn"
       },
       "HandlerInfo": {
         "properties": {
@@ -7744,6 +8161,27 @@
           "total"
         ],
         "title": "Page[EventOut]"
+      },
+      "Page_FeedbackOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "Page[FeedbackOut]"
       },
       "Page_GlossaryOut_": {
         "properties": {
@@ -10006,6 +10444,28 @@
           "failed"
         ]
       },
+      "SubCall": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/Entry"
+            },
+            "type": "array",
+            "title": "Entries",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "SubCall",
+        "description": "A model call a tool or the pipeline made on the side (describing a picture for a model that cannot see,\nmoderating a picture, writing a notice), as its own short conversation: its instructions, what it was sent,\nwhat the request carried, the answer. Kept on the tool entry that made it, or on an event entry."
+      },
       "TaskRouteRow": {
         "properties": {
           "task": {
@@ -10390,6 +10850,36 @@
         "type": "object",
         "title": "ToolSecretOut"
       },
+      "ToolSpec": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Parameters",
+            "default": {}
+          },
+          "output": {
+            "type": "boolean",
+            "title": "Output",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ToolSpec",
+        "description": "A tool as a model request showed it to the model: what the model read about it. A tool of a skill not yet\nloaded is sent too, but hidden until then: it is no part of what the model saw."
+      },
       "ToolsOverviewOut": {
         "properties": {
           "items": {
@@ -10577,6 +11067,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/BotOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "app": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppOut"
               },
               {
                 "type": "null"
@@ -10948,6 +11448,11 @@
           "cached": {
             "type": "integer",
             "title": "Cached",
+            "default": 0
+          },
+          "cache_write": {
+            "type": "integer",
+            "title": "Cache Write",
             "default": 0
           }
         },

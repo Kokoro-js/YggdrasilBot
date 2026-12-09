@@ -46,6 +46,11 @@ class BotOut(BaseModel):
     name: str
 
 
+class AppOut(BaseModel):
+    version: str  # the release tag of the build that ran it ("dev" outside a release image)
+    host: str  # the pod
+
+
 class TranscriptOut(BaseModel):
     available: bool  # False: nothing was recorded (the run predates transcripts); entries are a stand-in
     source: str
@@ -55,6 +60,7 @@ class TranscriptOut(BaseModel):
     messages: dict[str, QQMessage] = {}  # QQ message snapshots by messages.id, image segments with ``src``
     names: dict[str, str] = {}  # latest group card by QQ number, for @mentions and senders
     bot: BotOut | None = None  # the bot's QQ number and persona name when the run recorded them
+    app: AppOut | None = None  # the build and pod that ran it, when the run recorded them (v0.10.26 on)
     updated_at: datetime | None = None
 
 
@@ -197,6 +203,7 @@ async def build(
         messages={k: sources.message(m) for k, m in messages.items()},
         names=context.get("names") or {},
         bot=BotOut.model_validate(context["bot"]) if context.get("bot") else None,
+        app=AppOut.model_validate(context["app"]) if context.get("app") else None,
         updated_at=row.updated_at,
     )
 

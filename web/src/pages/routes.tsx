@@ -201,7 +201,7 @@ function RouteDialog({
         image
           ? '快速 / 默认建议配置 Flare 或 Gemini Flash Image（Nano Banana），精细建议配置 Sunburst 或 Gemini Pro Image；Bot 按任务选择，优先遵从用户指定。支持静态图（GPT Image 2.5 / 2.6 还支持 GIF 动图）。自动识别 OpenRouter（/images）、Gemini 原生（/v1beta/models/{model}:generateContent）与 OpenAI（/images/generations、/images/edits）；也可用参数 api: "openai" / "openrouter" / "gemini" 显式指定。'
           : decision
-            ? '决策模型：目前用于判断接话时机和选择表情包。自动识别 OpenAI（/decisions）与 OpenRouter（/alpha/decisions）；中转可用参数 api: "openai" / "openrouter" 指定。需选择支持 Decisions API 的模型。'
+            ? '决策模型：目前用于判断接话时机和选择表情包。自动识别 OpenAI（/decisions）、OpenRouter（/alpha/decisions）与 Google（/v1beta/decisions）；中转可用参数 api: "openai" / "openrouter" / "google" 指定。需选择支持 Decisions API 的模型。'
             : `任务 ${row.task} 用哪个 provider 的哪个模型、调用参数和 UsageLimits。`
       }
       onSubmit={() => save.mutate({ path: { task: row.task }, body: form })}

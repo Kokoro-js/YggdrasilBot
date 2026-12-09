@@ -207,15 +207,15 @@ def _tool(fn: Callable[..., Awaitable[ToolResult]]) -> Tool[Deps]:
     return Tool(fn, takes_ctx=True)
 
 
+def tools() -> list[Tool[Deps]]:
+    fns = (member_info, group_info, get_avatar, group_files, upload_file, nudge, bot_status)
+    return [_tool(fn) for fn in fns]
+
+
 def capability(*, extra_instructions: str = "") -> Capability[Deps]:
     """The ``qq`` skill for one run."""
-    fns = (member_info, group_info, get_avatar, group_files, upload_file, nudge, bot_status)
     extra = extra_instructions.strip()
     instructions = f"{INSTRUCTIONS}\n\n{extra}" if extra else INSTRUCTIONS
     return Capability[Deps](
-        id=ID,
-        description=DESCRIPTION,
-        instructions=instructions,
-        tools=[_tool(fn) for fn in fns],
-        defer_loading=True,
+        id=ID, description=DESCRIPTION, instructions=instructions, tools=tools(), defer_loading=True
     )

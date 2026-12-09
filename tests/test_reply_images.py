@@ -42,6 +42,8 @@ from yggdrasil.settings import Settings
 from yggdrasil.transcript.capture import entries
 from yggdrasil.triggers.index import Resolved
 
+pytestmark = pytest.mark.usefixtures("kept_pictures")
+
 GROUP, SELF, ALICE = fresh_group(), 10001, 20001
 CHAT = Resolved("chat", 2, "", (), "quoted_or_self", 0, False)
 RENDER = "http://render.example.com:8080/render"
@@ -143,7 +145,9 @@ def _node(n: Node) -> str:
     return f"{text.strip()}:{color_of(data)}"
 
 
-async def test_only_named_renders_go_out_each_right_after_its_section(recorded: list[IncomingMessage]) -> None:
+async def test_only_named_renders_go_out_each_right_after_its_section(
+    recorded: list[IncomingMessage], kept_pictures: dict[str, bytes]
+) -> None:
     run = Run(
         [
             _render("red", "红"),
@@ -157,10 +161,16 @@ async def test_only_named_renders_go_out_each_right_after_its_section(recorded: 
     assert nodes[:4] == ["第一节", "绿:green", "红:red", "第二节"]
     assert len(nodes) == 5  # and the metadata
     assert not any(n.endswith(":blue") for n in nodes)
-    # Our record of the forward keeps the pictures as placeholders.
+    # Our record of the forward names each picture by the copy we keep of it.
     [record] = recorded
-    stored = [" ".join(s["data"]["text"].strip() for s in n["segments"]) for n in record.segments[0]["data"]["nodes"]]
-    assert stored == ["第一节", "绿 [图片]", "红 [图片]", "第二节"]
+    stored = [
+        " ".join(
+            s["data"]["text"].strip() if s["type"] == "text" else color_of(kept_pictures[s["data"]["blob"]])
+            for s in n["segments"]
+        )
+        for n in record.segments[0]["data"]["nodes"]
+    ]
+    assert stored == ["第一节", "绿 green", "红 red", "第二节"]
 
 
 async def test_chat_pictures_can_be_embedded_and_are_moderated(monkeypatch: pytest.MonkeyPatch) -> None:

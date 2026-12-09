@@ -20,6 +20,7 @@ from yggdrasil.llm.streaming import drain_events
 from yggdrasil.people import People, resolve
 from yggdrasil.prompts import render
 from yggdrasil.tools.errors import ToolError
+from yggdrasil.transcript.capture import TranscriptRecorder
 
 type ToolResult = str | ToolReturn
 
@@ -113,8 +114,12 @@ async def resolve_ref(ctx: RunContext[Deps], ref: str, *kinds: str) -> Handle:
 
 
 async def vision(ctx: RunContext[Deps], images: list[ModelImage], question: str) -> str:
+    """What the vision route says about ``images``, for a tool whose own model cannot see them. The call is part of
+    the run's record, on the tool call that made it."""
     resolved = chat_model("vision")
-    agent = Agent(resolved.model, instructions=render("vision_system"), name="vision")
+    recorder = TranscriptRecorder()
+    ctx.deps.notes.sub(ctx.tool_call_id, "vision", recorder)
+    agent = Agent(resolved.model, instructions=render("vision_system"), name="vision", capabilities=[recorder])
     content: list[Any] = [question or "描述这张图片，并完整转写其中的文字。"]
     for img in images:
         content += [img.note, img.content] if img.note else [img.content]

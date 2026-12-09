@@ -17,6 +17,8 @@ from yggdrasil.qq.model import Dropped, ForwardNode, Message, Node, QQError, Sen
 from yggdrasil.qq.segments import Segment
 from yggdrasil.settings import InteractionSettings
 
+pytestmark = pytest.mark.usefixtures("kept_pictures")
+
 GROUP = fresh_group()
 SELF = 10000
 FORWARD_ID = 41

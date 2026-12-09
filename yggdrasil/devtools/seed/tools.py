@@ -6,12 +6,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from pydantic_ai import BinaryContent, ModelRetry, RunContext, ToolReturn
+from pydantic_ai import Agent, BinaryContent, ModelRetry, RunContext, ToolReturn
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from yggdrasil.db.models import Message
 from yggdrasil.devtools.seed.chat import FORWARDS, Chat, format_lines
 from yggdrasil.devtools.seed.data import MEDIA, TECH, Media
 from yggdrasil.ingest.normalize import normalize
+from yggdrasil.prompts import render
+from yggdrasil.transcript.capture import TranscriptRecorder
 from yggdrasil.transcript.notes import TraceNotes
 from yggdrasil.transcript.schema import ForwardNode, Hit, HitsDisplay, PageDisplay, QQForwardDisplay
 
@@ -139,10 +143,25 @@ async def generate_image(
     prompt: str,
     references: list[str] | None = None,
     aspect_ratio: str = "auto",
-    text: str = "",
+    caption: str = "",
 ) -> str:
-    ctx.deps.notes.shown(ctx.tool_call_id, [(MEDIA["drawing"].data, text)])
-    return "图已经发到群里了（花费 $0.040）。没有别的要说就选 mode=done。"
+    drawing = MEDIA["drawing"]
+    ctx.deps.notes.shown(ctx.tool_call_id, [(drawing.data, caption)])
+    # The real tool has the vision route moderate the picture: a model call on the side, kept with this tool call.
+    recorder = TranscriptRecorder()
+    ctx.deps.notes.sub(ctx.tool_call_id, "image_moderation", recorder)
+
+    def safe(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart("SAFE")])
+
+    checker = Agent(
+        FunctionModel(safe, model_name="example/vision"),
+        instructions=render("image_moderation"),
+        capabilities=[recorder],
+    )
+    await checker.run(["审核这张图片。", BinaryContent(drawing.data, media_type=drawing.mime)])
+    # The picture the request quotes is img#1 in the seeded run.
+    return "已生成 img#2（无标题）。要发就在回复某一节的 images 里写 img#2；不引用就不会发。这次花费 $0.040。"
 
 
 async def lookup_glossary(ctx: RunContext[SeedDeps], term: str) -> str:

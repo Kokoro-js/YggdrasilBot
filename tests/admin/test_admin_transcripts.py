@@ -118,12 +118,14 @@ async def test_transcript_renders_the_messages_tools_read(client: httpx.AsyncCli
     assert body["available"] is True
     assert body["content"] == "full"
     entries = body["entries"]
-    # Moderation before the run, the ending after it.
-    assert [e["kind"] for e in entries] == ["event", "user", "assistant", "tool", "assistant", "event"]
+    # Moderation before the run, the ending after it; what the request carried before the first answer.
+    assert [e["kind"] for e in entries] == ["event", "user", "request", "assistant", "tool", "assistant", "event"]
     assert entries[0]["text"].startswith("输入审核：Safe")
     assert entries[-1]["text"] == "已发出合并转发"
-    assert entries[3]["display"] == {"kind": "qq_messages", "message_ids": [seeded.message]}
-    assert entries[4]["parts"] == [{"type": "text", "text": "是一只鹈鹕。", "chars": 6}]  # a plain answer stays text
+    assert entries[2]["tool_count"] == len(entries[2]["tools"]) > 0
+    assert body["app"]["version"] == "dev"  # which build wrote the record
+    assert entries[4]["display"] == {"kind": "qq_messages", "message_ids": [seeded.message]}
+    assert entries[5]["parts"] == [{"type": "text", "text": "是一只鹈鹕。", "chars": 6}]  # a plain answer stays text
     # The message as it was stored, its image served from the bytes the run loaded (the QQ link has expired),
     # and the poster labelled by their latest card.
     msg = body["messages"][str(seeded.message)]

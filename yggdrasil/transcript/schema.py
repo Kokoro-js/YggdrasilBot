@@ -58,7 +58,18 @@ Part = Annotated[TextPart | ThinkingPart | ImagePart | ToolCallPart | OutputPart
 class Usage(BaseModel):
     input: int = 0
     output: int = 0
-    cached: int = 0
+    cached: int = 0  # of the input, read from the provider's cache
+    cache_write: int = 0  # of the input, written to it
+
+
+class ToolSpec(BaseModel):
+    """A tool as a model request showed it to the model: what the model read about it. A tool of a skill not yet
+    loaded is sent too, but hidden until then: it is no part of what the model saw."""
+
+    name: str
+    description: str = ""
+    parameters: dict[str, Any] = {}  # the JSON schema of its arguments
+    output: bool = False  # an output tool (the structured answer), not a function
 
 
 class QQMessage(BaseModel):
@@ -160,12 +171,27 @@ class BridgeCall(BaseModel):
     outcome: Outcome = "ok"
     duration_ms: int | None = None
     display: Display | None = None
+    calls: list["SubCall"] | None = None  # the model calls the tool made on the side
+
+
+class SubCall(BaseModel):
+    """A model call a tool or the pipeline made on the side (describing a picture for a model that cannot see,
+    moderating a picture, writing a notice), as its own short conversation: its instructions, what it was sent,
+    what the request carried, the answer. Kept on the tool entry that made it, or on an event entry."""
+
+    name: str
+    entries: list["Entry"] = []
 
 
 class Entry(BaseModel):
-    """One turn. Fields beyond ``kind``/``at``/``parts`` apply to some kinds only (noted per field)."""
+    """One turn. Fields beyond ``kind``/``at``/``parts`` apply to some kinds only (noted per field).
 
-    kind: Literal["system", "user", "assistant", "tool", "event"]
+    ``request``: what a model request carried besides its messages and instructions. One stands before the first
+    answer of a run and before every later answer whose request differed; it holds what differed (a skill loaded
+    in between shows as the tools it brought). Tool definitions and settings are code and configuration, so they
+    are kept in ``metadata`` mode too."""
+
+    kind: Literal["system", "user", "request", "assistant", "tool", "event"]
     at: datetime | None = None
     parts: list[Part] = []
     display: Display | None = None  # user (qq_context) and tool entries
@@ -183,3 +209,15 @@ class Entry(BaseModel):
     # event
     text: str | None = None
     level: Literal["info", "warn", "error"] | None = None
+    # request
+    tools: list[ToolSpec] | None = None  # in the model's sight for the first time, or changed since the request before
+    dropped: list[str] | None = None  # names in sight in the request before and no longer
+    tool_count: int | None = None  # how many tools the request offered in all
+    settings: dict[str, Any] | None = None  # the model settings (thinking, ...); None: as the request before
+    output_mode: str | None = None  # how the structured answer is asked for (tool, prompted, ...); None: as before
+    # tool and event
+    calls: list[SubCall] | None = None  # the model calls it made on the side
+
+
+SubCall.model_rebuild()
+BridgeCall.model_rebuild()

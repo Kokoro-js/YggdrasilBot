@@ -31,8 +31,9 @@ Linux workspace. All of it is configured live from a web dashboard.
 |---|---|
 | **Answers when addressed** | Triggers on an @mention, a reply to the bot, or its name in the text. Trigger rules (keywords, regex, scope, roles, cooldowns, priorities) are data, edited and tested in the dashboard. Other bots never trigger it: accounts tagged `[bot]`, official QQ bots and an ignore list. |
 | **Checks before it answers** | The chat agent searches the web, reads the sources, and looks up the group's own history before it writes. Replies are QQ merged-forward cards with sections and cited sources. The agent may also decide a message wasn't meant for it and stay silent. |
-| **Follow-ups keep the thread** | Replying to one of its answers (chat or TL;DR) within an hour continues that answer's conversation: the model still has what it looked up and said, and only gets the chat since then plus the new question. The chat it sees marks who replies to whom. |
+| **Follow-ups keep the thread** | Replying to one of its answers (chat or TL;DR) within an hour continues that answer's conversation: the model still has what it looked up and said, and only gets the chat since then plus the new question. The chat it sees marks who replies to whom. A reply to a TL;DR goes on as a chat, with the chat tools, skills and workspace: on Claude models that take a system message and tool definitions inside the conversation (Opus 4.8, the 5 family except Sonnet 5), these arrive after the question, so what the provider cached of the summary's run is still read. |
 | **Recalling the question stops it** | Recalling the message that asked the bot (or having an admin recall it) stops the run if the answer hasn't gone out yet, whether it is still queued or the model is mid-answer. Nothing is posted, and the same question can be asked again. |
+| **Takes feedback** | When a member tells the bot it got something wrong, that something is broken, what they wish it did, or that it did well, the bot writes it down (`record_feedback`) with their words and the answer they were replying to. The superusers get a private message, and the dashboard's 反馈 page lists the remarks and marks them handled. |
 | **TL;DR** | Reply `tldr` / `太长不看` / `总结一下` to a message, link, file or forwarded chat log and get a summary of it. Asking again for the same target within a few minutes gets a reaction instead of a second summary. |
 | **Persona and prompts** | Name, voice, reply style, quoting and status reactions per group; every prompt is a Jinja template you can override. |
 | **Operations by chat** | Superusers give the ops agent natural-language instructions to inspect or change configuration (`@bot ops <指令>` in a group, `ops <指令>` in private chat), and approve or reject held replies in private chat with `通过` / `拒绝` / `改`. |
@@ -45,7 +46,7 @@ Linux workspace. All of it is configured live from a web dashboard.
 | X | `read_x` reads a post with its full text, quoted post, poll, community note, conversation and images through FxTwitter, falling back to the official X API. `search_x` asks Grok (xAI Responses API with its `x_search` tool) to search X and summarize the posts with links; when no Grok key is configured or the call fails, it falls back to X News stories and recent posts from the official X API. Both are pay per use; their keys are stored as search providers. |
 | Files | PDF, Office documents, text and code via markitdown and pypdfium2. Scanned PDFs are sent to vision models as page images. |
 | Images | Vision models see the original; otherwise a vision route describes and transcribes it (OCR fallback). Animated GIF/WebP stickers become one sheet of up to 16 frames, sampled where the picture changes (every 0.1–0.3 s), because models only read an animation's first frame. Images from earlier in the chat can be opened by message id, and expired QQ image links are re-signed transparently. |
-| Chat-log forwards | Expanded recursively, nested forwards included. |
+| Chat-log forwards | Expanded recursively, nested forwards included. The bot's own forwards hand their pictures back as handles, so a later request can look at one, draw over it or send it again. |
 | Cards, replies, mentions | Normalized into readable text with stable `名字(QQ号)` labels. |
 
 ### Long-term memory
@@ -59,7 +60,7 @@ The worker turns the raw message stream into memory the agent can search:
 - **Daily digests**: one summary of each day in a fixed plain-text format (overview, then numbered events with message counts and participants).
 - **Hybrid search**: BM25 with the jieba tokenizer (ParadeDB `pg_search`) plus pgvector embeddings, fused with RRF, over messages, topics, glossary and digests.
 - **Stickers**: custom stickers seen in chat are saved on first sight (QQ image links expire quickly), counted per group, and described, tagged and moderation-flagged by a vision model (`sticker` route). Flagged stickers stay enabled unless `moderation.disable_unsafe_stickers` is on, but the bot never sends them on its own.
-- **Sticker drops** (`sticker_drop`, off by default): every five minutes, once enough members' messages came in since the last decision, a decision model (`sticker_pick` route, e.g. `typesafe/jev-1.14` on OpenRouter's Decisions API) judges whether the live chat invites a sticker and picks one from the collected stickers whose tags are nearest to the last messages (embedding similarity; a sticker the bot sent in the past week rarely comes up again). Without an embedding route the candidates are a weighted sample instead (log-compressed use counts, so rare ones get picked too; recent picks weigh less). A daily cap, a minimum gap, an activity window, a fit threshold and a final dice roll keep it occasional.
+- **Sticker drops** (`sticker_drop`, off by default): every five minutes, once enough members' messages came in since the last decision, a decision model (`sticker_pick` route: `typesafe/jev-1.14` or another model on OpenRouter's Decisions API, or `gemini-decision-1` on Google's own, picked by the provider's base URL) judges whether the live chat invites a sticker and picks one from the collected stickers whose tags are nearest to the last messages (embedding similarity; a sticker the bot sent in the past week rarely comes up again). Without an embedding route the candidates are a weighted sample instead (log-compressed use counts, so rare ones get picked too; recent picks weigh less). A daily cap, a minimum gap, an activity window, a fit threshold and a final dice roll keep it occasional.
 - **Privacy**: members can say `不要记我` / `记得我` / `忘记我` (with an @mention) to opt out, opt back in, or delete what was stored about them.
 
 ### Doing real work: sandbox workspaces
@@ -79,9 +80,11 @@ gVisor pod, claimed from a warm pool.
 (GitHub-style Markdown with Shiki and KaTeX, every Mermaid diagram type, sanitized inline HTML) via a warm
 Chromium page pool, typically in well under a second.
 
-Images go into a reply by reference: a render, a workspace `show()`, a chat or web picture is an `img#N` handle,
-and each section of the reply lists the handles to place right after it (at most 4 per reply). Unreferenced
-images are never sent, and every embedded picture except rendered pages passes the group's output image moderation.
+Images go into a reply by reference: a render, a drawing (`generate_image`, up to 8 per request), a workspace
+`show()`, a chat or web picture is an `img#N` handle, and each section of the reply lists the handles to place right
+after it (at most 4 per reply). Unreferenced images are never sent. Every embedded picture passes the group's output
+image moderation, except rendered pages; a drawing is moderated when it is made. Workspace code can call the render
+tools and `generate_image` too, and fetch the result to work on it.
 
 ### Safety and operations
 
@@ -168,7 +171,7 @@ sequenceDiagram
 | Pictures (in chat the skill `draw`, loaded on demand) | `render_markdown`, `render_mermaid`, `render_html`, `generate_image` |
 | Workspaces | `open_workspace`, `sh`, `py`, `sandbox_put`, `reset_workspace` |
 | Background jobs | `background`, `delegate`, `jobs`, `cancel_job` |
-| Actions (granted per run) | `recall_message`, ... |
+| Actions (in every run) | `recall_message` (only when the speaker may have that message recalled), `record_feedback` |
 | QQ group (skill `qq`, loaded on demand where `tools.skills` has it) | `member_info`, `group_info` (name, size, announcements, essence messages), `get_avatar`, `group_files`, `upload_file` (workspace file to the group files), `nudge` (pokes the requester), `bot_status` (the bot itself: version, pod, uptime, QQ connection, models, the group's last 24 hours, database and Redis) |
 | Memory (skill `memory`, same) | `list_topics`, `edit_topic`, `set_topic_status` (end, archive, restore), `save_term`, `delete_term`, `list_facts`, `save_fact`, `set_fact_status`, `edit_profile`, `clear_profile`, `set_recording`. A member changes only their own profile; topics, the glossary and other profiles take a superuser |
 

@@ -12,7 +12,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from pydantic_ai import Agent, ModelRetry, PromptedOutput, RunContext, Tool
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ModelMessage, UserContent
+from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserContent
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from yggdrasil.agent import bridge
@@ -23,7 +23,7 @@ from yggdrasil.agent.media import keep_context_images
 from yggdrasil.agent.permissions import Role, may_recall, speaker_role
 from yggdrasil.agent.repair import ReplyRepair
 from yggdrasil.agent.schema import BotReply, reply_format
-from yggdrasil.agent.skills import draw, skill_names, skills_for
+from yggdrasil.agent.skills import at_hand, draw, skill_names, skills_for
 from yggdrasil.agent.tools import ALL_TOOLS, action_tools, suite_enabled, tool_names, tools_for
 from yggdrasil.agent.tools import sandbox as sandbox_tools
 from yggdrasil.agent.tools.images import check_reply_images, reply_images
@@ -34,13 +34,13 @@ from yggdrasil.core.telemetry import TRACER, current_trace_id
 from yggdrasil.delivery.forward import send_forward, strip_markdown
 from yggdrasil.delivery.send import MessageDropped, react, send_plain, send_text
 from yggdrasil.llm.errors import describe, refusal
-from yggdrasil.llm.registry import ResolvedModel, TaskNotConfigured, chat_model, record_usage
+from yggdrasil.llm.registry import Pinned, ResolvedModel, TaskNotConfigured, chat_model, pins, record_usage
 from yggdrasil.llm.streaming import RUN_STATS, RunStats, drain_events
 from yggdrasil.moderation.guard import Verdict, moderate
 from yggdrasil.pipeline import ack as ack_mod
 from yggdrasil.pipeline import ratelimit, recalls, record, repeats
 from yggdrasil.pipeline import session as sessions
-from yggdrasil.pipeline.prompt import inline_images, instructions, nonce_note, now_text, workspace_rules
+from yggdrasil.pipeline.prompt import inline_images, instructions, nonce_note, now_text, switch_note, workspace_rules
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import Incoming
 from yggdrasil.runtime import snapshot
@@ -273,10 +273,16 @@ class Invocator:
         # Replying to one of the bot's messages: the speaker may or may not have it recalled.
         recall = None if replied_bot_msg is None else recall_target is not None
         session = await self._session(replied_bot_msg)
+        # A reply to a tldr answer goes on as chat where the route's models can take it (``pipeline.session``):
+        # ``switch`` says it does, ``turning`` that this request is the one where it starts to.
+        switch = turning = False
         if session is not None and replied_bot_msg is not None and self.group_id is not None:
             # The answer's agent again (route, instructions, tools), so everything before the new turn is what the
             # provider already has cached.
-            route, sandbox_on = session.setup.handler, session.setup.sandbox
+            route = session.setup.handler
+            switch = route != self.handler and (session.switched or pins(route))
+            turning = switch and not session.switched
+            sandbox_on = self._suite_enabled(self.handler) if turning else session.setup.sandbox
             ctx = await build_followup_context(
                 self.incoming,
                 self.settings,
@@ -310,8 +316,15 @@ class Invocator:
                 recall=recall,
             )
         await self._start_row(self.request_text or ctx.trigger.text)
+        tools_cfg = self.settings.tools
+        tool_list = session.setup.tools if session else tool_names(tools_cfg.enabled, self.handler)
+        # What the chat run has and the answer's run did not; defined in the conversation, not in the tools array.
+        added = (
+            [name for name in tool_names(tools_cfg.enabled, self.handler) if name not in tool_list] if switch else []
+        )
+        pinned = Pinned(frozenset(tool_list) | {tool.name for tool in action_tools()}, sessions.SWITCH_MARK)
         try:
-            resolved_model = chat_model(route)
+            resolved_model = chat_model(route, pinned=pinned if switch else None)
         except TaskNotConfigured:
             LOGGER.warning("task {} has no model route; configure it in the dashboard", route)
             await self._status(self.settings.interaction.failure_emoji)
@@ -326,21 +339,23 @@ class Invocator:
             ctx.handles,
             route,
             recall_target=recall_target,
+            answer_message_id=replied_bot_msg,
             self_id=ident.self_id,
             bot_nickname=ident.nickname,
             trigger_message_id=self.trigger_message_id,
             invocation_id=str(self.invocation_id) if self.invocation_id is not None else None,
             request_text=ctx.request_text or ctx.trigger.text,
+            quoted_text="" if ctx.target is ctx.trigger or ctx.target.is_self else ctx.target.text,
             notes=self.notes,
         )
         if self.notes.full:
             self.notes.context = ctx.display
-        tools_cfg = self.settings.tools
-        tool_list = session.setup.tools if session else tool_names(tools_cfg.enabled, self.handler)
-        skill_list = session.setup.skills if session else skill_names(self.settings, self.handler, self.group_id)
+        skill_list = (
+            session.setup.skills if session and not turning else skill_names(self.settings, self.handler, self.group_id)
+        )
         # Chat offers the tools that make a picture as a skill to load: few requests need them.
         drawing = draw.skill_tools(route, tool_list)
-        upfront = [name for name in tool_list if name not in drawing]
+        upfront = [name for name in tool_list if name not in drawing] + added
         suite = sandbox_tools.Suite()
         if sandbox_on and self.group_id is not None:
             self.sandbox = deps.sandbox = manager().session(
@@ -349,7 +364,7 @@ class Invocator:
                 cfg=tools_cfg,
             )
             suite = sandbox_tools.suite(exclude=frozenset() if tools_cfg.sandbox_delegate else frozenset({"delegate"}))
-            deps.workspace_rules = workspace_rules(tools_cfg, tool_list + suite.names)
+            deps.workspace_rules = workspace_rules(tools_cfg, tool_list + added + suite.names)
         system = (
             session.setup.instructions
             if session
@@ -365,19 +380,30 @@ class Invocator:
             )
         )
         self._keep = (sessions.Setup(route, system, tool_list, sandbox_on, skill_list), ctx.nonce)
+        # A run that went on from a tldr answer has its skills at hand: its earlier requests offered nothing to load.
+        skill_tools, skill_texts = at_hand(skill_list) if switch else ([], [])
         agent = self._agent(
             resolved_model,
-            tools=tools_for(upfront) + action_tools() + suite.tools,
-            capabilities=suite.capabilities + skills_for(skill_list, drawing),
+            tools=tools_for(upfront) + action_tools() + suite.tools + skill_tools,
+            capabilities=suite.capabilities + ([] if switch else skills_for(skill_list, drawing)),
             instructions=system,
             nonce=ctx.nonce,
         )
         prompt = await inline_images(
             ctx, self.qq, self.group_id, self.user_id, route, self.settings.context.inline_images, self.notes
         )
-        return await self._execute(
-            agent, prompt, deps, resolved_model, mod_text, history=session.messages if session else None
-        )
+        history = session.messages if session else None
+        if session and turning:
+            note = switch_note(
+                self.settings,
+                self.group_id,
+                tools=upfront + suite.names,
+                sandbox=tools_cfg if sandbox_on else None,
+                skills=skill_texts + ([draw.GENERATE_INSTRUCTIONS] if draw.GENERATE in added else []),
+                nonce=ctx.nonce,
+            )
+            history = [*session.messages, ModelRequest(parts=[SystemPromptPart(note)])]
+        return await self._execute(agent, prompt, deps, resolved_model, mod_text, history=history)
 
     def _suite_enabled(self, handler: str) -> bool:
         return suite_enabled(
@@ -441,7 +467,7 @@ class Invocator:
         if not reply.full_text().strip() and not attached and not any(s.images for s in reply.sections):
             raise ModelRetry("mode=plain 要有一句话或一张图；不想回复就用 silent")
         if excess := reply.plain_excess(attached):
-            self.recorder.remark = (time.time(), f"mode=plain 的{excess}：改用合并转发发出")
+            self.recorder.remarks.append((time.time(), f"mode=plain 的{excess}：改用合并转发发出"))
             return reply.model_copy(update={"mode": "forward"})
         return reply
 
@@ -563,7 +589,7 @@ class Invocator:
             )
             if self.settings.moderation.notify_group_on_review:
                 with contextlib.suppress(Exception):
-                    notice = await ack_mod.review_notice(mod_text, self.settings)
+                    notice = await ack_mod.review_notice(mod_text, self.settings, self.notes)
                     if notice:
                         await self._send_text(notice)
             await self._status(self.settings.interaction.review_emoji)
@@ -703,10 +729,12 @@ class Invocator:
         if found is None:
             return None
         setup = found.setup
+        # One that went on as chat has the chat run's suite, and needs a route that still takes its tools.
         if (
             any(name not in ALL_TOOLS for name in setup.tools)
-            or (setup.sandbox and not self._suite_enabled(setup.handler))
+            or (setup.sandbox and not self._suite_enabled(self.handler if found.switched else setup.handler))
             or not set(setup.skills) <= set(skill_names(self.settings, self.handler, self.group_id))
+            or (found.switched and not pins(setup.handler))
         ):
             LOGGER.info("invocation {} used tools this run can't have; starting over", found.invocation_id)
             return None
@@ -737,6 +765,11 @@ class Invocator:
         ident = await identity(self.qq)
         deps = self.deps
         images = await reply_images(deps, reply) if deps is not None else {}
+        named = dict.fromkeys(k.strip() for s in reply.sections for k in s.images)
+        if deps is not None and (lost := [k for k in named if k not in images]):
+            # Until now only a log line said so, and the record showed an answer that named pictures nobody got.
+            what = f"回复引用的 {'、'.join(lost)} 没有发出：取不到，或没过图片审核（原因在日志里）"
+            self.recorder.remarks.append((time.time(), what))
         self.meta.total_s = self.elapsed()
         if reply.mode == "plain":
             text = strip_markdown(reply.full_text())

@@ -3,7 +3,7 @@
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-type Api = Literal["openai", "openrouter"]
+type Api = Literal["openai", "openrouter", "google"]
 type ImageApi = Literal["openai", "openrouter", "gemini"]
 
 _GEMINI_ROOT_SUFFIXES = ("/v1beta/openai", "/v1/openai", "/v1beta", "/v1")
@@ -41,13 +41,17 @@ def is_gemini_image_model(model: str, catalog_id: str | None = None) -> bool:
 
 
 def resolve_api(base_url: str, explicit: Any = "auto") -> Api:
-    """An explicit task override wins; otherwise recognize OpenRouter by host."""
-    if explicit not in ("auto", "openai", "openrouter"):
-        raise ValueError("api must be auto / openai / openrouter")
+    """An explicit task override wins; otherwise recognize OpenRouter or Google by host."""
+    if explicit not in ("auto", "openai", "openrouter", "google"):
+        raise ValueError("api must be auto / openai / openrouter / google")
     if explicit != "auto":
         return explicit
     host = (urlsplit(base_url).hostname or "").lower()
-    return "openrouter" if "openrouter" in host else "openai"
+    if "openrouter" in host:
+        return "openrouter"
+    if is_gemini_host(base_url):
+        return "google"
+    return "openai"
 
 
 def resolve_image_api(

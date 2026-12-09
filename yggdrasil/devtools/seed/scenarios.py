@@ -203,7 +203,7 @@ RUNS: list[Run] = [
     Run(
         "ask_draw",
         "chat",
-        "done",
+        "ok",
         [
             Turn(
                 [
@@ -219,7 +219,7 @@ RUNS: list[Run] = [
                 ],
                 think="他要按引用的那张图改成像素风，参考图传 benchmark 那条消息。",
             ),
-            Turn(output=BotReply(mode="done")),
+            Turn(output=BotReply(mode="plain", sections=[Section(content="画好了", images=["img#2"])])),
         ],
         quoted=True,
     ),

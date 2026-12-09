@@ -1,7 +1,7 @@
-"""Images the bot sends. The images it makes (``render_*``, the workspace's ``show()``) only become ``img#N`` handles;
-a reply sends the handles its sections name (``Section.images``: checked by :func:`check_reply_images`, resolved and
-moderated by :func:`reply_images` before delivery). A finished job's pictures are attached directly
-(:func:`attach_image`), and ``generate_image`` sends its own message."""
+"""Images the bot sends. The images it makes (``render_*``, ``generate_image``, the workspace's ``show()``) only become
+``img#N`` handles; a reply sends the handles its sections name (``Section.images``: checked by
+:func:`check_reply_images`, resolved and moderated by :func:`reply_images` before delivery). A finished job's
+pictures are attached directly (:func:`attach_image`)."""
 
 import asyncio
 import io
@@ -20,7 +20,6 @@ from yggdrasil.agent.schema import BotReply
 from yggdrasil.agent.tools.base import chat_tool, resolve_ref
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.core.log import LOGGER
-from yggdrasil.delivery.send import send_image
 from yggdrasil.llm.images import ImageError, ImageOptions, ImageVariant, OutputFormat
 from yggdrasil.llm.registry import generate_images
 from yggdrasil.moderation.image import ImageVerdict, check_image
@@ -55,14 +54,17 @@ def needs_image_check(settings: Settings) -> bool:
     return settings.moderation.enabled and settings.moderation.check_output
 
 
-async def screen_image(deps: Deps, blob: bytes, *, check: Any = None) -> bytes:
+async def screen_image(deps: Deps, blob: bytes, *, check: Any = None, call_id: str | None = None) -> bytes:
     """An image the bot is about to send: checked to be a picture, and moderated when the group moderates output
     (the moderation model gets it fitted to a vision model's limits). Returned as it came:
-    :func:`~yggdrasil.agent.media.compact_image` prepares what goes out."""
+    :func:`~yggdrasil.agent.media.compact_image` prepares what goes out. The moderation call goes into the run's
+    record, on tool call ``call_id`` when a tool asked for it."""
     if not needs_image_check(deps.settings):
         await asyncio.to_thread(_verify_image, blob)
         return blob
     verdict: ImageVerdict = await (check or check_image)(await asyncio.to_thread(_for_moderation, blob))
+    if verdict.record is not None:
+        deps.notes.sub(call_id, "image_moderation", verdict.record)
     if verdict.model:
         deps.vision_tokens.append((verdict.model, verdict.input_tokens, verdict.output_tokens))
     if not verdict.safe:
@@ -78,9 +80,9 @@ async def attach_image(deps: Deps, blob: bytes, caption: str, *, check: Any = ch
     deps.images.append((picture, caption.strip()))
 
 
-def _made(deps: Deps, image: bytes, caption: str, by: Literal["render", "show"]) -> str:
-    """Register an image the bot made (``by`` a render_* tool or the workspace's ``show()``) as an ``img#N`` handle;
-    it goes out only if a section of the reply names it."""
+def _made(deps: Deps, image: bytes, caption: str, by: Literal["render", "generate", "show"]) -> str:
+    """Register an image the bot made (``by`` a render_* tool, generate_image or the workspace's ``show()``) as an
+    ``img#N`` handle; it goes out only if a section of the reply names it."""
     sha = blob_id(image)
     deps.made_images[sha] = image
     key = deps.handles.add("image", {"blob": sha, "caption": caption, "made": by})
@@ -188,8 +190,9 @@ def check_reply_images(ctx: RunContext[Deps], reply: BotReply) -> BotReply:
 async def reply_images(deps: Deps, reply: BotReply) -> dict[str, tuple[bytes, str]]:
     """(image, caption) of each handle ``reply``'s sections name, ready to send: images this run made from
     ``Deps.made_images``, earlier ones from the blob store, the rest downloaded. Rendered pages are not
-    image-moderated; every other picture is checked and moderated like any image the bot sends. All go out through
-    :func:`~yggdrasil.agent.media.compact_image`. One that fails is left out (and logged); the reply still goes."""
+    image-moderated and drawn ones were when they were made; every other picture is checked and moderated like any
+    image the bot sends. All go out through :func:`~yggdrasil.agent.media.compact_image`. One that fails is left out
+    (and logged); the reply still goes."""
     keys = list(dict.fromkeys(k.strip() for s in reply.sections for k in s.images))
     if reply.mode not in ("forward", "plain") or not keys:
         return {}
@@ -211,13 +214,14 @@ async def _reply_image(deps: Deps, key: str) -> tuple[bytes, str]:
         raise ToolError(f"{key} 不是图片句柄")
     blob, _ = await media_bytes(deps.qq, deps.group_id, deps.user_id, h, IMAGE_MAX_DOWNLOAD, made=deps.made_images)
     made = h.data.get("made")
-    if made != "render":
+    if made not in ("render", "generate"):
         blob = await screen_image(deps, blob)
     image = await asyncio.to_thread(compact_image, blob, ours=bool(made))
     return image, str(h.data.get("caption") or "") if made else ""
 
 
 MAX_REFERENCES = 4
+MAX_DRAWN = 8  # pictures generate_image draws per run, its calls from workspace code included: each one is paid for
 type AspectRatio = Literal["auto", "1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9"]
 
 
@@ -240,67 +244,62 @@ async def generate_image(
     prompt: str,
     references: list[str] | None = None,
     aspect_ratio: AspectRatio = "auto",
-    text: str = "",
+    caption: str = "",
     variant: ImageVariant = "fast",
     output_format: OutputFormat | None = None,
     frame_count: Annotated[int, Field(ge=2, le=16)] | None = None,
     frame_duration_ms: Annotated[int, Field(ge=20, le=2000)] | None = None,
 ) -> str:
-    """画图：按描述生成一张图，或参照群里的图改图。画好后直接作为一条图片消息回复到群里，不进合并转发。
+    """画图：按描述生成一张图，或参照群里的图改图，返回 img#N 句柄；要发就在回复某一节的 images 里写它（只发图时选
+    mode=plain，正文可以留空或写一句话），不引用就不会发。
     prompt 写清画面内容、风格、构图和图里要出现的文字；用户说得简单时按他的意思补全细节，不要改变意图。
     references 是参考图（最多 4 张）：img#N 句柄、图片格式的 file#N，或聊天记录里的消息编号 #N（有多张时 #N/2 取第 2
-    张）；“把这张图改成……”时传被引用的那张。aspect_ratio 是画幅，用户没要求就用 auto。text 是随图发的一句话，可以留空。
+    张）；“把这张图改成……”时传被引用的那张，刚画的 img#N 也能接着改。aspect_ratio 是画幅，用户没要求就用 auto。
+    caption 是图的标题，可以留空。
     variant: fast 用快速画图路由，precise 用精细路由；用户明确指定快/精细时优先遵从。精细路由已配置时，
     密集文字、复杂排版、需要精确保留细节的改图选 precise；仅配置 fast 时普通请求用 fast，
     用户明确要求 precise 而不可用时说明情况不自行降档。用户要求动图、动画或循环 GIF 时 output_format="gif"，
     在 prompt 描述动作与循环；frame_count（2–16）和 frame_duration_ms（20–2000）只用于 GIF。
-    生成要几十秒。发出后没有别的要说就选 mode=done，不要在合并转发里再描述这张图。"""
+    生成要几十秒，按张计费，一次请求最多画 8 张；重画后只引用要发的那张。"""
     deps = ctx.deps
     max_refs = deps.settings.tools.generate_image_max_references
     if len(references or []) > max_refs:
         raise ToolError(f"参考图最多 {max_refs} 张")
-    refs: list[tuple[bytes, str]] = []
-    for ref in references or []:
-        h = await resolve_ref(ctx, ref, "image", "file")
-        img = await load_image(deps.qq, deps.group_id, deps.user_id, h, made=deps.made_images)
-        deps.notes.image(img.data, img.content.media_type, segment=h.data)
-        refs.append((img.data, img.content.media_type))
+    if len(deps.drawn) >= MAX_DRAWN:
+        raise ToolError(f"这次请求已经画了 {MAX_DRAWN} 张，不能再画了；从画好的里面选要发的")
+    slot = ctx.tool_call_id or ""
+    deps.drawn.append(slot)  # before the call: calls running side by side count too
     try:
-        result = await generate_images(
-            prompt,
-            references=refs,
-            aspect_ratio=None if aspect_ratio == "auto" else aspect_ratio,
-            variant=variant,
-            options=ImageOptions(
-                output_format=output_format, frame_count=frame_count, frame_duration_ms=frame_duration_ms
-            ),
-        )
-    except ImageError as e:
-        raise ToolError(f"画图失败：{e}") from e
+        refs: list[tuple[bytes, str]] = []
+        for ref in references or []:
+            h = await resolve_ref(ctx, ref, "image", "file")
+            img = await load_image(deps.qq, deps.group_id, deps.user_id, h, made=deps.made_images)
+            deps.notes.image(img.data, img.content.media_type, segment=h.data)
+            refs.append((img.data, img.content.media_type))
+        try:
+            result = await generate_images(
+                prompt,
+                references=refs,
+                aspect_ratio=None if aspect_ratio == "auto" else aspect_ratio,
+                variant=variant,
+                options=ImageOptions(
+                    output_format=output_format, frame_count=frame_count, frame_duration_ms=frame_duration_ms
+                ),
+            )
+        except ImageError as e:
+            raise ToolError(f"画图失败：{e}") from e
+    except BaseException:
+        deps.drawn.remove(slot)  # nothing was drawn
+        raise
     deps.vision_tokens.append((result.model, result.input_tokens, result.output_tokens))
+    # Moderated here, not when the reply goes out: the model must learn now that it has no picture to send.
     pictures = [
-        await asyncio.to_thread(compact_image, await screen_image(deps, data), ours=True) for data, _ in result.images
+        await asyncio.to_thread(compact_image, await screen_image(deps, data, call_id=ctx.tool_call_id), ours=True)
+        for data, _ in result.images
     ]
-    caption = text.strip()
-    # Recorded before sending, so the transcript shows what was made (and paid for) even if QQ refuses it.
+    caption = caption.strip()
+    keys = [_made(deps, picture, caption, "generate") for picture in pictures]
     for picture in pictures:
         deps.notes.shown(ctx.tool_call_id, [(picture, caption)], mime=media_type(picture))
-    cost = f"（花费 ${result.cost:.3f}）" if result.cost is not None else ""
-    try:
-        message_id = await send_image(
-            deps.qq,
-            group_id=deps.group_id,
-            user_id=deps.user_id,
-            reply_to=deps.trigger_message_id,
-            images=pictures,
-            text=caption,
-            self_id=deps.self_id,
-            nickname=deps.bot_nickname,
-        )
-    except Exception as e:
-        raise ToolError(f"图画好了{cost}，但发到群里失败：{type(e).__name__}: {str(e)[:200]}") from e
-    if message_id is None:
-        deps.actions.append("image (unconfirmed)")
-        return f"图已经发出{cost}，QQ 没有及时确认，但大概率已经发到群里了，不要重发。没有别的要说就选 mode=done。"
-    deps.actions.append(f"image {message_id}")
-    return f"图已经发到群里了{cost}。没有别的要说就选 mode=done。"
+    cost = f"这次花费 ${result.cost:.3f}。" if result.cost is not None else ""
+    return _made_text(keys, caption) + cost
