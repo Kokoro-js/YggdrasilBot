@@ -199,7 +199,7 @@ function RouteDialog({
       title={TASK_LABELS[row.task] ?? row.task}
       description={
         image
-          ? "快速 / 默认建议配置 Flare，精细建议配置 Sunburst；Bot 按任务选择，优先遵从用户指定。支持静态图及 GIF 动图。自动识别 OpenRouter（/images）与 OpenAI（/images/generations、/images/edits，支持 GPT Image 2 / 2.5 / 2.6 系列）；也可用参数 api: \"openai\" / \"openrouter\" 显式指定。"
+          ? '快速 / 默认建议配置 Flare 或 Gemini Flash Image（Nano Banana），精细建议配置 Sunburst 或 Gemini Pro Image；Bot 按任务选择，优先遵从用户指定。支持静态图（GPT Image 2.5 / 2.6 还支持 GIF 动图）。自动识别 OpenRouter（/images）、Gemini 原生（/v1beta/models/{model}:generateContent）与 OpenAI（/images/generations、/images/edits）；也可用参数 api: "openai" / "openrouter" / "gemini" 显式指定。'
           : decision
             ? '决策模型：目前用于判断接话时机和选择表情包。自动识别 OpenAI（/decisions）与 OpenRouter（/alpha/decisions）；中转可用参数 api: "openai" / "openrouter" 指定。需选择支持 Decisions API 的模型。'
             : `任务 ${row.task} 用哪个 provider 的哪个模型、调用参数和 UsageLimits。`
@@ -261,7 +261,7 @@ function RouteDialog({
         label="参数"
         hint={
           image
-            ? "api（auto / openai / openrouter）、quality（auto / low / medium / high，按模型可用 xhigh / max）、size（如 1536x864）、output_format（png / jpeg / webp / gif）、background、complexity；GIF 可设 frame_count（2–16）、frame_duration_ms（20–2000）…"
+            ? "api（auto / openai / openrouter / gemini）；OpenAI 可设 quality、size、output_format（png / jpeg / webp / gif）、background、complexity 及 GIF 参数 frame_count / frame_duration_ms；Gemini 可设 image_size（512px / 1K / 2K / 4K）、aspect_ratio、response_modalities、thinking_level / thinking_budget、tools 等…"
             : decision
               ? 'api（auto / openai / openrouter）；其余参数按所选 Decisions API 的请求体填写。此路由不使用聊天思考参数、兜底模型或 UsageLimits。'
               : "temperature、max_tokens、top_p、timeout、seed、extra_body…"

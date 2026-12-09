@@ -18,6 +18,7 @@ from yggdrasil.db.models import Provider
 from yggdrasil.db.session import get_session
 from yggdrasil.llm.balance import BalanceError, BalanceOut, BalanceUnsupported, fetch_balance
 from yggdrasil.llm.catalog import Catalog, ModelCaps, load_catalog, upstream_caps
+from yggdrasil.llm.protocols import gemini_root, is_gemini_host
 from yggdrasil.llm.registry import ApiFormat
 
 router = APIRouter(prefix="/providers", tags=["providers"])
@@ -188,6 +189,28 @@ async def _get_models(client: httpx.AsyncClient, url: str, headers: dict[str, st
     return resp.status_code, [m for m in cast(list[Any], data) if isinstance(m, dict) and "id" in m]
 
 
+async def _get_gemini_models(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str]
+) -> tuple[int, list[dict[str, Any]]]:
+    try:
+        resp = await client.get(url, headers=headers)
+    except httpx.HTTPError as e:
+        raise _ModelsError(f"{type(e).__name__}: {e}") from e
+    if resp.status_code >= 400:
+        raise _ModelsError(resp.text[:500] or resp.reason_phrase, resp.status_code)
+    try:
+        models = resp.json().get("models", [])
+    except (ValueError, AttributeError) as e:
+        raise _ModelsError(f"无法解析 /models 响应: {e}", resp.status_code) from e
+    if not isinstance(models, list):
+        raise _ModelsError("无法解析 /models 响应: models 不是列表", resp.status_code)
+    return resp.status_code, [
+        {"id": str(m["name"]).removeprefix("models/")}
+        for m in cast(list[Any], models)
+        if isinstance(m, dict) and isinstance(m.get("name"), str) and m["name"].strip()
+    ]
+
+
 async def fetch_models(p: Provider) -> tuple[ProviderProbe, list[str], dict[str, dict[str, Any]]]:
     """Model ids plus the capabilities the provider itself reports (empty unless OpenRouter-style).
 
@@ -195,37 +218,45 @@ async def fetch_models(p: Provider) -> tuple[ProviderProbe, list[str], dict[str,
     image-output models are fetched too and merged. Anthropic-format providers authenticate with
     ``x-api-key`` + ``anthropic-version`` (falling back to ``Authorization: Bearer`` for gateways
     that require Bearer auth on ``/models``) and try ``/v1/models`` when ``base_url`` omits ``/v1``.
+    Native Gemini endpoints (without ``/openai``) query ``/v1beta/models`` with ``x-goog-api-key``.
     """
     api_key = decrypt(p.api_key_enc) if p.api_key_enc else None
     base = p.base_url.rstrip("/")
-    url = f"{base}/models"
+    native_gemini = p.api_format != "anthropic" and is_gemini_host(base) and not base.lower().endswith("/openai")
+    url = f"{gemini_root(base)}/v1beta/models?pageSize=1000" if native_gemini else f"{base}/models"
     headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
     if p.api_format == "anthropic":
         headers.setdefault("anthropic-version", "2023-06-01")
         if api_key and "x-api-key" not in {k.lower() for k in headers}:
             headers["x-api-key"] = api_key
+    elif native_gemini:
+        if api_key and "x-goog-api-key" not in {k.lower() for k in headers}:
+            headers["x-goog-api-key"] = api_key
     elif api_key:
         headers.setdefault("Authorization", f"Bearer {api_key}")
     started = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=10)) as client:
-            try:
-                status, items = await _get_models(client, url, headers)
-            except _ModelsError as first_err:
-                if p.api_format != "anthropic":
-                    raise
-                if first_err.status_code == 404 and not base.endswith("/v1"):
-                    url = f"{base}/v1/models"
+            if native_gemini:
+                status, items = await _get_gemini_models(client, url, headers)
+            else:
+                try:
                     status, items = await _get_models(client, url, headers)
-                elif first_err.status_code in (401, 403) and api_key:
-                    bearer_headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
-                    bearer_headers.setdefault("Authorization", f"Bearer {api_key}")
-                    status, items = await _get_models(client, url, bearer_headers)
-                else:
-                    raise
-            if any(upstream_caps(str(m["id"]), m) is not None for m in items):
-                _, extra = await _get_models(client, f"{url}?output_modalities=image", headers)
-                items += extra
+                except _ModelsError as first_err:
+                    if p.api_format != "anthropic":
+                        raise
+                    if first_err.status_code == 404 and not base.endswith("/v1"):
+                        url = f"{base}/v1/models"
+                        status, items = await _get_models(client, url, headers)
+                    elif first_err.status_code in (401, 403) and api_key:
+                        bearer_headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
+                        bearer_headers.setdefault("Authorization", f"Bearer {api_key}")
+                        status, items = await _get_models(client, url, bearer_headers)
+                    else:
+                        raise
+                if any(upstream_caps(str(m["id"]), m) is not None for m in items):
+                    _, extra = await _get_models(client, f"{url}?output_modalities=image", headers)
+                    items += extra
     except _ModelsError as e:
         latency = int((time.perf_counter() - started) * 1000)
         return ProviderProbe(ok=False, status_code=e.status_code, latency_ms=latency, error=e.error), [], {}

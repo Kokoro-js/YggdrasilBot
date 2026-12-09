@@ -64,7 +64,8 @@ TASKS = (
     "memory_glossary",
     "memory_profile",
     "memory_digest",
-    # Image generation (yggdrasil.tools.image): OpenRouter POST {base}/images and OpenAI /images/generations + /edits.
+    # Image generation (yggdrasil.llm.images): OpenRouter /images, OpenAI /images/generations + /edits,
+    # and Gemini native :generateContent.
     "image",
     "image_precise",
     # Judges sticker timing and selection (yggdrasil.stickers.drop) via OpenAI or OpenRouter Decisions.
