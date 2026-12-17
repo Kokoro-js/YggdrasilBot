@@ -9,72 +9,66 @@ import asyncio
 import json
 import os
 import sys
+from datetime import UTC, datetime
 
+from pydantic import ValidationError
 from sqlalchemy import select
 
+from yggdrasil.audit import DomainError, audited_write
 from yggdrasil.crypto import encrypt, mask
-from yggdrasil.db.models import Admin, ConfigAudit, Group, Provider, TaskRoute
+from yggdrasil.db.models import Group, Provider
 from yggdrasil.db.session import dispose_engine, get_session
+from yggdrasil.llm.catalog import load_catalog
 from yggdrasil.llm.registry import TASKS
+from yggdrasil.stores import admins as admins_store
+from yggdrasil.stores import groups as groups_store
+from yggdrasil.stores import providers as providers_store
+from yggdrasil.stores import routes as routes_store
 
 
 def _out(*parts: object) -> None:
     sys.stdout.write(" ".join(str(p) for p in parts) + "\n")
 
 
-async def _audit(session, entity: str, entity_id: str, action: str, detail: dict) -> None:
-    session.add(ConfigAudit(actor="cli", entity=entity, entity_id=entity_id, action=action, detail=detail))
-
-
-async def _publish(reason: str) -> None:
-    from yggdrasil.runtime import publish_change
-
-    try:
-        await publish_change(reason)
-    except Exception as e:
-        _out("warning: could not publish config change:", e)
-
-
 async def provider_add(args: argparse.Namespace) -> None:
     key = os.environ.get(args.key_env) if args.key_env else None
     if args.key_env and not key:
         raise SystemExit(f"env var {args.key_env} is empty")
-    async with get_session() as session:
-        p = await session.scalar(select(Provider).where(Provider.name == args.name))
+    async with audited_write("cli", "provider", "upsert", reload=True) as c:
+        p = await c.session.scalar(select(Provider).where(Provider.name == args.name))
         if p is None:
             p = Provider(name=args.name, base_url=args.base_url)
-            session.add(p)
+            c.session.add(p)
         p.base_url = args.base_url.rstrip("/")
         p.api_format = args.format
         if key:
             p.api_key_enc = encrypt(key)
-        await session.flush()
-        await _audit(
-            session, "provider", str(p.id), "upsert", {"name": p.name, "base_url": p.base_url, "format": p.api_format}
-        )
+        await c.session.flush()
+        c.entity_id = str(p.id)
+        c.detail = {"name": p.name, "base_url": p.base_url, "format": p.api_format}
         _out("provider", p.id, p.name, p.base_url, "key", mask(key) if key else "(unchanged)")
-    await _publish(f"provider {args.name}")
 
 
 async def provider_refresh(args: argparse.Namespace) -> None:
-    from datetime import UTC, datetime
-
-    from yggdrasil.admin.providers import apply_caps, fetch_models
-    from yggdrasil.llm.catalog import load_catalog
-
     async with get_session() as session:
         p = await session.scalar(select(Provider).where(Provider.name == args.name))
         if p is None:
             raise SystemExit(f"no provider {args.name}")
-        probe, ids, upstream = await fetch_models(p)
+        probe, ids, upstream = await providers_store.fetch_models(p)
         if not probe.ok:
             raise SystemExit(f"GET {p.base_url}/models failed ({probe.status_code}): {probe.error}")
+        pid = p.id
+    catalog = await load_catalog()
+    async with audited_write("cli", "provider", "refresh_models", pid, reload=True) as c:
+        p = await c.session.get(Provider, pid)
+        if p is None:
+            raise SystemExit(f"no provider {args.name}")
         p.models = ids
         p.upstream_caps = upstream
         p.models_fetched_at = datetime.now(UTC)
-        apply_caps(p, await load_catalog())
+        providers_store.apply_caps(p, catalog)
+        c.detail = {"count": len(ids), "with_caps": len(p.model_caps), "upstream_caps": len(upstream)}
         _out(p.name, json.dumps(p.models, ensure_ascii=False), f"caps={len(p.model_caps)}")
-    await _publish(f"provider {args.name} models")
 
 
 async def provider_list(_: argparse.Namespace) -> None:
@@ -97,42 +91,44 @@ async def route_set(args: argparse.Namespace) -> None:
         p = await session.scalar(select(Provider).where(Provider.name == args.provider))
         if p is None:
             raise SystemExit(f"no provider {args.provider}")
-        r = await session.get(TaskRoute, args.task)
-        if r is None:
-            r = TaskRoute(task=args.task, provider_id=p.id, model=args.model)
-            session.add(r)
-        r.provider_id, r.model, r.params = p.id, args.model, params
+        fallback_pid: int | None = None
+        fallback_model: str | None = None
         if args.fallback:
             fp_name, _, fmodel = args.fallback.partition(":")
             fp = await session.scalar(select(Provider).where(Provider.name == fp_name))
             if fp is None or not fmodel:
                 raise SystemExit("--fallback must be provider:model")
-            r.fallback_provider_id, r.fallback_model = fp.id, fmodel
-        await _audit(session, "task_route", args.task, "upsert", {"provider": p.name, "model": args.model})
-        _out("route", args.task, "->", p.name, args.model, params or "")
-    await _publish(f"route {args.task}")
+            fallback_pid, fallback_model = fp.id, fmodel
+    try:
+        body = routes_store.RouteIn(
+            provider_id=p.id,
+            model=args.model,
+            params=params,
+            fallback_provider_id=fallback_pid,
+            fallback_model=fallback_model,
+        )
+        await routes_store.upsert_route(args.task, body, "cli")
+    except (ValidationError, DomainError) as e:
+        raise SystemExit(str(e)) from e
+    _out("route", args.task, "->", p.name, args.model, params or "")
 
 
 async def group_enable(args: argparse.Namespace) -> None:
     async with get_session() as session:
-        g = await session.get(Group, args.group_id)
-        if g is None:
-            g = Group(group_id=args.group_id)
-            session.add(g)
-        g.enabled = not args.disable
-        if args.name:
-            g.name = args.name
-        await _audit(session, "group", str(args.group_id), "enable" if g.enabled else "disable", {})
-        _out("group", args.group_id, "enabled" if g.enabled else "disabled")
-    await _publish(f"group {args.group_id}")
+        existing = await session.get(Group, args.group_id)
+        name = args.name or (existing.name if existing else "")
+    out = await groups_store.upsert_group(
+        args.group_id, groups_store.GroupIn(name=name, enabled=not args.disable, settings=None), "cli"
+    )
+    _out("group", out.group_id, "enabled" if out.enabled else "disabled")
 
 
 async def admin_add(args: argparse.Namespace) -> None:
-    async with get_session() as session:
-        if await session.get(Admin, (args.kind, args.value)) is None:
-            session.add(Admin(kind=args.kind, value=args.value))
-        await _audit(session, "admin", f"{args.kind}:{args.value}", "add", {})
-    await _publish("admins")
+    try:
+        body = admins_store.AdminIn(kind=args.kind, value=args.value)
+        await admins_store.add_admin(body, "cli", ignore_existing=True)
+    except (ValidationError, DomainError) as e:
+        raise SystemExit(str(e)) from e
 
 
 def main() -> None:

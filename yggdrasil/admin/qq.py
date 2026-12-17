@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from yggdrasil.admin.auth import Actor
-from yggdrasil.admin.common import change, unprocessable
+from yggdrasil.admin.common import NEEDS_CONFIRM, change, unprocessable
 from yggdrasil.crypto import encrypt
 from yggdrasil.db.models import SettingsDoc
 from yggdrasil.qq import milky_link
@@ -57,7 +57,7 @@ async def get_qq_milky() -> MilkyOut:
     return _out(await milky_link.stored())
 
 
-@router.put("/milky")
+@router.put("/milky", openapi_extra=NEEDS_CONFIRM)
 async def put_qq_milky(body: MilkyIn, actor: Actor) -> MilkyOut:
     """Set the URL and, when given, the token; the bot reconnects."""
     try:
@@ -79,7 +79,7 @@ async def put_qq_milky(body: MilkyIn, actor: Actor) -> MilkyOut:
     return _out(value)
 
 
-@router.delete("/milky/token")
+@router.delete("/milky/token", openapi_extra=NEEDS_CONFIRM)
 async def delete_qq_milky_token(actor: Actor) -> MilkyOut:
     """Forget the token; the bot reconnects without one."""
     async with change(actor, "qq", "clear_token", "milky") as c:
@@ -90,7 +90,7 @@ async def delete_qq_milky_token(actor: Actor) -> MilkyOut:
     return _out(value)
 
 
-@router.delete("/milky")
+@router.delete("/milky", openapi_extra=NEEDS_CONFIRM)
 async def delete_qq_milky(actor: Actor) -> MilkyOut:
     """Forget URL and token; the bot disconnects."""
     async with change(actor, "qq", "delete", "milky") as c:

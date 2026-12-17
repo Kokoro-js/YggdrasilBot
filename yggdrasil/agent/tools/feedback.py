@@ -22,7 +22,7 @@ from yggdrasil.agent.deps import Deps
 from yggdrasil.agent.tools.base import chat_tool
 from yggdrasil.db.models import Feedback, Message
 from yggdrasil.db.session import get_session
-from yggdrasil.moderation.review import notify_admins
+from yggdrasil.delivery.notify import notify_admins
 from yggdrasil.tools.errors import ToolError
 
 type Kind = Literal["bug", "answer", "wish", "praise", "other"]
@@ -84,23 +84,31 @@ async def record_feedback(ctx: RunContext[Deps], kind: Kind, summary: str, quote
         raise ToolError("summary 不能为空：写清他的意见是什么")
     if sum(action.startswith(_ACTION) for action in deps.actions) >= MAX_PER_RUN:
         raise ToolError(f"这次请求已经记了 {MAX_PER_RUN} 条反馈，不用再记")
-    here = [deps.request_text, deps.quoted_text]
-    heard = said(quote, here) or said(quote, [*here, *await _earlier(deps)])
-    row = Feedback(
-        group_id=deps.group_id,
-        user_id=deps.user_id,
-        invocation_id=UUID(deps.invocation_id) if deps.invocation_id else None,
-        about_qq_message_id=deps.answer_message_id,
-        kind=kind,
-        summary=summary[:SUMMARY_MAX_CHARS],
-        quote=quote[:QUOTE_MAX_CHARS],
-        status="open" if heard else "unverified",
-    )
-    async with get_session() as session:
-        session.add(row)
-        await session.flush()
-        number = row.id
-    deps.actions.append(f"{_ACTION} F{number}")
+    # M11: reserve the slot before awaiting DB/network I/O so parallel tool calls cannot exceed MAX_PER_RUN.
+    placeholder = f"{_ACTION} pending"
+    deps.actions.append(placeholder)
+    try:
+        here = [deps.request_text, deps.quoted_text]
+        heard = said(quote, here) or said(quote, [*here, *await _earlier(deps)])
+        row = Feedback(
+            group_id=deps.group_id,
+            user_id=deps.user_id,
+            invocation_id=UUID(deps.invocation_id) if deps.invocation_id else None,
+            about_qq_message_id=deps.answer_message_id,
+            kind=kind,
+            summary=summary[:SUMMARY_MAX_CHARS],
+            quote=quote[:QUOTE_MAX_CHARS],
+            status="open" if heard else "unverified",
+        )
+        async with get_session() as session:
+            session.add(row)
+            await session.flush()
+            number = row.id
+        deps.actions[deps.actions.index(placeholder)] = f"{_ACTION} F{number}"
+    except BaseException:
+        if placeholder in deps.actions:
+            deps.actions.remove(placeholder)
+        raise
     if heard:
         where = f"群 {deps.group_id}" if deps.group_id is not None else "私聊"
         text = (

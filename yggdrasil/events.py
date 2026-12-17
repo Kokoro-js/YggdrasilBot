@@ -17,16 +17,20 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, update
 
-from yggdrasil.bot import state as bot_state
+from yggdrasil.audit import audited_write
+from yggdrasil.backfill import request_backfill
 from yggdrasil.core.log import LOGGER
 from yggdrasil.core.metrics import BOT_EVENTS
 from yggdrasil.db.models import BotEvent
 from yggdrasil.db.session import get_session
+from yggdrasil.delivery.notify import notify_admins
 from yggdrasil.people import member_label
 from yggdrasil.qq import client as qq_client
+from yggdrasil.qq import state as bot_state
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import Observed, Protocol, QQError
 from yggdrasil.runtime import snapshot
+from yggdrasil.stores import groups as groups_store
 
 AUTO = "auto"
 
@@ -67,8 +71,6 @@ async def handle(qq: QQ, o: Observed) -> None:
 
 
 async def _apply_policy(qq: QQ, event_id: int, o: Observed) -> None:
-    from yggdrasil.moderation.review import notify_admins
-
     snap = snapshot()
     cfg = snap.settings(None).events
     from_superuser = o.user_id in snap.superusers
@@ -114,27 +116,25 @@ async def _apply_policy(qq: QQ, event_id: int, o: Observed) -> None:
 
 
 async def _enable_group(qq: QQ, group_id: int) -> None:
-    from yggdrasil.admin import groups as groups_api
-
     name = ""
     await asyncio.sleep(3)  # the join takes a moment before group info is available
     try:
         name = (await qq.group(group_id)).name
     except QQError:
         LOGGER.warning("group info for invited group {} unavailable", group_id)
-    await groups_api.upsert_group(group_id, groups_api.GroupIn(name=name, enabled=True, settings=None), AUTO)
+    await groups_store.upsert_group(group_id, groups_store.GroupIn(name=name, enabled=True, settings=None), AUTO)
     try:
-        await groups_api.backfill_group(group_id, AUTO)
+        if request_backfill(group_id):
+            async with audited_write(AUTO, "group", "backfill", group_id, reload=False):
+                pass
     except Exception:
         LOGGER.exception("backfill of invited group {} failed to start", group_id)
 
 
 async def _disable_group(group_id: int) -> None:
-    from yggdrasil.admin import groups as groups_api
-
     group = snapshot().groups.get(group_id)
-    body = groups_api.GroupIn(name=group.name if group else "", enabled=False, settings=None)
-    await groups_api.upsert_group(group_id, body, AUTO)
+    body = groups_store.GroupIn(name=group.name if group else "", enabled=False, settings=None)
+    await groups_store.upsert_group(group_id, body, AUTO)
 
 
 _PROTOCOL_NAMES: dict[Protocol, str] = {"milky": "Milky", "onebot": "OneBot"}

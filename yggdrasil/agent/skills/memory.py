@@ -10,19 +10,18 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import HTTPException
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.capabilities import Capability
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yggdrasil.admin import memory as memory_api
-from yggdrasil.admin.common import change
 from yggdrasil.agent.deps import Deps
 from yggdrasil.agent.tools.base import ToolResult, chat_tool, people_for
+from yggdrasil.audit import DomainError, audited_write
 from yggdrasil.db.models import GlossaryTerm, Topic, UserProfile, UserProfileFact
 from yggdrasil.db.session import get_session
+from yggdrasil.memory import mutations
 from yggdrasil.memory.common import fact_rank, fact_weight, local, topic_weight
 from yggdrasil.memory.privacy import forget_user, set_opt_out
 from yggdrasil.memory.topics import clean_summary, clean_title
@@ -87,11 +86,11 @@ def _importance(value: int) -> int:
     return value
 
 
-async def _handler[T](call: Awaitable[T]) -> T:
-    """A dashboard handler's result; its HTTP error as a tool error."""
+async def _domain[T](call: Awaitable[T]) -> T:
+    """A domain mutation's result; its ``DomainError`` as a tool error."""
     try:
         return await call
-    except HTTPException as e:
+    except DomainError as e:
         raise ToolError(str(e.detail)) from e
 
 
@@ -160,7 +159,7 @@ async def edit_topic(
     _superuser_only(ctx, "改话题")
     if title is None and summary is None and importance is None:
         raise ToolError("没有要改的内容")
-    async with change(_actor(ctx), "topic", "edit", topic_id) as c:
+    async with audited_write(_actor(ctx), "topic", "edit", topic_id, reload=False) as c:
         topic = await _topic(c.session, group_id, topic_id)
         c.detail = {"before": {"title": topic.title, "summary": topic.summary, "importance": topic.importance}}
         if title is not None:
@@ -190,11 +189,11 @@ async def set_topic_status(ctx: RunContext[Deps], topic_id: int, action: Literal
         topic = await _topic(session, group_id, topic_id)
         title, status = topic.title, topic.status
     if action == "close":
-        await _handler(memory_api.close_topic(topic_id, _actor(ctx)))
+        await _domain(mutations.close_topic(topic_id, actor=_actor(ctx)))
         return f"已结束话题 {topic_id}「{title}」"
     if (status == "archived") == (action == "archive"):
         raise ToolError("这个话题已经归档了" if action == "archive" else "这个话题没有归档")
-    await _handler(memory_api.archive_topic(topic_id, memory_api.ArchiveIn(archived=action == "archive"), _actor(ctx)))
+    await _domain(mutations.archive_topic(topic_id, archived=action == "archive", actor=_actor(ctx)))
     return f"已{'归档' if action == 'archive' else '恢复'}话题 {topic_id}「{title}」"
 
 
@@ -213,12 +212,13 @@ async def save_term(ctx: RunContext[Deps], term: str, definition: str, aliases: 
     term, definition = term.strip(), definition.strip()
     if not term or not definition:
         raise ToolError("词条名和释义都不能为空")
-    body = memory_api.GlossaryIn(group_id=group_id, term=term, aliases=aliases or [], definition=definition)
     existing = await _term(group_id, term)
     if existing is None:
-        await _handler(memory_api.create_glossary_term(body, _actor(ctx)))
+        await _domain(mutations.create_glossary_term(group_id, term, definition, aliases or [], actor=_actor(ctx)))
         return f"已加入词典：{term}：{definition}"
-    await _handler(memory_api.update_glossary_term(existing.id, body, _actor(ctx)))
+    await _domain(
+        mutations.update_glossary_term(existing.id, group_id, term, definition, aliases or [], actor=_actor(ctx))
+    )
     return f"已改写词条：{term}：{definition}"
 
 
@@ -230,7 +230,7 @@ async def delete_term(ctx: RunContext[Deps], term: str) -> str:
     existing = await _term(group_id, term.strip())
     if existing is None:
         raise ToolError(f"词典里没有词条「{term.strip()}」")
-    await _handler(memory_api.delete_glossary_term(existing.id, _actor(ctx)))
+    await _domain(mutations.delete_glossary_term(existing.id, actor=_actor(ctx)))
     return f"已删除词条「{existing.term}」"
 
 
@@ -288,7 +288,7 @@ async def save_fact(
     rating = None if importance is None else _importance(importance)
     now = datetime.now(UTC)
     if fact_id is not None:
-        async with change(_actor(ctx), "profile_fact", "rewrite", fact_id) as c:
+        async with audited_write(_actor(ctx), "profile_fact", "rewrite", fact_id, reload=False) as c:
             row = await _fact(ctx, c.session, fact_id)
             c.detail = {"group_id": group_id, "user_id": row.user_id, "before": row.fact}
             row.fact, row.locked = text, True  # the pipelines keep what someone asked for
@@ -300,7 +300,7 @@ async def save_fact(
     name = clean_name((await people_for(ctx, [uid])).names.get(uid) or "")
     rating = rating or REQUESTED_IMPORTANCE
     cap = ctx.deps.settings.memory.facts_per_user
-    async with change(_actor(ctx), "profile_fact", "create") as c:
+    async with audited_write(_actor(ctx), "profile_fact", "create", reload=False) as c:
         await c.session.execute(
             pg_insert(UserProfile)
             .values(group_id=group_id, user_id=uid, display_name=name)
@@ -344,9 +344,9 @@ async def set_fact_status(ctx: RunContext[Deps], fact_id: int, action: Literal["
     if action == "restore":
         async with get_session() as session:
             uid = (await _fact(ctx, session, fact_id)).user_id
-        out = await _handler(memory_api.restore_profile_fact(group_id, uid, fact_id, _actor(ctx)))
+        out = await _domain(mutations.restore_profile_fact(group_id, uid, fact_id, actor=_actor(ctx)))
         return f"已恢复事实 {fact_id}：{out.fact}"
-    async with change(_actor(ctx), "profile_fact", "archive", fact_id) as c:
+    async with audited_write(_actor(ctx), "profile_fact", "archive", fact_id, reload=False) as c:
         row = await _fact(ctx, c.session, fact_id)
         if row.archived_at is not None:
             raise ToolError("这条事实已经归档了")
@@ -371,7 +371,7 @@ async def edit_profile(
         raise ToolError("没有要改的内容")
     if summary is not None and len(summary.strip()) > SUMMARY_MAX_CHARS:
         raise ToolError(f"摘要最多 {SUMMARY_MAX_CHARS} 字")
-    async with change(_actor(ctx), "profile", "edit", f"{group_id}:{uid}") as c:
+    async with audited_write(_actor(ctx), "profile", "edit", f"{group_id}:{uid}", reload=False) as c:
         profile = await c.session.get(UserProfile, (group_id, uid))
         if profile is None:
             raise ToolError("还没有这份画像：先用 save_fact 记一条事实")
@@ -395,7 +395,7 @@ async def clear_profile(ctx: RunContext[Deps], user_id: int | None = None) -> st
     counts = await forget_user(group_id, uid)
     if not counts["profiles"] and not counts["facts"]:
         raise ToolError("没有可清空的画像")
-    async with change(_actor(ctx), "profile", "delete", f"{group_id}:{uid}") as c:
+    async with audited_write(_actor(ctx), "profile", "delete", f"{group_id}:{uid}", reload=False) as c:
         c.detail = counts
     return f"已清空画像（{counts['facts']} 条事实）"
 
@@ -407,7 +407,9 @@ async def set_recording(ctx: RunContext[Deps], enabled: bool, user_id: int | Non
     group_id = _group_id(ctx)
     uid = _subject(ctx, user_id)
     await set_opt_out(group_id, uid, not enabled)
-    async with change(_actor(ctx), "profile", "opt_in" if enabled else "opt_out", f"{group_id}:{uid}"):
+    async with audited_write(
+        _actor(ctx), "profile", "opt_in" if enabled else "opt_out", f"{group_id}:{uid}", reload=False
+    ):
         pass
     return "已恢复记录" if enabled else "已停止记录"
 

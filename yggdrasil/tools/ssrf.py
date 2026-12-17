@@ -25,6 +25,7 @@ import ssl
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Any
 
 import certifi
 import httpcore
@@ -324,6 +325,7 @@ async def impersonated_stream(
     proxy: str | None = None,
 ) -> AsyncGenerator[GuardedResponse]:
     """GET ``url`` with a Chrome-impersonating client; every hop is SSRF-checked and IP-pinned (or routed via proxy).
+    Leaving the block ends the transfer, however much of the body is still to come.
 
     Raises :class:`ToolError` for unsafe hops or more than :data:`MAX_REDIRECTS` redirects;
     transport failures surface as ``curl_cffi`` ``RequestException``.
@@ -357,21 +359,40 @@ async def impersonated_stream(
                     CurlOpt.REDIR_PROTOCOLS_STR: "http,https",
                 }
             async with session.stream("GET", str(parsed), headers=headers) as resp:
-                if not resolved_proxy and _peer(resp.primary_ip) not in addrs:
-                    raise ToolError("不允许访问内网或保留地址")
-                location = resp.headers.get("location")
-                if resp.status_code in _REDIRECT_STATUSES and location:
-                    url = str(parsed.join(location))
-                    continue
-                yield GuardedResponse(
-                    url=str(parsed),
-                    status_code=resp.status_code,
-                    headers={k.lower(): v for k, v in resp.headers.items() if v is not None},
-                    charset=resp.charset_encoding,
-                    chunks=resp.aiter_content(),
-                )
-                return
+                try:
+                    if not resolved_proxy and _peer(resp.primary_ip) not in addrs:
+                        raise ToolError("不允许访问内网或保留地址")
+                    location = resp.headers.get("location")
+                    if resp.status_code in _REDIRECT_STATUSES and location:
+                        url = str(parsed.join(location))
+                        continue
+                    yield GuardedResponse(
+                        url=str(parsed),
+                        status_code=resp.status_code,
+                        headers={k.lower(): v for k, v in resp.headers.items() if v is not None},
+                        charset=resp.charset_encoding,
+                        chunks=resp.aiter_content(),
+                    )
+                    return
+                finally:
+                    await _stop(session, resp)
         raise ToolError("重定向次数过多")
+
+
+async def _stop(session: Any, resp: Any) -> None:
+    """End ``resp``'s transfer where its reader stopped.
+
+    curl_cffi's own close (0.16) waits for the rest of the body and queues it in memory: every size cap and early
+    reject read the headers, left, and then sat through the whole download (measured on loopback: 4 GB queued in the
+    8 s the server kept sending). Taking the handle out of the multi stops the transfer; the ended task is then
+    cleared, so the close has nothing left to wait for.
+    """
+    task = resp.astream_task
+    if task is None or task.done():
+        return
+    session.acurl.remove_handle(resp.curl)
+    await asyncio.gather(task, return_exceptions=True)
+    resp.astream_task = None
 
 
 def _curl_addr(addr: IPAddress) -> str:

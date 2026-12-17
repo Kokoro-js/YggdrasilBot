@@ -21,13 +21,29 @@ export function errorMessage(e: unknown): string {
   return typeof e === "string" ? e : JSON.stringify(e);
 }
 
+const BALANCE_QUERY_IDS = new Set(["getProviderBalance", "getSearchProviderBalance"]);
+
+function isBalanceQuery(queryKey: readonly unknown[]): boolean {
+  const first = queryKey[0];
+  return (
+    typeof first === "object" &&
+    first !== null &&
+    "_id" in first &&
+    BALANCE_QUERY_IDS.has(String((first as { _id: unknown })._id))
+  );
+}
+
 export const queryClient: QueryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 10_000, retry: 1, refetchOnWindowFocus: false } },
   mutationCache: new MutationCache({
     onError: (e) => {
       toast.error(errorMessage(e));
     },
-    // Every admin mutation may affect several views; refetching all is cheap at this scale.
-    onSuccess: () => queryClient.invalidateQueries(),
+    // M35: never block mutation onSuccess on slow refetches, skip read-only test/preview mutations, and don't
+    // re-hit upstream balance endpoints on every unrelated write.
+    onSuccess: (_data, _variables, _context, mutation) => {
+      if (mutation.options.meta?.readOnly) return;
+      void queryClient.invalidateQueries({ predicate: (q) => !isBalanceQuery(q.queryKey) });
+    },
   }),
 });

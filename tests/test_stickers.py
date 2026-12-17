@@ -92,7 +92,7 @@ async def _sticker(ref: str) -> Sticker:
 
 
 async def _ingest(*messages: IncomingMessage) -> None:
-    writer = IngestWriter()
+    writer = IngestWriter(hooks=[collect.ingest_hook])
     for m in messages:
         writer.submit(m)
     await writer.flush()

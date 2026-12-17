@@ -132,6 +132,9 @@ class UserProfile(Base, TimestampMixin):
     # Profile watermark: the last consumed closed topic in (closed_at, id) order.
     last_closed_at: Mapped[datetime | None]
     last_topic_id: Mapped[int | None]
+    # Only what the member said after this feeds the profile: set when it is forgotten and when they come back from
+    # an opt-out. The row itself is never deleted, or this and ``opted_out`` would go with it (``memory.privacy``).
+    since: Mapped[datetime | None]
 
 
 class UserProfileFact(Base, TimestampMixin):

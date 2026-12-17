@@ -38,13 +38,15 @@ from pydantic_ai.usage import RunUsage
 
 from yggdrasil import relay
 from yggdrasil.agent.deps import Deps, Handles
-from yggdrasil.agent.media import MediaTooLarge, file_name, is_image, media_bytes, media_type
 from yggdrasil.agent.skills import qq as qq_skill
 from yggdrasil.agent.skills import skill_names
 from yggdrasil.agent.tools import ALL_TOOLS
 from yggdrasil.agent.tools.base import resolve_ref
 from yggdrasil.core.log import LOGGER
+from yggdrasil.media import MediaTooLarge, file_name, is_image, media_bytes, media_type
 from yggdrasil.qq import client as qq_client
+from yggdrasil.relay import bridge as relay_bridge
+from yggdrasil.relay.bridge import Media, Refused
 from yggdrasil.relay.grants import Grant, ToolScope, count_call
 from yggdrasil.runtime import snapshot
 from yggdrasil.sandbox.job_model import Job
@@ -80,15 +82,6 @@ MEDIA = "media"
 """The name a media fetch is counted and recorded under."""
 RUN_TTL_S = 3600
 """Lifetime of a chat run's token: longer than any run; it is revoked when the run ends."""
-
-
-class Refused(Exception):
-    """A bridge request the bot turns down: the HTTP status and the message the code gets."""
-
-    def __init__(self, status: int, message: str) -> None:
-        super().__init__(message)
-        self.status = status
-        self.message = message
 
 
 @cache
@@ -240,6 +233,7 @@ class _Detached:
 
 
 _DETACHED: dict[str, _Detached] = {}
+_DETACHED_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 @dataclass(slots=True)
@@ -262,11 +256,16 @@ async def _target(grant: Grant, scope: ToolScope) -> _Target:
     now = time.time()
     for key in [k for k, d in _DETACHED.items() if d.expires_at <= now]:
         del _DETACHED[key]
-    state = _DETACHED.get(grant.job_id)
-    if state is None:
-        job = await runner().get(grant.job_id)
-        handles = Handles.load(job.handles) if job is not None else Handles()
-        state = _DETACHED[grant.job_id] = _Detached(handles, job, grant.expires_at)
+        if (lk := _DETACHED_LOCKS.get(key)) is not None and not lk.locked():
+            _DETACHED_LOCKS.pop(key, None)
+    # M12: serialize detached Handle initialization per job so parallel bridge calls share one Handles table.
+    lock = _DETACHED_LOCKS.setdefault(grant.job_id, asyncio.Lock())
+    async with lock:
+        state = _DETACHED.get(grant.job_id)
+        if state is None:
+            job = await runner().get(grant.job_id)
+            handles = Handles.load(job.handles) if job is not None else Handles()
+            state = _DETACHED[grant.job_id] = _Detached(handles, job, grant.expires_at)
     job = state.job
     settings = snapshot().settings(grant.group_id)
     deps = Deps(
@@ -396,13 +395,6 @@ async def call_tool(grant: Grant, name: str, args: object) -> str:
     return await _run(target, name, args, body)
 
 
-@dataclass(frozen=True, slots=True)
-class Media:
-    data: bytes
-    name: str  # a plain file name
-    content_type: str
-
-
 async def fetch_media(grant: Grant, ref: object) -> Media:
     """The bytes of an image or file ``ref`` (``img#N``, ``file#N``, ``#<message id>[/k]``) for ``grant``."""
     scope = _scope(grant)
@@ -443,3 +435,22 @@ async def _media(ctx: RunContext[Deps], ref: str) -> Media:
     name = file_name(ref, h, blob)
     kind = media_type(blob) if is_image(blob) else mimetypes.guess_type(name)[0] or "application/octet-stream"
     return Media(blob, name, kind)
+
+
+class _BridgeAdapter:
+    def tool_specs(self, grant: Grant) -> list[dict[str, Any]]:
+        return tool_specs(grant)
+
+    async def call_tool(self, grant: Grant, name: str, args: object) -> str:
+        return await call_tool(grant, name, args)
+
+    async def fetch_media(self, grant: Grant, ref: object) -> Media:
+        return await fetch_media(grant, ref)
+
+
+def register_bridge() -> None:
+    """Attach this module's tool bridge implementation to ``yggdrasil.relay.bridge``."""
+    relay_bridge.register(_BridgeAdapter())
+
+
+register_bridge()

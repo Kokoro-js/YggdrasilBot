@@ -15,10 +15,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from yggdrasil import __version__
 from yggdrasil.agent.deps import Deps
 from yggdrasil.agent.tools.base import chat_tool
-from yggdrasil.bot import state
 from yggdrasil.db.models import Invocation, Message
 from yggdrasil.db.session import get_session
 from yggdrasil.kv import redis_client
+from yggdrasil.qq import state
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import QQError
 from yggdrasil.runtime import snapshot

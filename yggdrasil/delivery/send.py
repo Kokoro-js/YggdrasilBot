@@ -1,12 +1,14 @@
-"""Sending messages: text and images (each recorded as the bot's own message), reactions, and the notice when QQ
-drops a message. Merged forwards are sent by ``delivery.forward``."""
+"""Sending messages: text and images (each recorded as the bot's own message: a group's in its history, a
+superuser's private chat in ``delivery.private``), reactions, and the notice when QQ drops a message. Merged forwards
+are sent by ``delivery.forward``."""
 
 import base64
 from datetime import UTC, datetime
 
-from yggdrasil.agent.media import media_type
 from yggdrasil.core.log import LOGGER
+from yggdrasil.delivery import private
 from yggdrasil.ingest.writer import WRITER, IncomingMessage
+from yggdrasil.media import media_type
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import Dropped, QQError, Unconfirmed
@@ -78,6 +80,8 @@ async def send_text(
         raise MessageDropped(str(e)) from e
     if group_id is not None:
         record_self(group_id, self_id, nickname, message_id, segments)
+    else:
+        await private.keep(user_id, text, is_self=True, message_id=message_id)
     return message_id
 
 
@@ -115,6 +119,7 @@ async def send_image(
         LOGGER.warning("sending images to {} was not confirmed: {}", group_id or user_id, e)
         return None
     if group_id is None:
+        await private.keep(user_id, " ".join([text, *["[图片]"] * len(images)]), is_self=True, message_id=message_id)
         return message_id
     # Record the message as QQ stored it (image segments with ref and url, not our base64), so a later reply to it
     # can load the picture again (e.g. "make it bluer").

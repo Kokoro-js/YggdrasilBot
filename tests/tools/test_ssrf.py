@@ -1,4 +1,6 @@
+import asyncio
 import ipaddress
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -120,6 +122,7 @@ class _CurlResponse:
         self.primary_ip = primary_ip
         self.headers = httpx.Headers(headers)  # case-insensitive, like curl_cffi's Headers
         self.charset_encoding = None
+        self.astream_task = None  # the transfer is over: nothing to stop
 
     async def aiter_content(self) -> AsyncGenerator[bytes]:
         yield b"body"
@@ -213,3 +216,38 @@ async def test_impersonated_redirect_chain_is_capped(fake_dns: dict[str, list[st
         async with ssrf.impersonated_stream("https://a.example.com/0"):
             pass
     assert len(curl.hops) == ssrf.MAX_REDIRECTS + 1
+
+
+async def test_leaving_an_impersonated_stream_ends_the_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real curl against a local server that never stops sending. Until v0.10.33 leaving the block waited for the
+    whole body and queued it in memory, so no size cap or early reject of ``read_url`` held on this tier."""
+    hung_up = asyncio.Event()
+
+    async def endless(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nTransfer-Encoding: chunked\r\n\r\n")
+        chunk = b"10000\r\n" + b"x" * 65536 + b"\r\n"
+        deadline = time.monotonic() + 20
+        try:
+            while time.monotonic() < deadline:
+                writer.write(chunk)
+                await writer.drain()
+        except OSError:
+            hung_up.set()
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(endless, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    loopback = ipaddress.ip_address("127.0.0.1")
+    monkeypatch.setattr(ssrf, "_vet_static", lambda parsed: (parsed, parsed.host, loopback))  # the only stub
+    try:
+        started = time.monotonic()
+        async with ssrf.impersonated_stream(f"http://127.0.0.1:{port}/big.mp4") as resp:
+            assert resp.headers["content-type"] == "video/mp4"  # read_url rejects here, having read no body
+        left_after = time.monotonic() - started
+        await asyncio.wait_for(hung_up.wait(), 5)  # the server saw the connection go
+    finally:
+        server.close()
+
+    assert left_after < 5

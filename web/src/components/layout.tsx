@@ -6,6 +6,7 @@ import {
   CalendarClockIcon,
   ContainerIcon,
   GaugeIcon,
+  GavelIcon,
   HistoryIcon,
   MegaphoneIcon,
   MessageSquareTextIcon,
@@ -43,6 +44,7 @@ export const NAV = [
   { to: "/invocations", label: "调用记录", icon: HistoryIcon },
   { to: "/sandbox", label: "工作区", icon: ContainerIcon },
   { to: "/stickers", label: "表情包", icon: SmileIcon },
+  { to: "/bans", label: "封禁", icon: GavelIcon },
   { to: "/admins", label: "管理员", icon: BotIcon },
 ] as const;
 

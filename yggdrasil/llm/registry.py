@@ -7,7 +7,7 @@ latter). Embeddings, rerank and model listing always use OpenAI-compatible route
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 from urllib.parse import urlparse
 
@@ -181,6 +181,7 @@ class ResolvedModel:
     limits: UsageLimits
     label: str  # "provider/model" of the primary
     prompted: bool = False  # structured output is asked for in the instructions and answered as JSON text
+    route_limits: Mapping[str, int] = field(default_factory=dict)  # explicit per-route overrides from console (M24)
 
 
 # Newer Claude models (and some gateways) reject a forced tool_choice, which pydantic-ai sends for
@@ -510,15 +511,26 @@ def chat_model(
             total_tokens_limit=r.limits.get("total_tokens_limit", limits.total_tokens_limit),
         )
     prompted = primary_p.api_format == "anthropic" and not forced
-    return ResolvedModel(task, model, ModelSettings(**settings), limits, f"{primary_p.name}/{r.model}", prompted)
+    return ResolvedModel(
+        task,
+        model,
+        ModelSettings(**settings),
+        limits,
+        f"{primary_p.name}/{r.model}",
+        prompted,
+        route_limits=dict(r.limits) if r.limits else {},
+    )
 
 
-def _served(task: str, snap: Snapshot) -> list[tuple[ProviderInfo | None, str]]:
-    """Provider and model of ``task``'s route and of its (enabled) fallback; nothing without a route."""
+def _served(task: str, snap: Snapshot) -> list[tuple[ProviderInfo, str]]:
+    """Enabled primary and fallback ``(provider, model)`` pairs for ``task``; empty if route/primary is unavailable."""
     r = snap.routes.get(task)
     if r is None:
         return []
-    pairs = [(snap.providers.get(r.provider_id), r.model)]
+    primary = snap.providers.get(r.provider_id)
+    if primary is None or not primary.enabled:
+        return []
+    pairs: list[tuple[ProviderInfo, str]] = [(primary, r.model)]
     if r.fallback_provider_id and r.fallback_model:
         fb = snap.providers.get(r.fallback_provider_id)
         if fb and fb.enabled:
@@ -528,16 +540,14 @@ def _served(task: str, snap: Snapshot) -> list[tuple[ProviderInfo | None, str]]:
 
 def route_caps(task: str, snap: Snapshot | None = None) -> list[ModelCaps | None]:
     """Capabilities of the route's primary and (enabled) fallback model; None where unknown."""
-    return [p.caps.get(m) if p else None for p, m in _served(task, snap or snapshot())]
+    return [p.caps.get(m) for p, m in _served(task, snap or snapshot())]
 
 
 def pins(task: str, snap: Snapshot | None = None) -> bool:
     """Whether ``task``'s route can run with ``Pinned``: every model that may serve it is a Claude that takes tool
     definitions between the messages, on an Anthropic-format provider."""
     served = _served(task, snap or snapshot())
-    return bool(served) and all(
-        p is not None and p.api_format == "anthropic" and _takes_inline_tools(m) for p, m in served
-    )
+    return bool(served) and all(p.api_format == "anthropic" and _takes_inline_tools(m) for p, m in served)
 
 
 def sees_images(task: str, snap: Snapshot | None = None) -> bool:

@@ -23,11 +23,11 @@ from tests.support.files import png
 from tests.support.models import streaming_model
 from tests.support.qq import FakeQQ
 from tests.support.routes import Routes
-from yggdrasil.agent.media import keep_context_images, model_image
 from yggdrasil.agent.tools import base as tool_base
 from yggdrasil.agent.tools import images as image_tools
 from yggdrasil.llm.errors import note_fallback
 from yggdrasil.llm.registry import ResolvedModel
+from yggdrasil.media import keep_context_images, model_image
 from yggdrasil.moderation import image as image_moderation
 from yggdrasil.qq.model import QQError
 from yggdrasil.settings import Settings

@@ -59,18 +59,10 @@ async def run_structured[T](
     override = (_overrides.get() or {}).get(task)
     settings: ModelSettings | None
     if override is not None:
-        model, settings, limits, label = override, None, _DEFAULT_LIMITS, f"override/{override.model_name}"
+        model, settings, limits = override, None, _DEFAULT_LIMITS
     else:
         resolved = registry.chat_model(task, default_limits=_DEFAULT_LIMITS)
-        model, settings, limits, label = resolved.model, resolved.settings, resolved.limits, resolved.label
+        model, settings, limits = resolved.model, resolved.settings, resolved.limits
     agent = Agent(model, output_type=output_type, instructions=instructions, retries=2, name=task)
     result = await agent.run(prompt, model_settings=settings, usage_limits=limits, event_stream_handler=drain_events)
-    usage = result.usage
-    registry.record_usage(
-        task,
-        label,
-        input_tokens=usage.input_tokens or 0,
-        output_tokens=usage.output_tokens or 0,
-        cached=usage.cache_read_tokens or 0,
-    )
     return result.output

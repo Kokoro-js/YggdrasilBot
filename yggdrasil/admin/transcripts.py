@@ -16,10 +16,10 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy import select, tuple_
 
 from yggdrasil.admin.common import not_found
-from yggdrasil.agent.schema import BotReply, OpsReply, reply_json
 from yggdrasil.db.models import Sticker, StickerBlob, Transcript
 from yggdrasil.db.session import get_session
 from yggdrasil.qq import faces
+from yggdrasil.schema import BotReply, OpsReply, reply_json
 from yggdrasil.stickers.collect import sighting
 from yggdrasil.transcript import store
 from yggdrasil.transcript.notes import image_key

@@ -13,7 +13,7 @@ from tests.support.db import insert_message, purge_groups
 from tests.support.files import png
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil.agent import media
+from yggdrasil import media
 from yggdrasil.agent.deps import Handle
 from yggdrasil.agent.tools import attachments
 from yggdrasil.agent.tools.base import resolve_ref

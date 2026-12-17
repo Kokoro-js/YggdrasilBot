@@ -1,22 +1,32 @@
-"""Batched persistence of group messages (10k+/day) plus recall marking."""
+"""Batched persistence of group messages (10k+/day) plus recall marking.
+
+One queue for all groups, written in batches. A batch that fails because the database is away goes back whole and is
+tried again; one that fails over what a row holds is halved until that row stands alone, which is then dropped with an
+error (it can never be stored, and kept at the head of the queue it stopped ingestion for every group: prod,
+2026-11, a NUL in a group card).
+"""
 
 import asyncio
 import re
-from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, text, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from yggdrasil.core.log import LOGGER
-from yggdrasil.core.metrics import MESSAGES_INGESTED
+from yggdrasil.core.metrics import MESSAGES_DROPPED, MESSAGES_INGESTED
 from yggdrasil.db.models import Message, UserAlias
-from yggdrasil.db.partitions import ensure_month
+from yggdrasil.db.partitions import confirm_months, ensure_month
 from yggdrasil.db.session import get_session
 from yggdrasil.ingest.normalize import normalize
-from yggdrasil.stickers.collect import COLLECTOR, PendingFetch, Sighting, UsageKey, record, sighting
+
+type PostCommit = Callable[[], None]
+type FlushHook = Callable[[AsyncSession, list["IncomingMessage"]], Awaitable[PostCommit | None]]
 
 
 @dataclass(slots=True)
@@ -59,12 +69,25 @@ def _kind(segments: list[dict[str, Any]]) -> str:
 
 
 class IngestWriter:
-    def __init__(self, flush_interval: float = 1.0, max_batch: int = 200) -> None:
+    def __init__(
+        self, flush_interval: float = 1.0, max_batch: int = 200, *, hooks: Sequence[FlushHook] | None = None
+    ) -> None:
         self._queue: list[IncomingMessage] = []
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
         self._flush_interval = flush_interval
         self._max_batch = max_batch
+        self._hooks: list[FlushHook] = list(hooks or ())
+
+    def register_hook(self, hook: FlushHook) -> None:
+        """Register a flush hook run inside the write transaction, returning an optional post-commit callback."""
+        if hook not in self._hooks:
+            self._hooks.append(hook)
+
+    def reset(self) -> None:
+        """Drop any queued messages without writing (for test isolation)."""
+        self._queue.clear()
+        self._wake.clear()
 
     def submit(self, msg: IncomingMessage) -> None:
         self._queue.append(msg)
@@ -86,26 +109,58 @@ class IngestWriter:
             except Exception:
                 LOGGER.exception("ingest flush failed; {} messages kept for retry", len(self._queue))
 
+    @property
+    def pending(self) -> int:
+        """Messages waiting to be stored: a few between flushes, growing while the database refuses them."""
+        return len(self._queue)
+
     async def flush(self) -> int:
+        """Store what is queued; the number stored. Raises when the database is away, with the queue as it was."""
         async with self._lock:
             if not self._queue:
                 return 0
-            batch, self._queue = self._queue, []
-            try:
-                await self._write(batch)
-            except BaseException:
-                self._queue[:0] = batch  # keep order, retry next tick
-                raise
-            return len(batch)
+            todo, self._queue = [self._queue], []  # a stack: the batch to try next is last
+            stored = 0
+            while todo:
+                batch = todo.pop()
+                try:
+                    await self._write(batch)
+                except BaseException as e:
+                    if not _row_fault(e):
+                        self._queue[:0] = [m for part in (batch, *reversed(todo)) for m in part]  # in order, to retry
+                        raise
+                    if len(batch) > 1:
+                        half = len(batch) // 2
+                        todo += [batch[half:], batch[:half]]
+                        continue
+                    [m] = batch
+                    MESSAGES_DROPPED.add(1, {"group": str(m.group_id)})
+                    LOGGER.opt(exception=e).error(
+                        "ingest dropped message {} of {} in group {} (sent {}): it cannot be stored",
+                        m.qq_message_id,
+                        m.user_id,
+                        m.group_id,
+                        m.sent_at.isoformat(),
+                    )
+                else:
+                    stored += len(batch)
+            return stored
+
+    async def settle(self) -> None:
+        """``flush`` for a reader that wants the latest messages stored before it looks: it goes on without them when
+        the flush fails, which the writer's own loop reports and retries."""
+        try:
+            await self.flush()
+        except Exception as e:
+            LOGGER.warning("flush before a read failed, reading what is stored: {!r}", e)
 
     async def _write(self, batch: list[IncomingMessage]) -> None:
-        rows, aliases = [], {}
-        stickers: dict[tuple[str, str], Sighting] = {}
-        sticker_usage = Counter[UsageKey]()
+        rows, aliases, cleaned = [], {}, []
         for m in batch:
             segments = strip_nul(m.segments)
             norm = normalize(segments)
             name = clean_sender_name(m.sender_name)
+            cleaned.append(replace(m, segments=segments, sender_name=name))
             rows.append(
                 {
                     "sent_at": m.sent_at,
@@ -122,16 +177,11 @@ class IngestWriter:
             )
             if name and not m.is_self:
                 aliases[(m.group_id, m.user_id, name)] = m.sent_at
-            if not m.is_self:
-                for segment in segments:
-                    if (s := sighting(segment)) is not None:
-                        stickers[s.kind, s.ref] = s
-                        sticker_usage[s.kind, s.ref, m.group_id] += 1
-        pending: list[PendingFetch] = []
+        after: list[PostCommit] = []
         async with get_session() as session:
             conn = await session.connection()
-            for month in {r["sent_at"].replace(day=1, hour=0, minute=0, second=0, microsecond=0) for r in rows}:
-                await ensure_month(conn, month)
+            months = {r["sent_at"].replace(day=1, hour=0, minute=0, second=0, microsecond=0) for r in rows}
+            made = [await ensure_month(conn, month) for month in months]
             await session.execute(insert(Message), rows)
             if aliases:
                 stmt = insert(UserAlias).values(
@@ -142,9 +192,12 @@ class IngestWriter:
                         index_elements=["group_id", "user_id", "name"], set_={"last_seen": stmt.excluded.last_seen}
                     )
                 )
-            if stickers:
-                pending = await record(session, stickers, sticker_usage)
-        COLLECTOR.schedule(pending)
+            for hook in self._hooks:
+                if (cb := await hook(session, cleaned)) is not None:
+                    after.append(cb)
+        confirm_months(made)  # only now: a rolled-back transaction takes the new partition with it
+        for cb in after:
+            cb()
 
     async def mark_recalled(self, group_id: int, qq_message_id: int) -> None:
         await self.flush()
@@ -170,6 +223,14 @@ class IngestWriter:
                     ),
                     {"ids": ids},
                 )
+
+
+def _row_fault(error: BaseException) -> bool:
+    """Whether a batch failed over what one of its rows holds, which no retry cures: Postgres calling the data bad
+    (SQLSTATE class 22: an encoding it rejects, a value out of range), or our own handling of the row raising."""
+    if isinstance(error, DBAPIError):
+        return str(getattr(error.orig, "sqlstate", None) or "").startswith("22")
+    return isinstance(error, Exception) and not isinstance(error, SQLAlchemyError | OSError | TimeoutError)
 
 
 WRITER = IngestWriter()

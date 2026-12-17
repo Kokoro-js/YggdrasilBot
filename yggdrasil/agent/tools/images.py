@@ -15,15 +15,15 @@ from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.tools import ToolDefinition
 
 from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.media import IMAGE_MAX_DOWNLOAD, compact_image, fit_image, load_image, media_bytes, media_type
-from yggdrasil.agent.schema import BotReply
 from yggdrasil.agent.tools.base import chat_tool, resolve_ref
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.core.log import LOGGER
 from yggdrasil.llm.images import ImageError, ImageOptions, ImageVariant, OutputFormat
 from yggdrasil.llm.registry import generate_images
+from yggdrasil.media import IMAGE_MAX_DOWNLOAD, compact_image, fit_image, load_image, media_bytes, media_type
 from yggdrasil.moderation.image import ImageVerdict, check_image
 from yggdrasil.runtime import snapshot
+from yggdrasil.schema import BotReply
 from yggdrasil.settings import Settings
 from yggdrasil.tools import render as renderer
 from yggdrasil.tools.errors import ToolError
@@ -134,7 +134,8 @@ async def _render(ctx: RunContext[Deps], kind: renderer.Kind, source: str, capti
 
 @chat_tool("render_mermaid")
 async def render_mermaid(ctx: RunContext[Deps], code: str, caption: str = "") -> str:
-    """把 Mermaid 代码渲染成图片，返回 img#N 句柄；要发就在回复某一节的 images 里写它，不引用就不会发。支持所有
+    """把 Mermaid 代码渲染成图片，返回 img#N 句柄；要发就在回复某一节的 images 里写它，不引用就不会发。只用于本来
+    就该是图表的内容（流程、时序、状态、结构关系），不要拿它给真实的网页、界面、产品画示意图。支持所有
     Mermaid 图类型：flowchart、sequenceDiagram、classDiagram、stateDiagram、erDiagram、gantt、mindmap、timeline、
     pie、sankey、xychart 等。节点文字用中文即可，含特殊字符的文字用双引号包起来。语法错误会返回报错和出错的行，
     改好后重试。"""
@@ -250,8 +251,9 @@ async def generate_image(
     frame_count: Annotated[int, Field(ge=2, le=16)] | None = None,
     frame_duration_ms: Annotated[int, Field(ge=20, le=2000)] | None = None,
 ) -> str:
-    """画图：按描述生成一张图，或参照群里的图改图，返回 img#N 句柄；要发就在回复某一节的 images 里写它（只发图时选
-    mode=plain，正文可以留空或写一句话），不引用就不会发。
+    """画图：凭空生成一张想象出来的图，或参照群里的图改图，返回 img#N 句柄；要发就在回复某一节的 images 里写它（只发图
+    时选 mode=plain，正文可以留空或写一句话），不引用就不会发。真实存在的网页、界面、产品长什么样不要用它生成，那要
+    用工作区的浏览器截图。
     prompt 写清画面内容、风格、构图和图里要出现的文字；用户说得简单时按他的意思补全细节，不要改变意图。
     references 是参考图（最多 4 张）：img#N 句柄、图片格式的 file#N，或聊天记录里的消息编号 #N（有多张时 #N/2 取第 2
     张）；“把这张图改成……”时传被引用的那张，刚画的 img#N 也能接着改。aspect_ratio 是画幅，用户没要求就用 auto。

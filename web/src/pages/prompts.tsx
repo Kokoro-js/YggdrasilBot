@@ -150,7 +150,7 @@ function PromptEditor({ promptKey }: { promptKey: string }) {
     });
   const activateM = useMutation({ ...activatePromptVersionMutation(), onSuccess: () => toast.success("已切换版本") });
   const reset = useMutation({ ...resetPromptMutation(), onSuccess: () => toast.success("已恢复默认模板") });
-  const preview = useMutation(previewPromptMutation());
+  const preview = useMutation({ ...previewPromptMutation(), meta: { readOnly: true } });
 
   useEffect(() => {
     if (!detail.data) return;

@@ -13,10 +13,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
-from yggdrasil.agent.media import model_image
 from yggdrasil.core.log import LOGGER
 from yggdrasil.db.models import Sticker, StickerBlob
 from yggdrasil.db.session import get_session
+from yggdrasil.media import model_image
 from yggdrasil.memory import llm
 from yggdrasil.prompts import render
 from yggdrasil.runtime import snapshot

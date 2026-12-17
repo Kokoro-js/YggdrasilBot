@@ -1,6 +1,22 @@
+"""Shared pure data contracts across layers (zero internal yggdrasil imports)."""
+
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+# First line of the metadata node appended to merged-forward replies (also skipped when expanding forwards).
+META_TITLE = "⚙ 元数据"
+
+
+class ModelCaps(BaseModel):
+    catalog_id: str  # models.dev "provider/model", or UPSTREAM_PREFIX + the provider's model id
+    vision: bool
+    pdf: bool
+    tools: bool
+    reasoning: bool
+    context: int | None = None
+    output: int | None = None
+    image_output: bool = False  # generates images (the `image` task)
 
 
 class Section(BaseModel):

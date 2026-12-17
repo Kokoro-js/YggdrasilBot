@@ -14,7 +14,7 @@ import { type JsonSchema, resolveSchema, SECTION_LABELS, SchemaObject, sparseDif
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { isPlainObject } from "@/lib/format";
+import { isPlainObject, stableJson } from "@/lib/format";
 
 export function SettingsPage() {
   const schemaQ = useQuery(getSettingsSchemaOptions());
@@ -23,6 +23,7 @@ export function SettingsPage() {
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [raw, setRaw] = useState<unknown>({});
   const [rawValid, setRawValid] = useState(true);
+  const [rawReset, setRawReset] = useState(0);
 
   useEffect(() => {
     if (globalQ.data) {
@@ -42,9 +43,9 @@ export function SettingsPage() {
     );
   }
 
-  const sparse = sparseDiff(draft, globalQ.data.defaults);
+  const sparse = sparseDiff(draft, globalQ.data.defaults, root, root);
   const doc = isPlainObject(sparse) ? sparse : {};
-  const dirty = JSON.stringify(doc) !== JSON.stringify(globalQ.data.value);
+  const dirty = stableJson(doc) !== stableJson(globalQ.data.value);
 
   return (
     <div className="max-w-4xl">
@@ -116,7 +117,7 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent className="grid gap-3">
               <Field label="覆盖默认值的 JSON">
-                <JsonEditor value={raw} onChange={setRaw} rows={20} onValidityChange={setRawValid} />
+                <JsonEditor value={raw} onChange={setRaw} rows={20} onValidityChange={setRawValid} resetKey={rawReset} />
               </Field>
               <div className="flex gap-2">
                 <PendingButton
@@ -126,7 +127,13 @@ export function SettingsPage() {
                 >
                   保存 JSON
                 </PendingButton>
-                <Button variant="outline" onClick={() => setRaw(globalQ.data.value)}>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setRaw(globalQ.data.value);
+                    setRawReset((n) => n + 1);
+                  }}
+                >
                   还原
                 </Button>
               </div>

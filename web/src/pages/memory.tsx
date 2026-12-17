@@ -26,6 +26,7 @@ import {
   listGlossaryOptions,
   listPipelinesOptions,
   listProfilesOptions,
+  listTopicParticipantsOptions,
   listTopicsOptions,
   lockGlossaryTermMutation,
   restoreProfileFactMutation,
@@ -46,6 +47,7 @@ import {
   OptionSelect,
   PageHeader,
   Pager,
+  PersonSelect,
   Pre,
   QueryState,
   SectionHeader,
@@ -148,6 +150,7 @@ function Topics({ groupId, group }: TabProps) {
       },
     }),
   );
+  const participants = useQuery(listTopicParticipantsOptions({ query: { group_id: groupId } }));
   const archive = useMutation(archiveTopicMutation());
   const archiveSmall = useMutation({
     ...archiveSmallTopicsMutation(),
@@ -188,10 +191,11 @@ function Topics({ groupId, group }: TabProps) {
           options={TOPIC_STATUS}
           noneLabel="全部状态"
         />
-        <NumberInput
-          aria-label="参与人 QQ"
-          className="w-32"
-          placeholder="参与人 QQ"
+        <PersonSelect
+          aria-label="参与人"
+          className="w-48"
+          allLabel="全部参与人"
+          people={participants.data}
           value={filters.user_id}
           onChange={(user_id) => set({ user_id })}
         />
@@ -295,7 +299,13 @@ function Topics({ groupId, group }: TabProps) {
                   </>,
                   groupId === null && groupName(t.group_id),
                   `${t.msg_count} 条消息`,
-                  `${t.participants.length} 人参与`,
+                  <Hint
+                    content={t.participants
+                      .map((u, i) => (t.participant_names[i] ? `${t.participant_names[i]}（${u}）` : String(u)))
+                      .join("、")}
+                  >
+                    <span>{t.participants.length} 人参与</span>
+                  </Hint>,
                   t.importance !== null && (
                     <Hint content={t.importance_reason}>
                       <span className="inline-flex gap-x-3">
@@ -575,8 +585,8 @@ function Profiles({ groupId, group }: TabProps) {
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <Input
-          className="w-64"
-          placeholder="搜索昵称、QQ 号或摘要"
+          className="w-72"
+          placeholder="搜索昵称、曾用名、QQ 号或摘要"
           aria-label="搜索画像"
           value={q}
           onChange={(e) => {
@@ -604,6 +614,14 @@ function Profiles({ groupId, group }: TabProps) {
               <TableRow key={`${p.group_id}:${p.user_id}`}>
                 <TableCell>
                   <div className="font-medium">{p.display_name || p.user_id}</div>
+                  {p.display_name && <div className="font-mono text-xs text-muted-foreground">{p.user_id}</div>}
+                  {!!p.former_names.length && (
+                    <Hint content={p.former_names.join("、")}>
+                      <div className="max-w-48 truncate text-xs text-muted-foreground">
+                        曾用名 {p.former_names.join("、")}
+                      </div>
+                    </Hint>
+                  )}
                   {groupId === null && <div className="text-xs text-muted-foreground">{groupName(p.group_id)}</div>}
                   {p.opted_out && <Badge variant="outline">已退出记忆</Badge>}
                 </TableCell>
@@ -681,6 +699,7 @@ function ProfileDialog({ group_id, user_id, onClose }: { group_id: number; user_
           <span>
             QQ <span className="font-mono">{user_id}</span>
           </span>
+          {!!p?.former_names.length && <span>曾用名 {p.former_names.join("、")}</span>}
         </span>
       }
     >

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { listInvocationsOptions } from "@/client/@tanstack/react-query.gen";
+import { listCallersOptions, listInvocationsOptions } from "@/client/@tanstack/react-query.gen";
 import {
   Empty,
   ExternalLink,
@@ -11,6 +11,7 @@ import {
   OptionSelect,
   PageHeader,
   Pager,
+  PersonSelect,
   QueryState,
   useDebounced,
   useGroupName,
@@ -75,13 +76,17 @@ function Runs() {
   const [q, setQ] = useState("");
   const query = useDebounced(q);
   const [groupId, setGroupId] = useState<number | null>(null);
+  const [userId, setUserId] = useState<number | null>(null);
   const [handler, setHandler] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
   const navigate = useNavigate();
   const list = useQuery(
-    listInvocationsOptions({ query: { q: query || null, group_id: groupId, handler, status, limit: LIMIT, offset } }),
+    listInvocationsOptions({
+      query: { q: query || null, group_id: groupId, user_id: userId, handler, status, limit: LIMIT, offset },
+    }),
   );
+  const callers = useQuery(listCallersOptions());
   const groupName = useGroupName();
   // Every filter change starts from the first page.
   const filter =
@@ -101,6 +106,14 @@ function Runs() {
           onChange={(e) => filter(setQ)(e.target.value)}
         />
         <GroupSelect className="w-56" value={groupId} onChange={filter(setGroupId)} />
+        <PersonSelect
+          className="w-48"
+          aria-label="调用者"
+          allLabel="全部调用者"
+          people={callers.data}
+          value={userId}
+          onChange={filter(setUserId)}
+        />
         <OptionSelect
           className="w-44"
           aria-label="handler"

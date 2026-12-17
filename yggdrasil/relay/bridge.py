@@ -12,18 +12,81 @@ What a token may do and how a call runs is :mod:`yggdrasil.agent.bridge`.
 """
 
 import json
+from dataclasses import dataclass
+from typing import Any, Protocol
 from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from yggdrasil.agent import bridge
-from yggdrasil.agent.bridge import Refused
 from yggdrasil.core.log import LOGGER
 from yggdrasil.relay.grants import Grant, authenticate, request_token
 
 NAME_HEADER = "X-Ygg-File-Name"
+# Tool arguments and media refs are small JSON payloads; cap them so workspace code can't make the bot buffer gigabytes.
+MAX_BODY_BYTES = 1 * 1024 * 1024
+
+
+class Refused(Exception):
+    """A bridge request the bot turns down: the HTTP status and the message the code gets."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+@dataclass(frozen=True, slots=True)
+class Media:
+    data: bytes
+    name: str  # a plain file name
+    content_type: str
+
+
+class ToolBridgeHandler(Protocol):
+    """Bot-side tool bridge implementation, registered at startup by ``yggdrasil.agent.bridge``."""
+
+    def tool_specs(self, grant: Grant) -> list[dict[str, Any]]: ...
+    async def call_tool(self, grant: Grant, name: str, args: object) -> str: ...
+    async def fetch_media(self, grant: Grant, ref: object) -> Media: ...
+
+
+_handler: ToolBridgeHandler | None = None
+
+
+def register(handler: ToolBridgeHandler) -> None:
+    global _handler
+    _handler = handler
+
+
+def _bridge() -> ToolBridgeHandler:
+    if _handler is None:
+        raise Refused(503, "工具桥接未就绪")
+    return _handler
+
+
+class BodyTooLarge(Exception):
+    """A request body exceeded the route's size cap."""
+
+
+async def read_body(request: Request, max_bytes: int) -> bytes:
+    """Read a request body up to ``max_bytes``, refusing both declared and streamed overshoots without buffering."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > max_bytes:
+                raise BodyTooLarge
+        except ValueError:
+            pass
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > max_bytes:
+            raise BodyTooLarge
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _error(status: int, message: str) -> JSONResponse:
@@ -42,7 +105,10 @@ async def _grant(request: Request) -> Grant:
 
 async def _body(request: Request) -> object:
     """The JSON body (``{}`` when empty); None when it isn't JSON, for the call to refuse as invalid arguments."""
-    raw = await request.body()
+    try:
+        raw = await read_body(request, MAX_BODY_BYTES)
+    except BodyTooLarge:
+        raise Refused(413, f"请求体太大（超过 {MAX_BODY_BYTES // 1024 // 1024} MiB）") from None
     try:
         return json.loads(raw) if raw.strip() else {}
     except ValueError:
@@ -58,7 +124,7 @@ def _failed(e: Exception) -> JSONResponse:
 
 async def list_tools(request: Request) -> Response:
     try:
-        return JSONResponse({"tools": bridge.tool_specs(await _grant(request))})
+        return JSONResponse({"tools": _bridge().tool_specs(await _grant(request))})
     except Exception as e:
         return _failed(e)
 
@@ -66,7 +132,7 @@ async def list_tools(request: Request) -> Response:
 async def call_tool(request: Request) -> Response:
     try:
         grant = await _grant(request)
-        text = await bridge.call_tool(grant, request.path_params["name"], await _body(request))
+        text = await _bridge().call_tool(grant, request.path_params["name"], await _body(request))
     except Exception as e:
         return _failed(e)
     return JSONResponse({"text": text})
@@ -76,7 +142,7 @@ async def media(request: Request) -> Response:
     try:
         grant = await _grant(request)
         body = await _body(request)
-        media = await bridge.fetch_media(grant, body.get("ref") if isinstance(body, dict) else None)
+        media = await _bridge().fetch_media(grant, body.get("ref") if isinstance(body, dict) else None)
     except Exception as e:
         return _failed(e)
     return Response(media.data, media_type=media.content_type, headers={NAME_HEADER: quote(media.name, safe="")})

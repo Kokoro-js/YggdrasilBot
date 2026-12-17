@@ -6,8 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from yggdrasil.agent.schema import BotReply, OpsReply, Section, SourceRef
 from yggdrasil.devtools.seed.data import GAME, SUPERUSER, TECH
+from yggdrasil.schema import BotReply, OpsReply, Section, SourceRef
 
 
 @dataclass(frozen=True)

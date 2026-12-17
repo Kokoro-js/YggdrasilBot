@@ -24,13 +24,13 @@ from tests.support.agent import run_ctx
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from yggdrasil.agent.deps import Deps, Handles
-from yggdrasil.agent.schema import BotReply
 from yggdrasil.agent.skills import qq as qq_skill
 from yggdrasil.agent.skills import skill_names, skills_for
 from yggdrasil.agent.skills.qq import upload_file
 from yggdrasil.pipeline import invoke
 from yggdrasil.pipeline import session as sessions
 from yggdrasil.sandbox import Session
+from yggdrasil.schema import BotReply
 from yggdrasil.settings import Settings, ToolSettings
 from yggdrasil.triggers.index import Resolved
 

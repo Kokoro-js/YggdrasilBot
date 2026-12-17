@@ -171,7 +171,7 @@ sequenceDiagram
 | Pictures (in chat the skill `draw`, loaded on demand) | `render_markdown`, `render_mermaid`, `render_html`, `generate_image` |
 | Workspaces | `open_workspace`, `sh`, `py`, `sandbox_put`, `reset_workspace` |
 | Background jobs | `background`, `delegate`, `jobs`, `cancel_job` |
-| Actions (in every run) | `recall_message` (only when the speaker may have that message recalled), `record_feedback` |
+| Actions (in every run) | `recall_message` (only when the speaker may have that message recalled), `record_feedback` (where `tools.feedback` is on) |
 | QQ group (skill `qq`, loaded on demand where `tools.skills` has it) | `member_info`, `group_info` (name, size, announcements, essence messages), `get_avatar`, `group_files`, `upload_file` (workspace file to the group files), `nudge` (pokes the requester), `bot_status` (the bot itself: version, pod, uptime, QQ connection, models, the group's last 24 hours, database and Redis) |
 | Memory (skill `memory`, same) | `list_topics`, `edit_topic`, `set_topic_status` (end, archive, restore), `save_term`, `delete_term`, `list_facts`, `save_fact`, `set_fact_status`, `edit_profile`, `clear_profile`, `set_recording`. A member changes only their own profile; topics, the glossary and other profiles take a superuser |
 
@@ -348,7 +348,7 @@ YggdrasilBot is built on these open-source projects. Thanks to everyone who writ
 | Area | Projects |
 |---|---|
 | QQ access | [Yogurt](https://github.com/LagrangeDev/acidify) (Milky), [SnowLuma](https://github.com/SnowLuma/SnowLuma) (OneBot v11) |
-| Bot framework | [NoneBot2](https://github.com/nonebot/nonebot2), [nonebot-plugin-alconna](https://github.com/nonebot/plugin-alconna) |
+| Bot framework | [NoneBot2](https://github.com/nonebot/nonebot2) |
 | Agents | [pydantic-ai](https://github.com/pydantic/pydantic-ai) |
 | Storage and search | [PostgreSQL](https://www.postgresql.org), [ParadeDB](https://github.com/paradedb/paradedb), [pgvector](https://github.com/pgvector/pgvector), [SQLAlchemy](https://github.com/sqlalchemy/sqlalchemy), [Alembic](https://github.com/sqlalchemy/alembic) |
 | Background jobs | [taskiq](https://github.com/taskiq-python/taskiq), [Redis](https://github.com/redis/redis) |

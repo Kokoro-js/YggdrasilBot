@@ -6,7 +6,7 @@ import os
 import pytest
 from PIL import Image
 
-from yggdrasil.agent.media import compact_image, model_image
+from yggdrasil.media import compact_image, model_image
 
 
 def _gif(frames: list[Image.Image], durations: list[int]) -> bytes:

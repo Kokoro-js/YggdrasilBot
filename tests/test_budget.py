@@ -4,7 +4,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import UsageLimits
 
 from yggdrasil.agent.budget import SPENT, ToolBudget
-from yggdrasil.agent.schema import BotReply
+from yggdrasil.schema import BotReply
 
 ANSWER = ToolCallPart("final_result", {"mode": "forward", "title": "答", "sections": [{"content": "根据已读内容"}]})
 

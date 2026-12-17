@@ -13,7 +13,6 @@ from tests.support.agent import run_ctx
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.schema import PLAIN_MAX_CHARS, PLAIN_MAX_IMAGES, BotReply, Section, SourceRef, reply_format
 from yggdrasil.agent.skills import draw, skills_for
 from yggdrasil.agent.tools import tools_for
 from yggdrasil.llm.registry import ResolvedModel
@@ -22,6 +21,7 @@ from yggdrasil.pipeline import invoke
 from yggdrasil.pipeline.prompt import instructions, nonce_note
 from yggdrasil.prompts import render
 from yggdrasil.runtime import GroupInfo
+from yggdrasil.schema import PLAIN_MAX_CHARS, PLAIN_MAX_IMAGES, BotReply, Section, SourceRef, reply_format
 from yggdrasil.settings import Settings
 from yggdrasil.triggers.index import Resolved
 
@@ -68,7 +68,7 @@ async def test_chat_offers_the_picture_tools_only_after_the_model_loads_them() -
     await _run(script, "chat", ["read_url", *RENDER, "generate_image"])
 
     assert script.offered[0] == {"read_url", "load_capability"}
-    assert "按群友的描述画图" in script.instructions[0]  # the catalog line says what loading it is for
+    assert draw.GENERATE_DESCRIPTION in script.instructions[0]  # the catalog line says what loading it is for
     assert script.offered[1] >= {*RENDER, "generate_image"}
     assert "render_markdown" in script.prompts[1]
     assert "generate_image" in script.prompts[1]
@@ -78,7 +78,7 @@ async def test_the_skill_says_nothing_about_a_tool_the_group_has_off() -> None:
     script = Script(ToolCallPart("load_capability", {"id": "draw"}), DONE)
     await _run(script, "chat", ["read_url", *RENDER])
 
-    assert "画图、改图" not in script.instructions[0]
+    assert draw.GENERATE_DESCRIPTION not in script.instructions[0]
     assert "generate_image" not in script.offered[1]
     assert "generate_image" not in script.prompts[1]
 
@@ -202,13 +202,13 @@ async def test_prompt_prefix_keeps_static_rules_before_group_context_and_nonce(s
         "ops_system",
         where=f"群「大厅群」（{g1}）",
         in_group=True,
-        protocol="milky",
         nonce="ops123",
+        rules="",
     )
     assert "北京时间" not in ops.splitlines()[0]
     assert ops.index("## 输出") < ops.index("## 当前上下文") < ops.index("ops123")
 
-    ops_prompt = ops_agent._prompt("查一下", None, "opsabc", now="2026-12-07 16:00 Monday")  # pyright: ignore[reportPrivateUsage]
+    ops_prompt = ops_agent._prompt("查一下", None, None, "opsabc", "", now="2026-12-07 16:00 Monday")  # pyright: ignore[reportPrivateUsage]
     assert (
         ops_prompt
         == "<指令-opsabc>\n查一下\n</指令-opsabc>\n\n现在是 2026-12-07 16:00 Monday（北京时间），以这个时间为准。"

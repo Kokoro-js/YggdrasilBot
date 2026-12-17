@@ -11,12 +11,12 @@ from typing import Any
 from pydantic_ai import Agent, RunContext, ToolReturn
 
 from yggdrasil.agent.deps import Deps, Handle
-from yggdrasil.agent.media import ModelImage
 from yggdrasil.core.log import LOGGER
 from yggdrasil.core.metrics import TOOL_CALLS, TOOL_DURATION
 from yggdrasil.ingest.normalize import normalize
 from yggdrasil.llm.registry import TaskNotConfigured, chat_model
 from yggdrasil.llm.streaming import drain_events
+from yggdrasil.media import ModelImage
 from yggdrasil.people import People, resolve
 from yggdrasil.prompts import render
 from yggdrasil.tools.errors import ToolError

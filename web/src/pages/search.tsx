@@ -43,6 +43,7 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace";
+import { queryClient } from "@/lib/api";
 import { isPlainObject } from "@/lib/format";
 
 const KINDS: {
@@ -225,8 +226,19 @@ function SearchProviderDialog({ provider, onClose }: { provider: SearchProviderO
     monthly_limit: provider ? provider.monthly_limit : initialKind.limit,
     params: provider?.params ?? initialKind.params,
   });
+  const [paramsValid, setParamsValid] = useState(true);
   const create = useMutation({ ...createSearchProviderMutation(), onSuccess: onClose });
-  const update = useMutation({ ...updateSearchProviderMutation(), onSuccess: onClose });
+  const update = useMutation({
+    ...updateSearchProviderMutation(),
+    onSuccess: (_data, vars) => {
+      if (vars.path?.provider_id != null) {
+        void queryClient.invalidateQueries({
+          queryKey: getSearchProviderBalanceQueryKey({ path: { provider_id: vars.path.provider_id } }),
+        });
+      }
+      onClose();
+    },
+  });
   const kind = kindOf(form.kind);
   const submit = () => {
     const body = { ...form, api_key: form.api_key || null };
@@ -250,7 +262,7 @@ function SearchProviderDialog({ provider, onClose }: { provider: SearchProviderO
       description="web_search 按优先级依次尝试启用的搜索源；保存后可以在列表里单独测试。"
       onSubmit={submit}
       pending={create.isPending || update.isPending}
-      submitDisabled={!form.name}
+      submitDisabled={!form.name || !paramsValid}
     >
       <Field label="名称">
         <Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -300,6 +312,7 @@ function SearchProviderDialog({ provider, onClose }: { provider: SearchProviderO
         <JsonEditor
           rows={3}
           value={form.params}
+          onValidityChange={setParamsValid}
           onChange={(v) => isPlainObject(v) && setForm({ ...form, params: v as Record<string, unknown> })}
         />
       </Field>
@@ -349,7 +362,7 @@ function Hits({ hits }: { hits: SearchTestHit[] }) {
 
 function TestDialog({ provider, onClose }: { provider: SearchProviderOut; onClose: () => void }) {
   const [query, setQuery] = useState("Python 最新版本");
-  const test = useMutation(testSearchProviderMutation());
+  const test = useMutation({ ...testSearchProviderMutation(), meta: { readOnly: true } });
   const result = test.data;
   return (
     <FormDialog

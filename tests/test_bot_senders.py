@@ -1,15 +1,14 @@
 """Other bots never trigger the bot. In prod a "name[bot]" account replied "tldr" to a message and got a summary; bots
 answering bots can loop."""
 
-import warnings
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
-import nonebot
 import pytest
 
 from tests.support.groups import fresh_group
+from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
 from yggdrasil.ingest.writer import IncomingMessage
 from yggdrasil.qq.model import Incoming, Member, QQError
@@ -52,10 +51,7 @@ def _lookups(qq: FakeQQ) -> list[int]:
 
 @pytest.fixture
 def plugin(snapshot: Callable[..., Snapshot]) -> ModuleType:
-    with warnings.catch_warnings():  # no adapter registered: routing doesn't need one
-        warnings.filterwarnings("ignore", "No adapters found", RuntimeWarning)
-        nonebot.require("nonebot_plugin_alconna")
-        module = nonebot.require("yggdrasil.bot.plugin")
+    module = load_plugin()
     group = GroupInfo(GROUP, "g", True, {"interaction": {"ignore_users": [LISTED]}})
     snapshot(groups={GROUP: group}, triggers=(TLDR,), superusers=frozenset({OWNER}))
     return module
@@ -67,9 +63,7 @@ def message(user_id: int, name: str, text: str = "tldr https://example.com/post"
 
 async def routed(plugin: ModuleType, qq: FakeQQ, m: Incoming) -> str | None:
     """The command the message starts, if any."""
-    state: dict[str, Any] = {}
-    await plugin.dispatch(qq, m, state)
-    resolved = state.get(plugin.STATE_KEY)
+    resolved = await plugin.dispatch(qq, m)
     return resolved.handler if resolved else None
 
 

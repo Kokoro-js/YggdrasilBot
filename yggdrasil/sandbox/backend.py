@@ -53,6 +53,9 @@ GRPC_MAX_MESSAGE = 64 * 1024 * 1024
 """Raised from gRPC's 4 MiB default: ``Execute`` returns a whole file read (``cat``) in one message."""
 MAX_COMMAND_OUTPUT = 32 * 1024 * 1024
 """Combined stdout+stderr a command may produce before it is stopped with ``WorkspaceOutputLimitError``."""
+READ_MAX_BYTES = 32 * 1024 * 1024
+"""The largest file ``read_bytes`` takes: it lands whole in this process, which serves every group, and a reader that
+wants a slice still gets the whole file first (pydantic-ai's file tools). The owner's number, 2026-12-11."""
 _INLINE_READ_BYTES = 4 * 1024 * 1024
 """Files up to this size are read with ``cat`` in the probe command itself; larger ones stream over REST."""
 _INTERNAL_TIMEOUT = 60.0
@@ -72,6 +75,7 @@ _EXIT_NOT_DIRECTORY = 120
 _EXIT_IS_DIRECTORY = 121
 _EXIT_NOT_REGULAR = 122
 _EXIT_LARGE = 99
+_EXIT_TOO_LARGE = 98
 
 _CHECK_PARENTS = (
     'while [ "$parent" != / ]; do '
@@ -79,10 +83,12 @@ _CHECK_PARENTS = (
     f'if [ -d "$parent" ]; then [ -w "$parent" ] || exit {_EXIT_PERMISSION}; break; fi; '
     'parent=${parent%/*}; [ -n "$parent" ] || parent=/; done; '
 )
+# $2: "cat" to read with cat whatever the size; $3: the size above which nothing is read (the size is printed).
 _SCRIPT_READ = (
     f'if [ -d "$1" ]; then exit {_EXIT_IS_DIRECTORY}; fi; [ -e "$1" ] || exit {_EXIT_NOT_FOUND}; '
     f'[ -f "$1" ] || exit {_EXIT_NOT_REGULAR}; [ -r "$1" ] || exit {_EXIT_PERMISSION}; '
-    f'if [ "$2" = cat ] || [ "$(wc -c <"$1")" -le {_INLINE_READ_BYTES} ]; then exec cat -- "$1"; fi; '
+    f'size=$(wc -c <"$1"); if [ "$size" -gt "$3" ]; then echo "$size"; exit {_EXIT_TOO_LARGE}; fi; '
+    f'if [ "$2" = cat ] || [ "$size" -le {_INLINE_READ_BYTES} ]; then exec cat -- "$1"; fi; '
     f"exit {_EXIT_LARGE}"
 )
 _SCRIPT_WRITE_CHECK = (
@@ -341,6 +347,15 @@ def _validate_env(env: Mapping[str, str]) -> None:
 
 def _decode(data: bytes | bytearray) -> str:
     return bytes(data).decode("utf-8", errors="replace")
+
+
+def _too_large(path: str, limit: int, size: str) -> WorkspaceError:
+    """What the model is told about a file over ``limit``; ``size`` is its byte count as text, when known."""
+    has = f"有 {int(size) // (1024 * 1024)} MiB，" if size.isdigit() else ""
+    return WorkspaceError(
+        f"{path} {has}超过一次能读进来的 {limit // (1024 * 1024)} MiB：用 sh 里的 head、tail、sed 取要看的那一段，"
+        "或者用 py 处理。"
+    )
 
 
 class SandboxdWorkspace:
@@ -737,23 +752,36 @@ class SandboxdWorkspace:
     # --- filesystem ------------------------------------------------------------------------------------
 
     async def read_bytes(self, path: str) -> bytes:
+        """The whole file, up to ``READ_MAX_BYTES``; a larger one is refused before any of it is fetched."""
         path = _absolute(path)
         rel = rest_path(self._root, path)
-        result = await self._script(_SCRIPT_READ, path, "cat" if rel is None else "")
+        limit = READ_MAX_BYTES
+        result = await self._script(_SCRIPT_READ, path, "cat" if rel is None else "", str(limit))
         if result.exit_code == 0:
             return result.stdout
+        if result.exit_code == _EXIT_TOO_LARGE:
+            raise _too_large(path, limit, _decode(result.stdout).strip())
         if result.exit_code != _EXIT_LARGE or rel is None:
             self._raise_for(result, path, "read")
 
         async def op(conn: Connection) -> bytes:
             try:
-                response = await conn.http.get(f"/v1/files/{rel}")
+                async with conn.http.stream("GET", f"/v1/files/{rel}") as response:
+                    if response.status_code >= 300:
+                        await response.aread()
+                        self._raise_http(response, path, "read")
+                    chunks: list[bytes] = []
+                    size = 0
+                    async for chunk in response.aiter_bytes():
+                        size += len(chunk)
+                        if size > limit:  # it grew since the probe
+                            raise _too_large(path, limit, "")
+                        chunks.append(chunk)
+                    return b"".join(chunks)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 raise _Transient(str(e)) from e
             except httpx.TransportError as e:
                 raise WorkspaceError(f"reading {path!r} from sandboxd failed: {e!r}") from e
-            self._raise_http(response, path, "read")
-            return response.content
 
         return await self._with_retry(op)
 

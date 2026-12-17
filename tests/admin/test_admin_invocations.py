@@ -50,3 +50,19 @@ async def test_list_and_detail_name_the_requester(client: httpx.AsyncClient, han
     ]
     detail = (await client.get(f"/api/invocations/{items[2]['id']}")).json()
     assert detail["user_name"] == "新名片"
+
+
+async def test_list_filters_by_caller(client: httpx.AsyncClient, handler: str) -> None:
+    r = await client.get("/api/invocations", params={"handler": handler, "user_id": USER})
+    body = r.json()
+    # The caller's runs in any chat, private ones included; the total counts only those.
+    assert [(i["group_id"], i["user_id"]) for i in body["items"]] == [(None, USER), (GROUP, USER)]
+    assert body["total"] == 2
+
+
+@pytest.mark.usefixtures("handler")
+async def test_callers_carry_every_name_latest_first(client: httpx.AsyncClient) -> None:
+    callers = {c["user_id"]: c["names"] for c in (await client.get("/api/invocations/callers")).json()}
+    # USER also has a private run, which has no alias of its own; other tests may know him by more names.
+    assert [n for n in callers[USER] if n in ("旧名片", "新名片")] == ["新名片", "旧名片"]
+    assert STRANGER in callers

@@ -127,6 +127,21 @@ class Admin(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
+class Ban(Base):
+    """A member the bot does not answer until ``until``: in every group and in private chats, or (``group_id``) in
+    one group. His messages are stored as before. Superusers are never banned."""
+
+    __tablename__ = "bans"
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    user_id: Mapped[int]
+    group_id: Mapped[int | None]
+    until: Mapped[datetime]
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(Text)  # the actor, as in ``config_audit``
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class SettingsDoc(Base, TimestampMixin):
     """Settings rows: ``global`` (the global document, validated by yggdrasil.settings.Settings) and ``qq.milky``
     (the console-configured Milky connection ``{url, token_enc}``, the token Fernet-encrypted with YGG_SECRET_KEY;

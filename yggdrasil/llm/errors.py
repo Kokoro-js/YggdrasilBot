@@ -7,6 +7,9 @@ from typing import Any
 from pydantic_ai.exceptions import ContentFilterError, ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
 
+from yggdrasil.core.log import LOGGER
+from yggdrasil.core.metrics import LLM_FALLBACKS
+
 # What a provider says about an answer it cut off (Anthropic's stop_details, Google's block reason).
 _DETAIL_KEYS = ("refusal_category", "refusal", "block_reason")
 _SUB_CHARS = 400
@@ -61,9 +64,12 @@ FALLBACK_ERRORS: ContextVar[list[str] | None] = ContextVar("fallback_errors", de
 
 def note_fallback(exc: Exception) -> bool:
     """``fallback_on`` of a route's ``FallbackModel``: the next model on an API error, as by default, with the error
-    noted for the record."""
+    noted for the record, logged, and counted in metrics (M25)."""
     if not isinstance(exc, ModelAPIError):
         return False
+    summary = describe(exc)[:_SUB_CHARS]
+    LOGGER.warning("llm fallback triggered after {}: {}", type(exc).__name__, summary)
+    LLM_FALLBACKS.add(1, {"error": type(exc).__name__})
     if (noted := FALLBACK_ERRORS.get()) is not None:
-        noted.append(describe(exc)[:_SUB_CHARS])
+        noted.append(summary)
     return True

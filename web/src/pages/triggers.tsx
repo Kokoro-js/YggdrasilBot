@@ -298,7 +298,7 @@ function TryMatch({ meta }: { meta: TriggerMeta }) {
     replied_to_bot: false,
     role: "member",
   });
-  const test = useMutation(testTriggerMutation());
+  const test = useMutation({ ...testTriggerMutation(), meta: { readOnly: true } });
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!test.isPending) test.mutate({ body: input });

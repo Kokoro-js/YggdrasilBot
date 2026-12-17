@@ -1,39 +1,43 @@
 """The report of a finished background job: a synthetic chat invocation that replies to the requester.
 
-It runs on the chat route with the chat prompt, tools and skills (the sandbox suite, minus the tools that start or
-cancel jobs), so the model can look into the workspace before answering, and goes through the usual
-moderation, concurrency slots, token budget, delivery and invocation record. The job's images (omp's
-``show``) are attached up front, after image moderation; its public links and result are in the prompt.
+Composes :class:`RunExecutor` and :mod:`yggdrasil.pipeline.reply` directly instead of inheriting ``Invocator``.
 """
 
 import secrets
+from uuid import UUID
 
-from pydantic_ai import Tool
+from pydantic_ai import Agent, Tool
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import ModelMessage, UserContent
 from pydantic_ai.usage import RunUsage
 
 from yggdrasil.agent.deps import Deps, Handles
-from yggdrasil.agent.schema import BotReply
 from yggdrasil.agent.skills import draw, skill_names, skills_for
 from yggdrasil.agent.tools import sandbox as sandbox_tools
 from yggdrasil.agent.tools import suite_enabled, tool_names, tools_for
 from yggdrasil.agent.tools.images import MAX_IMAGES, attach_image
 from yggdrasil.agent.tools.jobs import JOB_CONTROL_TOOLS, jobs
-from yggdrasil.bot.state import identity
 from yggdrasil.core.log import LOGGER
 from yggdrasil.delivery.send import send_text
-from yggdrasil.llm.registry import TaskNotConfigured, chat_model
+from yggdrasil.execution.record import Meta
+from yggdrasil.execution.runner import RunExecutor, RunPorts, RunSpec
+from yggdrasil.llm.registry import ResolvedModel, TaskNotConfigured, chat_model
 from yggdrasil.llm.streaming import RunStats
 from yggdrasil.people import member_label
-from yggdrasil.pipeline import ratelimit
-from yggdrasil.pipeline.invoke import Invocator
+from yggdrasil.pipeline import invoke, ratelimit
+from yggdrasil.pipeline import reply as reply_flow
 from yggdrasil.pipeline.prompt import instructions, now_text, workspace_rules
 from yggdrasil.qq import client as qq_client
 from yggdrasil.qq.client import QQ
+from yggdrasil.qq.state import identity
 from yggdrasil.runtime import snapshot
-from yggdrasil.sandbox import SandboxError, manager
+from yggdrasil.sandbox import SandboxError, Session, manager
 from yggdrasil.sandbox.job_model import KIND_TEXT, STATUS_TEXT, Job, ReportDeferred, fmt_duration
+from yggdrasil.schema import BotReply
 from yggdrasil.settings import Settings
 from yggdrasil.tools.errors import ToolError
+from yggdrasil.transcript.capture import TranscriptRecorder
+from yggdrasil.transcript.notes import TraceNotes
 
 _RESULT_CHARS = 12000
 
@@ -86,22 +90,72 @@ async def _notice(qq: QQ, job: Job, settings: Settings) -> None:
     )
 
 
-class ReportInvocator(Invocator):
+class ReportInvocator:
     """A chat run without a triggering event: replies to the job's trigger message."""
 
-    def __init__(self, qq: QQ, job: Job, settings: Settings) -> None:
-        self._setup(
+    def __init__(self, qq: QQ, job: Job, settings: Settings, *, ports: RunPorts | None = None) -> None:
+        self.qq = qq
+        self.job = job
+        self.settings = settings
+        self.group_id = job.group_id
+        self.user_id = job.user_id
+        self.trigger_message_id = job.trigger_message_id or 0
+        self.reply_qq_message_id: int | None = None
+        self.deps: Deps | None = None
+        self.sandbox: Session | None = None
+        self._relay_counted = False
+        # The trigger message already carries the original run's reactions; adding them again looks automated.
+        self.exec = RunExecutor(
             qq,
             "chat",
             settings,
             job.group_id,
             user_id=job.user_id,
-            trigger_message_id=job.trigger_message_id or 0,
-            role="member",
+            trigger_message_id=self.trigger_message_id,
             record_handler="report",
+            ports=ports or invoke.default_ports(react_enabled=False),
+            on_account=self._count_relay,
+            billable_tokens=self._billable_tokens,
         )
-        self.job = job
-        self._relay_counted = False
+
+    @property
+    def invocation_id(self) -> UUID | None:
+        return self.exec.invocation_id
+
+    @property
+    def meta(self) -> Meta:
+        return self.exec.meta
+
+    @property
+    def recorder(self) -> TranscriptRecorder:
+        return self.exec.recorder
+
+    @property
+    def notes(self) -> TraceNotes:
+        return self.exec.notes
+
+    async def run(self) -> str:
+        async def _on_error(exc: Exception) -> None:
+            await reply_flow.notify_refusal(
+                self.qq,
+                group_id=self.group_id,
+                user_id=self.user_id,
+                trigger_message_id=self.trigger_message_id,
+                settings=self.settings,
+                exc=exc,
+            )
+
+        async def _on_cleanup() -> None:
+            if self.sandbox is not None:
+                await self.sandbox.close()
+
+        return await self.exec.run(
+            self._run,
+            on_error=_on_error,
+            on_cleanup=_on_cleanup,
+            react_received=False,
+            slow_timer=False,
+        )
 
     async def _run(self) -> str:
         job = self.job
@@ -114,7 +168,7 @@ class ReportInvocator(Invocator):
             global_settings=snapshot().settings(),
             configured=manager().configured,
         )
-        await self._start_row(f"[后台任务 {job.id}] {job.title}：{STATUS_TEXT[job.status]}")
+        await self.exec.start_row(f"[后台任务 {job.id}] {job.title}：{STATUS_TEXT[job.status]}")
         try:
             resolved_model = chat_model("chat")
         except TaskNotConfigured:
@@ -128,7 +182,6 @@ class ReportInvocator(Invocator):
             Handles(),
             "chat",
             self_id=ident.self_id,
-            bot_nickname=ident.nickname,
             trigger_message_id=job.trigger_message_id,
             invocation_id=str(self.invocation_id) if self.invocation_id is not None else None,
             request_text=job.request_text,
@@ -171,6 +224,64 @@ class ReportInvocator(Invocator):
         mod_text = f"{job.request_text}\n{job.result[:4000]}"
         return await self._execute(agent, prompt, deps, resolved_model, mod_text)
 
+    def _agent(
+        self,
+        resolved_model: ResolvedModel,
+        *,
+        tools: list[Tool[Deps]],
+        capabilities: list[AbstractCapability[Deps]],
+        instructions: str,
+        nonce: str = "",
+    ) -> Agent[Deps, BotReply]:
+        return reply_flow.build_reply_agent(
+            resolved_model,
+            handler="chat",
+            record_handler="report",
+            budget=reply_flow.budget_for(
+                self.settings, has_sandbox=self.sandbox is not None, route_limits=resolved_model.route_limits
+            ),
+            recorder=self.recorder,
+            tools=tools,
+            capabilities=capabilities,
+            instructions=instructions,
+            nonce=nonce,
+        )
+
+    async def _execute(
+        self,
+        agent: Agent[Deps, BotReply],
+        prompt: str | list[UserContent],
+        deps: Deps,
+        resolved_model: ResolvedModel,
+        mod_text: str,
+        *,
+        history: list[ModelMessage] | None = None,
+    ) -> str:
+        budget = reply_flow.budget_for(
+            self.settings, has_sandbox=self.sandbox is not None, route_limits=resolved_model.route_limits
+        )
+        outcome = await self.exec.execute(
+            RunSpec(
+                agent=agent,
+                prompt=prompt,
+                deps=deps,
+                model=resolved_model,
+                limits=reply_flow.usage_limits_for(budget, resolved_model.route_limits),
+                mod_text=mod_text,
+                history=history,
+                workspace=self.sandbox.backend if self.sandbox is not None else None,
+            )
+        )
+        self.deps = deps
+        return await reply_flow.conclude_reply(
+            self.exec,
+            mod_text=mod_text,
+            outcome=outcome,
+            deps=deps,
+            deliver=self.deliver,
+            get_reply_id=lambda: self.reply_qq_message_id,
+        )
+
     async def _attach_images(self, deps: Deps) -> list[str]:
         """Moderate and attach the images the job showed; returns notes about the ones that were dropped."""
         if not self.job.images:
@@ -196,8 +307,7 @@ class ReportInvocator(Invocator):
             await backend.aclose()
         return notes
 
-    def _account(self, model_label: str, usage: RunUsage, deps: Deps, stats: RunStats) -> None:
-        super()._account(model_label, usage, deps, stats)
+    def _count_relay(self, _label: str, _usage: RunUsage, _deps: Deps, _stats: RunStats) -> None:
         if self.job.usage and not self._relay_counted:  # what omp spent through the relay belongs here too
             self._relay_counted = True
             self.meta.models.append(f"relay/{self.job.model}")
@@ -207,12 +317,7 @@ class ReportInvocator(Invocator):
 
     def _billable_tokens(self) -> int:
         # The relay tokens are billed with the report even when it never reached the model.
-        return super()._billable_tokens() + (0 if self._relay_counted else _relay_tokens(self.job))
-
-    async def _status(self, emoji: str) -> bool:
-        # The trigger message already carries the original run's reactions; adding them again only looks
-        # automated. The report's outcome is in the invocation record.
-        return False
+        return self.meta.tokens_in + self.meta.tokens_out + (0 if self._relay_counted else _relay_tokens(self.job))
 
     async def deliver(self, reply: BotReply) -> None:
         # A forward message cannot quote: a short quoted line first tells the requester which request this is.
@@ -227,7 +332,18 @@ class ReportInvocator(Invocator):
                 self_id=ident.self_id,
                 nickname=ident.nickname,
             )
-        await super().deliver(reply)
+        self.meta.total_s = self.exec.elapsed()
+        self.reply_qq_message_id = await reply_flow.deliver_reply(
+            self.qq,
+            group_id=self.group_id,
+            user_id=self.user_id,
+            trigger_message_id=self.trigger_message_id,
+            settings=self.settings,
+            meta=self.meta,
+            recorder=self.recorder,
+            deps=self.deps,
+            reply=reply,
+        )
 
 
 def build_prompt(job: Job, *, nonce: str, requester: str, image_notes: list[str], now: str = "") -> str:

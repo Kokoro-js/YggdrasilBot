@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yggdrasil import prompts
 from yggdrasil.admin.auth import Actor
-from yggdrasil.admin.common import change, not_found
+from yggdrasil.admin.common import NEEDS_CONFIRM, change, not_found
 from yggdrasil.db.models import Prompt, PromptVersion
 from yggdrasil.db.session import get_session
 
@@ -162,7 +162,7 @@ async def create_prompt_version(key: str, body: PromptVersionIn, actor: Actor) -
     return PromptVersionOut(id=v.id, body=v.body, note=v.note, created_by=v.created_by, created_at=v.created_at)
 
 
-@router.post("/{key}/activate")
+@router.post("/{key}/activate", openapi_extra=NEEDS_CONFIRM)
 async def activate_prompt_version(key: str, body: ActivateIn, actor: Actor) -> PromptDetail:
     _check_key(key)
     async with change(actor, "prompt", "activate", key) as c:
@@ -174,7 +174,7 @@ async def activate_prompt_version(key: str, body: ActivateIn, actor: Actor) -> P
     return await get_prompt(key)
 
 
-@router.post("/{key}/reset")
+@router.post("/{key}/reset", openapi_extra=NEEDS_CONFIRM)
 async def reset_prompt(key: str, actor: Actor) -> PromptDetail:
     """Go back to the repo default (versions are kept for rollback)."""
     _check_key(key)

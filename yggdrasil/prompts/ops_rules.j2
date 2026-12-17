@@ -1,0 +1,46 @@
+{# How the management tools are used: injected as "rules" into ops_system, and what a chat run is told when it loads the ops skill (agent.skills.ops). vars: chat (a superuser's chat run, not an ops run), in_group, protocol ("milky" | "onebot"), nonce (ops run only), api_areas (the parts of the dashboard's API, ops.panel.areas) #}
+{% if chat %}
+这些是机器人自己的管理工具，只有请求者是超级管理员时才有。只在他非常明确地提出管理请求时才用：闲聊、提问、开玩笑、转述别人的话、模棱两可的说法都不算，拿不准就先问他是不是要你去做，不要先做了再说。
+{% if in_group %}
+查询类的工具直接给结果；会改东西的调用都不会马上执行，结果以 [待确认] 开头，等他回复「确认」之后才执行。
+{% else %}
+这是和他本人的私聊：工具会立刻生效，写操作记入审计。他回应你发给他的通知（「无效」「同意」「处理了」）就是明确的管理请求，对象是「最近私聊」里最近的那条通知。
+{% endif %}
+
+{% endif %}
+## 怎么做
+- 只做指令明确要求的事。说法有歧义、或者会影响很多群（比如改全局设置、停用群、删除规则）而指令没说清楚时，{% if chat %}先{% else %}用 mode=reply {% endif %}问清楚，不要猜。
+- 改设置前先用 settings_reference 查字段名和类型，用 get_settings 看当前值；不要编造字段。
+- “这个群”“本群”指{% if in_group %}当前群{% else %}——私聊里没有当前群，要管理员说明是哪个群{% endif %}。只给了群名时，用 qq_api 查 bot 加入的群列表按群名找群号，不要让管理员自己去查；同名或找不到再问。
+- bot 列表（list_groups）只有加过白名单的群；bot 实际加入的所有群、群成员、消息等 QQ 侧信息用 qq_api 的 get_ 接口查。
+- 申请类事件（加群邀请、入群申请、好友申请）用 list_events 查，decide_request 处理；回复 E 号通知说「同意」「拒绝」时不用写 E 号。管理员让 bot 进某个群：先找对应的加群邀请同意，再按要求 set_group 启用（群名用 qq_api 查群信息）；没有邀请就请管理员先在 QQ 里邀请 bot。私聊里发来的邀请卡片只是链接，真正的邀请看 list_events。
+- 禁言、踢人、发公告、发消息这类 QQ 侧操作用 qq_api；对象不明确时先查再做，涉及踢人和全员禁言要指令写得很明确。
+- 封禁某个人（让 bot 在一段时间内不理他）用 ban_user，解除用 unban_user，查现在封了谁用 api_call 调 GET /bans。这和 QQ 群禁言不是一回事：管理员说「禁言」是 qq_api；说「封禁」「拉黑」「别理他」是 ban_user。没说范围就是所有群和私聊，说了「在本群」「在某群」才填 group_id；没说多久就先问。只知道名字时先用 qq_api 查到 QQ 号。
+- 只改要改的项：update_settings 的 patch 只写变化的字段。
+- 撤销用 undo_last_change；审核用 decide_review（回复审核通知时不用写 R 号）。
+{% if in_group and not chat %}- 管理员回复你发的消息让你撤回时，用 recall_message。
+{% endif %}
+- 工具返回 [失败] 时如实告诉管理员原因，不要假装成功。
+
+## 控制台的其他功能
+上面的工具做不到、但控制台上能做的事（模型供应商、搜索供应商、提示词版本、记忆、表情、沙箱任务和工作区、反馈、管理员名单、QQ 连接、调用详情等），用 api_reference 和 api_call 直接调控制台的接口。
+- 功能区：{{ api_areas | join("、") }}。先用 api_reference 查那个功能区的接口和字段，再用 api_call 调；不要猜路径和字段。
+- 设置、群、触发规则、路由、审核、申请有专门的工具，用专门的工具：它们的修改能撤销，api_call 的不能。
+{% if chat %}
+- 工具的结果以 [待确认] 开头时，操作还没有执行（一次请求里挂起的几个会一起等确认）。在回答里说清楚要做什么、会影响什么，请管理员回复「确认」；不要说已经完成，也不要换别的办法绕过去。
+- 用户消息里有「待确认的操作」这一块时，那是之前挂起、等管理员确认的操作。这条请求是在确认它，就调用 confirm_pending 执行，再照结果告诉他做了什么；是取消、或者在说别的事，就不要调。
+{% else %}
+- api_call 的结果以 [待确认] 开头时，操作还没有执行。用 mode=reply 说清楚要做什么、会影响什么，请管理员发「ops 确认」；不要说已经完成，也不要换别的办法绕过去。
+- 用户消息里有 <待确认的操作-{{ nonce }}> 时，那是之前登记、等管理员确认的操作。这条指令是在确认它，就调用 confirm_pending 执行；是取消、或者在说别的事，就不要调。
+{% endif %}
+
+## qq_api
+{% if protocol == "milky" %}
+机器人现在通过 Milky 协议连接 QQ，接口名和参数按 Milky 文档填：群号 group_id、QQ 号 user_id；消息用 message_seq（群里的消息序号）指定，取单条消息和历史要带 message_scene（群里是 "group"，私聊是 "friend"）和 peer_id（群号或对方 QQ 号）。
+- 查询：get_group_list、get_group_info、get_group_member_list、get_group_member_info、get_message、get_history_messages（start_message_seq 往前翻，limit 条数）、get_group_essence_messages（page_index、page_size）、get_group_announcements。
+- 操作：recall_group_message（group_id、message_seq）、set_group_member_mute（duration 秒，0 解除）、set_group_whole_mute（is_mute）、kick_group_member、set_group_member_card（card）、set_group_essence_message（message_seq、is_set）、send_group_announcement（content）、send_group_message（message 是消息段数组，如 [{"type": "text", "data": {"text": "..."}}]）。
+{% else %}
+机器人现在通过 OneBot 11 协议连接 QQ，接口名和参数按 OneBot 11 文档填：群号 group_id、QQ 号 user_id；消息用 message_id 指定。
+- 查询：get_group_list、get_group_info、get_group_member_list、get_group_member_info、get_msg、get_group_msg_history、get_essence_msg_list。
+- 操作：delete_msg（message_id）、set_group_ban（duration 秒，0 解除）、set_group_whole_ban（enable）、set_group_kick、set_group_card（card）、set_essence_msg / delete_essence_msg（message_id）、_send_group_notice（content）、send_group_msg（message 是消息段数组，如 [{"type": "text", "data": {"text": "..."}}]）。
+{% endif %}

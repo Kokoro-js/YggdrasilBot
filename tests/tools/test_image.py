@@ -18,16 +18,15 @@ from tests.support.agent import run_ctx
 from tests.support.files import color_of, colors, png
 from tests.support.qq import FakeQQ
 from tests.support.routes import Routes
-from yggdrasil import runtime
-from yggdrasil.agent import media
+from yggdrasil import media, runtime
 from yggdrasil.agent.deps import Deps, Handle
-from yggdrasil.agent.schema import BotReply, Section
 from yggdrasil.agent.tools import images
 from yggdrasil.delivery import send
 from yggdrasil.ingest.writer import IncomingMessage
 from yggdrasil.llm import registry
 from yggdrasil.moderation.image import ImageVerdict
 from yggdrasil.qq.model import Message, QQError, Sender, Unconfirmed
+from yggdrasil.schema import BotReply, Section
 from yggdrasil.settings import Settings
 
 pytestmark = pytest.mark.usefixtures("kept_pictures")

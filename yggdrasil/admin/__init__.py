@@ -2,13 +2,14 @@
 
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 
 from yggdrasil import __version__
 from yggdrasil.admin import (
     admins,
+    bans,
     dashboard,
     events_api,
     feedback,
@@ -29,6 +30,7 @@ from yggdrasil.admin import (
     triggers,
 )
 from yggdrasil.admin.auth import require_admin
+from yggdrasil.audit import Conflict, DomainError, Invalid, NotFound
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.core.log import LOGGER
 
@@ -44,6 +46,7 @@ _ROUTERS = (
     triggers.router,
     prompts_api.router,
     admins.router,
+    bans.router,
     reviews.router,
     feedback.router,
     events_api.router,
@@ -55,6 +58,7 @@ _ROUTERS = (
 )
 # Paths the SPA fallback must never shadow.
 _RESERVED = ("api", "onebot")
+_DOMAIN_STATUS: dict[type[DomainError], int] = {NotFound: 404, Conflict: 409, Invalid: 422}
 
 
 def _operation_id(route: APIRoute) -> str:
@@ -74,6 +78,16 @@ def build_api() -> FastAPI:
         servers=[{"url": "/api"}],
         openapi_url="/openapi.json",
     )
+
+    @api.exception_handler(DomainError)
+    async def domain_error(_request: Request, exc: DomainError) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        detail = (
+            [{"loc": ["body", *e.loc], "msg": e.msg, "type": e.type} for e in exc.errors]
+            if exc.errors is not None
+            else exc.detail
+        )
+        return JSONResponse({"detail": detail}, status_code=_DOMAIN_STATUS.get(type(exc), 400))
+
     for router in _ROUTERS:
         api.include_router(router)
     names = [r.name for r in api.routes if isinstance(r, APIRoute)]

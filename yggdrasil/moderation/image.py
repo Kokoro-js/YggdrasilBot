@@ -13,10 +13,10 @@ from typing import Any
 
 from pydantic_ai import Agent
 
-from yggdrasil.agent.media import model_image
 from yggdrasil.core.log import LOGGER
 from yggdrasil.llm.registry import chat_model
 from yggdrasil.llm.streaming import drain_events
+from yggdrasil.media import model_image
 from yggdrasil.prompts import render
 from yggdrasil.transcript.capture import TranscriptRecorder
 

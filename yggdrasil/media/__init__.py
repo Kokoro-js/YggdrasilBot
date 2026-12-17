@@ -5,17 +5,20 @@ import io
 import itertools
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath, PurePosixPath
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageSequence, ImageStat
 from pydantic_ai import BinaryContent
+from pydantic_ai.messages import UserContent
 
-from yggdrasil.agent.deps import Handle
 from yggdrasil.core.log import LOGGER
+from yggdrasil.core.telemetry import TRACER
+from yggdrasil.llm.registry import sees_images
+from yggdrasil.media.handles import Handle, Handles
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import QQError
 from yggdrasil.tools.errors import ToolError
@@ -396,3 +399,38 @@ async def keep_context_images(qq: QQ, group_id: int | None, user_id: int, notes:
     handles = [Handle(key, "image", data) for key, data in list(wanted.items())[:_KEEP_MAX]]
     for key, image in await load_images(qq, group_id, user_id, handles):
         notes.image(image.data, image.content.media_type, segment=wanted[key])
+
+
+class InlineContext(Protocol):
+    @property
+    def prompt(self) -> str: ...
+    @property
+    def handles(self) -> Handles: ...
+    @property
+    def focus(self) -> Sequence[str]: ...
+
+
+async def inline_images(
+    ctx: InlineContext, qq: QQ, group_id: int | None, user_id: int, handler: str, limit: int, notes: TraceNotes
+) -> str | list[UserContent]:
+    """Attach the images of the messages the request is about up front when the route can see them.
+
+    They are almost always what the request is about ("总结一下" on a reply to three screenshots),
+    and a view_image round trip per image costs a model turn.
+    """
+    focus = (ctx.handles.get(key) for key in ctx.focus)
+    handles = [h for h in focus if h is not None and looks_like_image(h)][:limit]
+    if not handles or not sees_images(handler):
+        return ctx.prompt
+    with TRACER.start_as_current_span("ygg.inline_images") as span:
+        loaded = await load_images(qq, group_id, user_id, handles)
+        span.set_attribute("ygg.images", len(loaded))
+    if not loaded:
+        return ctx.prompt
+    keys = "、".join(key for key, _ in loaded)
+    prompt: list[UserContent] = [ctx.prompt, f"下面直接附上了 {keys} 的原图：直接看图，不用再调用 view_image。"]
+    for key, img in loaded:
+        handle = ctx.handles.get(key)
+        notes.image(img.data, img.content.media_type, segment=handle.data if handle else None)
+        prompt += [f"{key}{img.note}：", img.content]
+    return prompt

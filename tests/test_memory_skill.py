@@ -215,10 +215,13 @@ async def test_a_profile_can_be_cleared_and_recording_stopped_by_its_owner(rows:
     assert await _said(memory.clear_profile(bob)) == "已清空画像（2 条事实）"
     assert await _facts(BOB) == {}
     async with get_session() as s:
-        assert await s.get(UserProfile, (GROUP, BOB)) is None
+        emptied = await s.get(UserProfile, (GROUP, BOB))
+        assert emptied is not None
+        assert (emptied.summary, emptied.interests, emptied.traits) == ("", [], [])
+        assert emptied.since is not None  # what he said before stays out of the profile later chat builds
         topic = await s.get(Topic, rows["lunch"])
         assert topic is not None
-        assert topic.participants == [ALICE]  # or the profile would be rebuilt from the old topics
+        assert topic.participants == [ALICE]
     assert "没有可清空的画像" in await _said(memory.clear_profile(bob))
 
 

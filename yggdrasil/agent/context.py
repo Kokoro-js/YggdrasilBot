@@ -13,6 +13,7 @@ from yggdrasil.agent.deps import Handles
 from yggdrasil.core.log import LOGGER
 from yggdrasil.db.models import Message
 from yggdrasil.db.session import get_session
+from yggdrasil.delivery import private
 from yggdrasil.ingest.normalize import URL_RE, normalize
 from yggdrasil.ingest.writer import WRITER
 from yggdrasil.people import People, resolve
@@ -86,6 +87,30 @@ def _ts(dt: datetime | None) -> str:
     return dt.astimezone().strftime("%m-%d %H:%M") if dt else ""
 
 
+HELD_BLOCK = "待确认的操作"  # the name ``prompts/ops_rules`` tells the model to look for
+
+
+PRIVATE_BLOCK = "最近私聊"  # the name the system prompts (chat_system, ops_system) tell the model to look for
+
+
+async def private_chat(incoming: Incoming, people: People, budget: int) -> str:
+    """What the superuser and the bot said in their private chat before ``incoming``, a line per message
+    (``[time] who: text``, the newest that fit in ``budget`` characters): what a request there that names nothing is
+    about. "" in a group, or when nothing is kept."""
+    if incoming.group_id is not None:
+        return ""
+    try:
+        kept = await private.recent(incoming.user_id, before=incoming.message_id)
+    except Exception:
+        LOGGER.exception("private chat lookup failed")
+        return ""
+    if not kept:
+        return ""
+    me, them = people.who(0, is_self=True), people.who(incoming.user_id, incoming.sender.name.strip())
+    lines = [f"[{_ts(datetime.fromtimestamp(m.at, UTC))}] {me if m.is_self else them}: {m.text}" for m in kept]
+    return chat_tail(lines, budget)[1]
+
+
 def trigger_message(incoming: Incoming, self_id: int) -> TargetMessage:
     return TargetMessage(
         qq_message_id=incoming.message_id,
@@ -114,30 +139,45 @@ async def _own_segments(group_id: int, qq_message_id: int) -> list[dict[str, Any
         )
 
 
+async def quoted_message(incoming: Incoming, self_id: int) -> TargetMessage | None:
+    """The message ``incoming`` replies to, if any; one of the bot's own with the segments stored when it was sent."""
+    r = incoming.reply
+    if r is None:
+        return None
+    segs = r.segments
+    is_self = r.sender.user_id == self_id
+    if is_self and incoming.group_id is not None:
+        await WRITER.settle()
+        segs = await _own_segments(incoming.group_id, r.message_id) or segs
+    return TargetMessage(
+        qq_message_id=r.message_id,
+        user_id=r.sender.user_id,
+        sender_name=r.sender.name.strip(),
+        text=normalize(segs).text,
+        segments=segs,
+        is_self=is_self,
+        sent_at=datetime.fromtimestamp(r.time).astimezone(),
+    )
+
+
 async def target_message(incoming: Incoming, resolved: Resolved, self_id: int) -> TargetMessage:
-    if resolved.target in ("quoted_or_self", "quoted") and incoming.reply is not None:
-        r = incoming.reply
-        segs = r.segments
-        is_self = r.sender.user_id == self_id
-        if is_self and incoming.group_id is not None:
-            await WRITER.flush()
-            segs = await _own_segments(incoming.group_id, r.message_id) or segs
-        return TargetMessage(
-            qq_message_id=r.message_id,
-            user_id=r.sender.user_id,
-            sender_name=r.sender.name.strip(),
-            text=normalize(segs).text,
-            segments=segs,
-            is_self=is_self,
-            sent_at=datetime.fromtimestamp(r.time).astimezone(),
-        )
-    return trigger_message(incoming, self_id)
+    quoted = await quoted_message(incoming, self_id) if resolved.target in ("quoted_or_self", "quoted") else None
+    return quoted or trigger_message(incoming, self_id)
 
 
 # --- glossary matching -------------------------------------------------------
 
 _automata: dict[int, tuple[float, Any]] = {}
 _GLOSSARY_TTL = 300
+
+
+def _invalidate_glossary(group_id: int) -> None:
+    _automata.pop(group_id, None)
+
+
+from yggdrasil.memory.mutations import on_glossary_change as _on_glossary_change
+
+_on_glossary_change(_invalidate_glossary)
 
 
 async def _glossary_hits(group_id: int, texts: list[str]) -> list[Any]:
@@ -257,9 +297,11 @@ async def build_context(
     now: str = "",
     workspace: bool = False,
     recall: bool | None = None,
+    held: str | None = None,
 ) -> BuiltContext:
     """``workspace``: this run has the sandbox suite, so list the group's workspaces (the model picks one).
-    ``recall``: the request replies to one of the bot's messages, and whether the speaker may have it recalled."""
+    ``recall``: the request replies to one of the bot's messages, and whether the speaker may have it recalled.
+    ``held``: the management calls waiting for the requester's confirmation (``ops.skill``)."""
     from yggdrasil.memory import search
 
     handles = Handles()
@@ -285,7 +327,7 @@ async def build_context(
         and not trigger_norm.urls
     )
     if group_id is not None:
-        await WRITER.flush()  # also lets recent_chat / search tools see the latest messages
+        await WRITER.settle()  # also lets recent_chat / search tools see the latest messages
     recent: list[search.MessageView] = []
     if group_id is not None and (background or bare_tldr):
         try:
@@ -335,6 +377,8 @@ async def build_context(
         first, text = chat_tail(lines, cfg.max_context_chars)
         recent_ids = [m.id for m in recent[first:]]
         blocks.add("最近群聊", text)
+    if said := await private_chat(incoming, people, cfg.max_context_chars):
+        blocks.add(PRIVATE_BLOCK, said)
 
     if chain_lines:
         blocks.add("被引用消息回复的消息", "\n".join(chain_lines))
@@ -393,6 +437,8 @@ async def build_context(
         blocks.add("关注点", f"{request_text}{trigger_suffix}", sender)
     else:
         blocks.add("请求", f"{request_text or trigger.text}{trigger_suffix}", sender)
+    if held is not None:
+        blocks.add(HELD_BLOCK, held)
     current_time = now or datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %A")
     blocks.note(f"现在是 {current_time}（北京时间），以这个时间为准。")
     if recall is not None:
@@ -467,12 +513,13 @@ async def build_followup_context(
     now: str,
     recall: bool,
     workspace: bool = False,
+    held: str | None = None,
 ) -> BuiltContext:
     """The prompt of a reply that continues the conversation of the bot answer it replies to (``pipeline.session``):
     what changed since that run (the time ``now``, what the group said after it), then the request. ``handles`` and
     ``nonce`` are that run's, so the handles and block tags in its messages keep working; the chat is what came after
-    ``#seen_message_id`` (sent since ``since``). ``recall``: whether the speaker may have the answer recalled. Group
-    messages only.
+    ``#seen_message_id`` (sent since ``since``). ``recall``: whether the speaker may have the answer recalled; ``held``
+    as in ``build_context``. Group messages only.
     """
     from yggdrasil.memory import search
 
@@ -482,7 +529,7 @@ async def build_followup_context(
     cfg = settings.context
     blocks = _Blocks(nonce)
     trigger = trigger_message(incoming, self_id)
-    await WRITER.flush()
+    await WRITER.settle()
     try:
         newer = await search.messages_after(group_id, seen_message_id, since)
     except Exception:
@@ -534,6 +581,8 @@ async def build_followup_context(
         await _add_workspace_listing(blocks, group_id)
     sender = f' 发送者="{people.who(trigger.user_id, trigger.sender_name)}"'
     blocks.add("请求", f"{request_text or trigger.text}{trigger_suffix}", sender)
+    if held is not None:
+        blocks.add(HELD_BLOCK, held)
     blocks.note(render("recall_note", allowed=recall))
     display = QQContextDisplay(recent=shown, trigger=trigger.snapshot(), blocks=blocks.tags)
     return BuiltContext(

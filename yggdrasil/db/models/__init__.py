@@ -1,6 +1,7 @@
 from yggdrasil.db.models.chat import Message, Sticker, StickerBlob, StickerDrop, StickerUsage, UserAlias
 from yggdrasil.db.models.config import (
     Admin,
+    Ban,
     CommandTrigger,
     ConfigAudit,
     EmbedSpace,
@@ -38,6 +39,7 @@ from yggdrasil.db.models.ops import (
 
 __all__ = [
     "Admin",
+    "Ban",
     "BotEvent",
     "CommandTrigger",
     "ConfigAudit",

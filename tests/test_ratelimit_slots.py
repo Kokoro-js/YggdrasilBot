@@ -54,3 +54,30 @@ async def test_queue_limit_and_timeout_reject():
     hold.set()
     await task
     assert await try_slot() is True  # slots were released
+
+
+async def test_zero_queue_allows_immediate_run_and_rejects_when_busy():
+    cfg = RateLimitSettings(max_concurrent_per_user=1, max_concurrent_per_group=2, max_queued_per_user=0)
+    hold = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def first() -> bool:
+        async with slot(3, 9, cfg) as granted:
+            if granted:
+                entered.set()
+                await hold.wait()
+            return granted
+
+    task = asyncio.create_task(first())
+    await entered.wait()
+
+    # While first holds the user's only slot, a second request must not wait (max_queued_per_user == 0).
+    async with slot(3, 9, cfg) as second_granted:
+        assert second_granted is False
+
+    hold.set()
+    assert await task is True
+
+    # Once released, the next request runs immediately again.
+    async with slot(3, 9, cfg) as third_granted:
+        assert third_granted is True

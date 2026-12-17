@@ -17,19 +17,22 @@ from typing import Any, NoReturn
 import fakeredis
 import pytest
 from sqlalchemy import event, text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from tests.support.db import embed_space, unit_vector
-from yggdrasil import kv, runtime
-from yggdrasil.agent import media
-from yggdrasil.config import DB_CONFIG
+from yggdrasil import kv, media, runtime
+from yggdrasil.config import APP_CONFIG, DB_CONFIG
 from yggdrasil.db import session
 from yggdrasil.delivery import send
 from yggdrasil.ingest.writer import WRITER, IncomingMessage
 from yggdrasil.llm import registry
+from yggdrasil.qq import state as qq_state
 
 TEST_DB = os.environ.get("YGG_TEST_DB") == "1"
 # Tagged on every connection the suite opens, so a test counting connections skips a bot sharing the database.
 APPLICATION_NAME = "ygg-tests"
+TEST_DB_MARKER = "_ygg_test_db"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _REDIS = fakeredis.FakeServer()
 _reached_db = pytest.StashKey[bool]()
 
@@ -50,22 +53,72 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None]:
         pytest.fail(f"{item.nodeid} reached the database without @pytest.mark.db", pytrace=False)
 
 
+@pytest.hookimpl(wrapper=True, tryfirst=True)  # outside pytest's own wrapper, which writes the summary of failures
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: pytest.Config) -> Generator[None]:
+    """The seed of this run's test order, under the summary of failures: ``-q`` hides pytest-randomly's own line."""
+    yield
+    seed = config.getoption("randomly_seed", None)  # None under ``-p no:randomly``
+    if seed is not None:
+        terminalreporter.write_line(f"test order: --randomly-seed={seed}")
+
+
+def assert_safe_test_target(environment: str, host: str, database: str) -> None:
+    """Refuse to run destructive DB tests against prod or a remote non-test database."""
+    if environment.strip().lower() == "prod":
+        raise pytest.fail.Exception("refusing YGG_TEST_DB=1 when YGG_ENV=prod", pytrace=False)
+    if "test" not in database.lower() and host.strip().lower() not in _LOOPBACK_HOSTS:
+        raise pytest.fail.Exception(
+            f"refusing YGG_TEST_DB=1 against non-local database {host}/{database}: "
+            "use a local throwaway container or a database name containing 'test'",
+            pytrace=False,
+        )
+
+
+async def ensure_test_database(conn: AsyncConnection, database: str, where: str) -> None:
+    """Refuse an unmarked database that already holds real or snapshot data; stamp a fresh local test DB once."""
+    if "test" in database.lower():
+        return
+    marked = await conn.scalar(text("SELECT 1 FROM settings WHERE key = :k"), {"k": TEST_DB_MARKER})
+    if marked:
+        return
+    has_data = await conn.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM groups)"
+            " OR EXISTS (SELECT 1 FROM messages)"
+            " OR EXISTS (SELECT 1 FROM providers)"
+        )
+    )
+    if has_data:
+        raise pytest.fail.Exception(
+            f"refusing YGG_TEST_DB=1 against non-empty unmarked database {where}: "
+            "it may hold real or snapshot data (use a fresh test database or a database name containing 'test')",
+            pytrace=False,
+        )
+    await conn.execute(
+        text("INSERT INTO settings (key, value) VALUES (:k, CAST('{}' AS jsonb)) ON CONFLICT (key) DO NOTHING"),
+        {"k": TEST_DB_MARKER},
+    )
+
+
 @pytest.fixture(scope="session")
 async def _db_engine() -> AsyncIterator[None]:
-    """The engine of the test database: reachable, its connections tagged, disposed after the run."""
+    """The engine of the test database: verified safe, reachable, its connections tagged, disposed after the run."""
+    assert_safe_test_target(APP_CONFIG.environment, DB_CONFIG.host, DB_CONFIG.database)
     engine = session.init_engine()
 
     @event.listens_for(engine.sync_engine, "do_connect")
     def _tag(_dialect: Any, _record: Any, _args: Any, params: dict[str, Any]) -> None:
         params["server_settings"] = {**params.get("server_settings", {}), "application_name": APPLICATION_NAME}
 
+    where = f"{DB_CONFIG.host}:{DB_CONFIG.port}/{DB_CONFIG.database}"
     try:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
     except Exception as e:
-        where = f"{DB_CONFIG.host}:{DB_CONFIG.port}/{DB_CONFIG.database}"
         unreachable = f"YGG_TEST_DB=1 but the test database {where} is unreachable: {e!r}"
         raise pytest.fail.Exception(unreachable, pytrace=False) from None
+    async with engine.begin() as conn:
+        await ensure_test_database(conn, DB_CONFIG.database, where)
     yield
     await session.dispose_engine()
 
@@ -99,6 +152,16 @@ def _empty_redis() -> None:
     fakeredis.FakeRedis(server=_REDIS).flushall()
 
 
+@pytest.fixture(autouse=True)
+def _reset_process_state() -> Iterator[None]:
+    """Reset process-global ingest queue and QQ connection state between tests (M40)."""
+    WRITER.reset()
+    qq_state.reset()
+    yield
+    WRITER.reset()
+    qq_state.reset()
+
+
 @pytest.fixture
 def fake_redis(_redis: fakeredis.FakeAsyncRedis) -> fakeredis.FakeAsyncRedis:
     """The Redis every ``kv.redis_client()`` gets: in-process (Lua via lupa), empty when the test starts."""
@@ -106,18 +169,22 @@ def fake_redis(_redis: fakeredis.FakeAsyncRedis) -> fakeredis.FakeAsyncRedis:
 
 
 @pytest.fixture
-def snapshot(monkeypatch: pytest.MonkeyPatch) -> Callable[..., runtime.Snapshot]:
+def snapshot() -> Iterator[Callable[..., runtime.Snapshot]]:
     """Install a runtime config for this test: ``snapshot(groups={...}, routes={...})``. Calls add up (later fields
     win) on top of an empty ``Snapshot``; the previous one is back after the test."""
     current = runtime.Snapshot()
+    saved = runtime.snapshot()
 
-    def install(**fields: Any) -> runtime.Snapshot:
+    def _install(**fields: Any) -> runtime.Snapshot:
         nonlocal current
         current = dataclasses.replace(current, _settings_cache={}, **fields)
-        monkeypatch.setattr(runtime, "_snapshot", current)
+        runtime.install(current)
         return current
 
-    return install
+    try:
+        yield _install
+    finally:
+        runtime.install(saved)
 
 
 @pytest.fixture

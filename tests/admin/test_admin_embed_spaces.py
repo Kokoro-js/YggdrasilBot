@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
-from yggdrasil.admin import common
+from yggdrasil import audit
 from yggdrasil.db.models import ConfigAudit, EmbedSpace
 
 
@@ -48,7 +48,7 @@ async def test_delete_embed_space_removes_active_space_and_publishes_reload(
     async def _fake_session():
         yield fake
 
-    monkeypatch.setattr(common, "get_session", _fake_session)
+    monkeypatch.setattr(audit, "get_session", _fake_session)
 
     resp = await client.delete("/api/embed-spaces/1")
     assert resp.status_code == 200, resp.text
@@ -74,7 +74,7 @@ async def test_delete_embed_space_missing_returns_404(
     async def _fake_session():
         yield fake
 
-    monkeypatch.setattr(common, "get_session", _fake_session)
+    monkeypatch.setattr(audit, "get_session", _fake_session)
 
     resp = await client.delete("/api/embed-spaces/999")
     assert resp.status_code == 404, resp.text

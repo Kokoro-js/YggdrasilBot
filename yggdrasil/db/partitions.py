@@ -46,14 +46,22 @@ async def ensure_partitions(conn: AsyncConnection, *, back: int = 0, ahead: int 
 _known: set[str] = set()
 
 
-async def ensure_month(conn: AsyncConnection, when: datetime) -> None:
-    """Make sure the partition for ``when`` exists (backfill can reach months before the baseline)."""
+async def ensure_month(conn: AsyncConnection, when: datetime) -> str | None:
+    """Make sure the partition for ``when`` exists (backfill can reach months before the baseline). Returns its name
+    when it had to be made in ``conn``'s transaction: pass that to ``confirm_months`` once the transaction is
+    committed, so the next call does not ask again."""
     month = _month_start(when.astimezone(UTC).date())
     name = partition_name(month)
     if name in _known:
-        return
+        return None
     await conn.execute(text(partition_ddl(month)))
-    _known.add(name)
+    return name
+
+
+def confirm_months(names: list[str | None]) -> None:
+    """The partitions ``ensure_month`` made are committed. Remembering one before that would outlive a rollback:
+    every later write to that month then fails on the partition that is not there."""
+    _known.update(name for name in names if name is not None)
 
 
 async def months_of_runway(conn: AsyncConnection) -> int:

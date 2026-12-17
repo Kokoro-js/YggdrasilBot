@@ -6,6 +6,7 @@ from ``Settings.model_json_schema()``, so every field here is editable.
 """
 
 from typing import Any, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -69,6 +70,7 @@ class InteractionSettings(BaseModel):
         description="模型因内容限制拒绝回答时，发一条消息说明原因（提供商给的分类和说明）；关掉则只贴 failure_emoji",
     )
     ratelimited_emoji: str = Field(default="38", description="被限流或排队超时时贴的表情")
+    banned_emoji: str = Field(default="38", description="被封禁的人触发 bot 时贴的表情（默认是敲打）；bot 不做别的回应")
     quote_reply: Literal["always", "when_busy", "never"] = Field(
         default="when_busy",
         description="回复时是否引用触发消息：always 总是；when_busy 触发消息之后群里已有别人发言才引用；never 从不",
@@ -222,6 +224,11 @@ class ToolSettings(BaseModel):
         description="read_url 在本地抓取和浏览器都读不到（或只拿到空壳）时，"
         "交给搜索源里优先级最高的 DeepSeek 远程抓取；按成功次数计费，计入该搜索源的月度额度",
     )
+    feedback: bool = Field(
+        default=True,
+        description="群友对 bot 本身提意见（答错、故障、想要的功能、夸奖）时，模型用 record_feedback 记到控制台的"
+        "反馈页，原话核实过的私聊通知超级管理员；关掉后模型没有这个工具，已有的反馈照常能看",
+    )
     file_max_mb: int = Field(default=30, ge=1, le=100, description="附件下载大小上限（MB）")
     file_max_pages: int = Field(default=40, ge=1, le=200, description="PDF 最大解析页数")
     file_max_chars: int = Field(default=60000, ge=2000, le=200_000, description="read_file 提取正文最大字符数")
@@ -255,9 +262,13 @@ class ToolSettings(BaseModel):
     @field_validator("web_proxy")
     @classmethod
     def _validate_web_proxy(cls, v: str) -> str:
-        from yggdrasil.tools.net import validate_proxy_url
-
-        return validate_proxy_url(v)
+        raw = v.strip()
+        if not raw:
+            return ""
+        parsed = urlsplit(raw)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("联网代理仅支持 http:// 或 https:// 地址，例如 http://127.0.0.1:7890")
+        return raw
 
     request_limit: int = Field(default=12, ge=1, le=100, description="无工作区工具时的单次对话模型调用上限")
     tool_calls_limit: int = Field(default=16, ge=1, le=200, description="无工作区工具时的单次对话工具调用上限")
@@ -493,6 +504,26 @@ class Settings(BaseModel):
     sticker_drop: StickerDropSettings = Field(default_factory=StickerDropSettings)
 
 
+def _merge_model(model: type[BaseModel], base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Merge ``override`` onto ``base`` following ``model``'s structure: nested ``BaseModel`` sections merge
+    field-by-field, while map fields (e.g. ``moderation.category_rules``) replace as a whole so deleting default
+    entries persists (M34)."""
+    out = dict(base)
+    for key, value in override.items():
+        field_info = model.model_fields.get(key)
+        ann = field_info.annotation if field_info is not None else None
+        if (
+            isinstance(ann, type)
+            and issubclass(ann, BaseModel)
+            and isinstance(value, dict)
+            and isinstance(out.get(key), dict)
+        ):
+            out[key] = _merge_model(ann, out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     out = dict(base)
     for key, value in override.items():
@@ -504,7 +535,7 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
 
 
 def effective_settings(global_doc: dict[str, Any], group_doc: dict[str, Any] | None) -> Settings:
-    merged = deep_merge(Settings().model_dump(mode="json"), global_doc)
+    merged = _merge_model(Settings, Settings().model_dump(mode="json"), global_doc)
     if group_doc:
-        merged = deep_merge(merged, group_doc)
+        merged = _merge_model(Settings, merged, group_doc)
     return Settings.model_validate(merged)

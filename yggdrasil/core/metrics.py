@@ -14,6 +14,8 @@ METER = metrics.get_meter("yggdrasil")
 _LATENCY_BUCKETS = [0.1, 0.25, 0.5, 1, 2, 3, 5, 8, 13, 20, 30, 60, 120]
 
 MESSAGES_INGESTED = METER.create_counter("ygg.messages.ingested", unit="{message}")
+# Messages the database rejects however often they are tried (``ingest.writer``): each one is lost history.
+MESSAGES_DROPPED = METER.create_counter("ygg.messages.dropped", unit="{message}")
 INVOCATIONS = METER.create_counter("ygg.invocations", unit="{invocation}")
 INVOCATION_ACK_LATENCY = METER.create_histogram(
     "ygg.invocation.ack_latency", unit="s", explicit_bucket_boundaries_advisory=_LATENCY_BUCKETS
@@ -23,6 +25,7 @@ INVOCATION_DURATION = METER.create_histogram(
 )
 LLM_TOKENS = METER.create_counter("ygg.llm.tokens", unit="{token}")
 LLM_REQUESTS = METER.create_counter("ygg.llm.requests", unit="{request}")
+LLM_FALLBACKS = METER.create_counter("ygg.llm.fallbacks", unit="{fallback}")
 LLM_TTFT = METER.create_histogram("ygg.llm.ttft", unit="s", explicit_bucket_boundaries_advisory=_LATENCY_BUCKETS)
 # Output tokens per second after the first chunk (thinking included).
 LLM_OUTPUT_SPEED = METER.create_histogram(

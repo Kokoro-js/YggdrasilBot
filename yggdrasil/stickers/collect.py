@@ -12,6 +12,7 @@ message is stored; if the link already fails, the protocol refreshes it from the
 import asyncio
 import io
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
@@ -20,10 +21,11 @@ from sqlalchemy import Update, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yggdrasil.agent.media import download
 from yggdrasil.core.log import LOGGER
 from yggdrasil.db.models import Sticker, StickerBlob, StickerUsage
 from yggdrasil.db.session import get_session
+from yggdrasil.ingest.writer import IncomingMessage
+from yggdrasil.media import download
 from yggdrasil.qq import client
 from yggdrasil.qq.segments import Segment
 from yggdrasil.tools.errors import ToolError
@@ -216,3 +218,20 @@ def inspect_image(blob: bytes) -> tuple[str, int, int, int]:
 
 
 COLLECTOR = Collector()
+
+
+async def ingest_hook(session: AsyncSession, batch: list[IncomingMessage]) -> Callable[[], None] | None:
+    """IngestWriter flush hook: record sticker sightings inside the batch transaction and schedule fetches after."""
+    stickers: dict[tuple[str, str], Sighting] = {}
+    usage = Counter[UsageKey]()
+    for m in batch:
+        if m.is_self:
+            continue
+        for segment in m.segments:
+            if (s := sighting(segment)) is not None:
+                stickers[s.kind, s.ref] = s
+                usage[s.kind, s.ref, m.group_id] += 1
+    if not stickers:
+        return None
+    pending = await record(session, stickers, usage)
+    return lambda: COLLECTOR.schedule(pending)

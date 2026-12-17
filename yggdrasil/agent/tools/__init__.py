@@ -1,6 +1,6 @@
 """Agent tools; failures are returned as text so the model can adapt.
 
-Everything in ``ALL_TOOLS`` is read-only. Action tools (``action_tools``) change things; every chat and tldr run has
+Everything in ``ALL_TOOLS`` is read-only. Action tools (``action_tools``) change things; chat and tldr runs have
 them. ``recall_message`` acts only when the code has already decided the speaker may (``Deps.recall_target``);
 ``record_feedback`` (``agent/tools/feedback.py``) only writes down what the model heard. The sandbox workspace suite
 lives in ``agent/tools/sandbox.py`` (its job tools in ``agent/tools/jobs.py``). This module never imports them, and
@@ -91,7 +91,11 @@ async def recall_message(ctx: RunContext[Deps]) -> str:
     return "已撤回"
 
 
-def action_tools() -> list[Tool[Deps]]:
-    """The action tools. The same in every run, so a reply that continues an answer sends the tools that answer had
-    (``pipeline.session``); whether this run may act is ``Deps``' business."""
-    return [Tool(recall_message, takes_ctx=True), Tool(feedback.record_feedback, takes_ctx=True)]
+def action_tools(settings: Settings) -> list[Tool[Deps]]:
+    """The action tools: ``record_feedback`` where ``tools.feedback`` is on. Settings alone decide them, so a reply
+    that continues an answer sends the tools that answer had (``pipeline.session``) unless they changed in between;
+    whether this run may act is ``Deps``' business."""
+    tools = [Tool(recall_message, takes_ctx=True)]
+    if settings.tools.feedback:
+        tools.append(Tool(feedback.record_feedback, takes_ctx=True))
+    return tools

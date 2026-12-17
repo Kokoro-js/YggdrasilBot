@@ -6,15 +6,15 @@ import collections
 import json
 import os
 import posixpath
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, cast
 
 import httpx
 import pytest
 from pydantic_ai.workspaces import CommandResult, FileEntry
 
 from tests.support.groups import fresh_group
-from yggdrasil.sandbox.backend import ExecResult, SandboxdWorkspace
+from yggdrasil.sandbox.backend import Connection, Endpoint, ExecResult, SandboxdWorkspace, StaticResolver
 from yggdrasil.sandbox.manager import WorkspaceManager
 from yggdrasil.sandbox.text import TREE_SCRIPT
 from yggdrasil.settings import ToolSettings
@@ -158,3 +158,44 @@ class MemorySandboxd:
         monkeypatch.setattr(SandboxdWorkspace, "write_bytes", write_bytes)
         monkeypatch.setattr(SandboxdWorkspace, "read_bytes", read_bytes)
         monkeypatch.setattr(SandboxdWorkspace, "stat", stat)
+
+
+ENDPOINT = Endpoint(rest_url="http://sandboxd.test", grpc_target="sandboxd.test:9090")
+
+
+class FakeChannel:
+    """A gRPC channel that is ready, or (``ready=False``) never becomes so."""
+
+    def __init__(self, ready: bool = True) -> None:
+        self.ready = ready
+        self.waits = 0
+
+    async def channel_ready(self) -> None:
+        self.waits += 1
+        if not self.ready:
+            await asyncio.Event().wait()
+
+    async def close(self) -> None:
+        return None
+
+
+class Executed:
+    """What sandboxd's ``Execute`` answers."""
+
+    def __init__(self, exit_code: int, stdout: bytes = b"") -> None:
+        self.exit_code, self.stdout, self.stderr = exit_code, stdout, b""
+
+
+def direct_workspace(
+    stub: Any, channel: FakeChannel | None = None, rest: Callable[[httpx.Request], httpx.Response] | None = None
+) -> SandboxdWorkspace:
+    """A ``SandboxdWorkspace`` wired straight to ``stub`` (its ``Execute``) and to ``rest`` (its file endpoint), with
+    the real retry, probe and read code in between."""
+    http = httpx.AsyncClient(
+        base_url=ENDPOINT.rest_url, transport=httpx.MockTransport(rest or (lambda _request: httpx.Response(200)))
+    )
+    return SandboxdWorkspace(
+        resolver=StaticResolver(ENDPOINT, "ws-1"),
+        token="t",
+        connect=lambda ep: Connection(ep, cast(Any, channel or FakeChannel()), cast(Any, stub), http),
+    )

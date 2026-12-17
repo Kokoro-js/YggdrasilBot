@@ -22,9 +22,8 @@ from tests.support.files import color_of, colors, png
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from tests.support.routes import Routes
-from yggdrasil.agent import media
+from yggdrasil import media
 from yggdrasil.agent.deps import Deps, Handles
-from yggdrasil.agent.schema import BotReply, Section
 from yggdrasil.agent.tools import images as image_tools
 from yggdrasil.agent.tools import tools_for
 from yggdrasil.agent.tools.attachments import view_image
@@ -38,6 +37,7 @@ from yggdrasil.moderation.image import ImageVerdict
 from yggdrasil.pipeline import invoke, report
 from yggdrasil.qq.model import Login, Node, Sent
 from yggdrasil.sandbox.job_model import Job
+from yggdrasil.schema import BotReply, Section
 from yggdrasil.settings import Settings
 from yggdrasil.transcript.capture import entries
 from yggdrasil.triggers.index import Resolved
@@ -105,7 +105,7 @@ class Run:
     def _never(self, _messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
         raise AssertionError("runs stream")
 
-    async def execute(self, inv: invoke.Invocator, deps: Deps) -> str:
+    async def execute(self, inv: invoke.Invocator | report.ReportInvocator, deps: Deps) -> str:
         model = FunctionModel(self._never, stream_function=self._stream)
         resolved = ResolvedModel("chat", model, {}, UsageLimits(), "test")
         agent = inv._agent(  # pyright: ignore[reportPrivateUsage]

@@ -84,26 +84,34 @@ async def slot(group_id: int | None, user_id: int, cfg: RateLimitSettings) -> As
     running) when the user already has ``max_queued_per_user`` requests waiting or the wait
     exceeds ``queue_timeout_s``."""
     user_key = (group_id, user_id)
-    if _waiting[user_key] >= cfg.max_queued_per_user:
-        RATELIMIT_REJECTED.add(1, {"scope": "user_queue"})
-        yield False
-        return
     user_sem = _sem("user", user_id, cfg.max_concurrent_per_user)
     group_sem = _sem("group", group_id, cfg.max_concurrent_per_group)
-    _waiting[user_key] += 1
     acquired: list[asyncio.Semaphore] = []
     try:
-        try:
-            async with asyncio.timeout(cfg.queue_timeout_s):
-                for sem in (user_sem, group_sem):
-                    await sem.acquire()
-                    acquired.append(sem)
-        except TimeoutError:
-            RATELIMIT_REJECTED.add(1, {"scope": "queue_timeout"})
-            yield False
-            return
-        finally:
-            _waiting[user_key] -= 1
+        # Try without queueing first: max_queued_per_user == 0 means "no waiting", not "no running".
+        if not user_sem.locked() and not group_sem.locked():
+            for sem in (user_sem, group_sem):
+                await sem.acquire()
+                acquired.append(sem)
+        else:
+            if _waiting[user_key] >= cfg.max_queued_per_user:
+                RATELIMIT_REJECTED.add(1, {"scope": "user_queue"})
+                yield False
+                return
+            _waiting[user_key] += 1
+            try:
+                async with asyncio.timeout(cfg.queue_timeout_s):
+                    for sem in (user_sem, group_sem):
+                        await sem.acquire()
+                        acquired.append(sem)
+            except TimeoutError:
+                RATELIMIT_REJECTED.add(1, {"scope": "queue_timeout"})
+                yield False
+                return
+            finally:
+                _waiting[user_key] -= 1
+                if _waiting[user_key] <= 0:
+                    _waiting.pop(user_key, None)
         yield True
     finally:
         for sem in acquired:

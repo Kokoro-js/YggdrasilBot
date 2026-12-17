@@ -110,7 +110,7 @@ async def handle_feedback(feedback_id: int, body: HandleIn, actor: Actor) -> Fee
     """Mark a row handled (``done``) or not feedback at all (``invalid``), with an optional note, or open it (again,
     or for the first time when the tool kept it as ``unverified``);
     the note is kept either way."""
-    async with change(actor, "feedback", body.status, feedback_id) as c:
+    async with change(actor, "feedback", body.status, feedback_id, reload=False) as c:
         row = await c.session.get(Feedback, feedback_id)
         if row is None:
             raise not_found("反馈")

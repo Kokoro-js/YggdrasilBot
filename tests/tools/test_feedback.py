@@ -1,7 +1,6 @@
 """record_feedback: what a member says about the bot becomes a row for its maintainers, and a private message to the
 superusers (rows in the local database are removed afterwards)."""
 
-import random
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -140,17 +139,15 @@ async def test_a_run_records_only_a_few_and_none_without_a_summary() -> None:
     assert len(_told(qq)) == 1
 
 
-async def test_a_remark_in_reply_to_an_answer_names_that_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Through the pipeline: the model hears a complaint in a reply to one of the bot's messages and records it."""
-    answer = random.randint(1, 2**30)
-
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        assert "record_feedback" in {tool.name for tool in info.function_tools}  # every run has it
-        if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
-            reply = {"mode": "plain", "sections": [{"content": "记下了，抱歉"}]}
-            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, reply)])
-        args = {"kind": "answer", "summary": "说上一条总结漏了重点", "quote": "你这总结漏了最重要的一条"}
-        return ModelResponse(parts=[ToolCallPart("record_feedback", args)])
+async def _reply_to_an_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    respond: Callable[[list[ModelMessage], AgentInfo], ModelResponse],
+    words: str,
+    answer: int,
+    **tools: Any,
+) -> tuple[invoke.Invocator, FakeQQ]:
+    """ALICE replies ``words`` to the bot's message ``answer``; the chat run's model is ``respond`` and its
+    ``tools`` settings are as given."""
 
     def chat_model(task: str, **_: Any) -> ResolvedModel:
         return ResolvedModel(task, streaming_model(respond), {}, UsageLimits(), "test")
@@ -166,14 +163,48 @@ async def test_a_remark_in_reply_to_an_answer_names_that_answer(monkeypatch: pyt
     monkeypatch.setattr(invoke, "react", react)
     qq = FakeQQ({"login": Login(BOT, "Yggdrasil")}, self_id=BOT)
     quoted = Message(answer, GROUP, Sender(BOT, "Yggdrasil"), 1760000000, [text_seg("总结")])
-    words = "你这总结漏了最重要的一条"
     m = incoming(words, group_id=GROUP, user_id=ALICE, self_id=BOT, message_id=answer + 1, to_me=True, reply=quoted)
-    settings = Settings.model_validate({"moderation": {"enabled": False}})
+    settings = Settings.model_validate({"moderation": {"enabled": False}, "tools": tools})
     resolved = Resolved("chat", 2, "", (), "quoted_or_self", 0, False)
     inv = invoke.Invocator(qq, m, resolved, "chat", words, settings, GROUP)
-
     assert await inv.run() == "ok"
+    return inv, qq
+
+
+async def test_a_remark_in_reply_to_an_answer_names_that_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the pipeline: the model hears a complaint in a reply to one of the bot's messages and records it."""
+    answer = 5001
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        assert "record_feedback" in {tool.name for tool in info.function_tools}  # on unless switched off
+        assert "record_feedback" in (info.instructions or "")
+        if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            reply = {"mode": "plain", "sections": [{"content": "记下了，抱歉"}]}
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, reply)])
+        args = {"kind": "answer", "summary": "说上一条总结漏了重点", "quote": "你这总结漏了最重要的一条"}
+        return ModelResponse(parts=[ToolCallPart("record_feedback", args)])
+
+    inv, qq = await _reply_to_an_answer(monkeypatch, respond, "你这总结漏了最重要的一条", answer)
 
     [row] = await _stored()
     assert (row.about_qq_message_id, row.invocation_id, row.user_id) == (answer, inv.invocation_id, ALICE)
     assert [to for to, _ in _told(qq)] == [OWNER]
+
+
+async def test_switched_off_a_run_has_no_tool_for_it_and_is_not_told_to_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[AgentInfo] = []
+
+    def respond(_: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        reply = {"mode": "plain", "sections": [{"content": "抱歉，我再看看"}]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, reply)])
+
+    _, qq = await _reply_to_an_answer(monkeypatch, respond, "你这总结漏了最重要的一条", 5101, feedback=False)
+
+    [info] = seen
+    offered = {tool.name for tool in info.function_tools}
+    assert "recall_message" in offered  # the other action tool stays
+    assert "record_feedback" not in offered
+    assert "record_feedback" not in (info.instructions or "")
+    assert await _stored() == []
+    assert _told(qq) == []

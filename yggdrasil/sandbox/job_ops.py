@@ -41,9 +41,9 @@ _SIZE_SCRIPT = '[ -f "$1" ] || exit 3; stat -L -c %s -- "$1"'
 
 
 def clean_output(raw: bytes) -> str:
-    """Terminal output as plain text: UTF-8 with replacement, ANSI escapes stripped, ``\\r`` progress bars
-    collapsed to their last state."""
-    text = _ANSI.sub("", raw.decode("utf-8", errors="replace"))
+    """Terminal output as plain text: UTF-8 with replacement, NUL bytes (M21) and ANSI escapes stripped, ``\\r``
+    progress bars collapsed to their last state."""
+    text = _ANSI.sub("", raw.decode("utf-8", errors="replace")).replace("\x00", "")
     return "\n".join(line.rsplit("\r", 1)[-1] if "\r" in line else line for line in text.split("\n"))
 
 

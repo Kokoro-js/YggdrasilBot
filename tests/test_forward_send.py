@@ -9,12 +9,12 @@ import pytest
 
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil.agent.schema import BotReply, Section, SourceRef
 from yggdrasil.delivery import forward, send
 from yggdrasil.ingest.writer import IncomingMessage
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.model import Dropped, ForwardNode, Message, Node, QQError, Sender, Sent, Unconfirmed
 from yggdrasil.qq.segments import Segment
+from yggdrasil.schema import BotReply, Section, SourceRef
 from yggdrasil.settings import InteractionSettings
 
 pytestmark = pytest.mark.usefixtures("kept_pictures")

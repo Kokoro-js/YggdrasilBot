@@ -2,7 +2,7 @@
 and archiving topics that are still open."""
 
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 
 from tests.memory.helpers import mv
 from tests.support.groups import fresh_group
-from yggdrasil.db.models import Topic, UserProfile, UserProfileFact
+from yggdrasil.db.models import Topic, UserAlias, UserProfile, UserProfileFact
 from yggdrasil.db.session import get_session
 from yggdrasil.memory import topics
 from yggdrasil.memory.curation import cap_facts
@@ -146,3 +146,43 @@ async def test_ending_all_open_topics_leaves_other_groups_alone(client: httpx.As
     async with get_session() as s:
         ended = (await s.scalars(select(Topic.closed_at).where(Topic.group_id == TOPIC_GROUP))).all()
     assert all(ended)
+
+
+@pytest.fixture
+async def aliases() -> AsyncIterator[None]:
+    """USER's names: the profile's and an older one in GROUP, another in TOPIC_GROUP."""
+    now = datetime.now(UTC)
+    async with get_session() as s:
+        s.add_all(
+            [
+                UserAlias(group_id=GROUP, user_id=USER, name="老王", last_seen=now),
+                UserAlias(group_id=GROUP, user_id=USER, name="小王", last_seen=now - timedelta(days=30)),
+                UserAlias(group_id=TOPIC_GROUP, user_id=USER, name="阿强", last_seen=now),
+            ]
+        )
+    yield
+    async with get_session() as s:
+        await s.execute(delete(UserAlias).where(UserAlias.group_id.in_([GROUP, TOPIC_GROUP])))
+
+
+@pytest.mark.usefixtures("open_ids", "aliases")
+async def test_topics_name_their_participants_and_offer_them_per_group(client: httpx.AsyncClient) -> None:
+    listed = (await client.get("/api/memory/topics", params={"group_id": TOPIC_GROUP})).json()["items"]
+    # The card of the topic's own group, not the one he goes by elsewhere.
+    assert {t["title"]: t["participant_names"] for t in listed} == {"a": ["阿强"], "b": [], "c": []}
+    mine = await client.get("/api/memory/topics/participants", params={"group_id": TOPIC_GROUP})
+    assert [p["user_id"] for p in mine.json()] == [USER]
+    assert set(mine.json()[0]["names"]) >= {"阿强", "老王", "小王"}  # the filter searches every name he has had
+    assert (await client.get("/api/memory/topics/participants", params={"group_id": OTHER_GROUP})).json() == []
+    assert USER in [p["user_id"] for p in (await client.get("/api/memory/topics/participants")).json()]
+
+
+@pytest.mark.usefixtures("facts", "aliases")
+async def test_a_profile_shows_former_names_and_is_found_by_one(client: httpx.AsyncClient) -> None:
+    async with get_session() as s:
+        profile = await s.get(UserProfile, (GROUP, USER))
+        assert profile is not None
+        profile.summary = "写后端"  # a profile with nothing in it is not listed
+    found = (await client.get("/api/memory/profiles", params={"group_id": GROUP, "q": "小王"})).json()["items"]
+    assert [(p["display_name"], p["former_names"]) for p in found] == [("老王", ["小王"])]
+    assert (await client.get(f"/api/memory/profiles/{GROUP}/{USER}")).json()["former_names"] == ["小王"]

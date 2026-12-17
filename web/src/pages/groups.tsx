@@ -47,7 +47,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { fmtTime, isPlainObject } from "@/lib/format";
+import { fmtTime, isPlainObject, stableJson } from "@/lib/format";
 
 export function GroupsPage() {
   const groups = useQuery(listGroupsOptions());
@@ -187,6 +187,8 @@ function GroupOverrideEditor({ groupId }: { groupId: number }) {
   const settingsQ = useQuery(getGroupSettingsOptions({ path: { group_id: groupId } }));
   const save = useMutation({ ...putGroupSettingsMutation(), onSuccess: () => toast.success("已保存群设置覆盖") });
   const [doc, setDoc] = useState<Record<string, unknown>>({});
+  const [jsonValid, setJsonValid] = useState(true);
+  const [jsonReset, setJsonReset] = useState(0);
   const [picking, setPicking] = useState(false);
 
   useEffect(() => {
@@ -204,7 +206,7 @@ function GroupOverrideEditor({ groupId }: { groupId: number }) {
   const presentKeys = new Set(present.map((l) => pathKey(l.path)));
   const available = leafPaths(root, root).filter((l) => !presentKeys.has(pathKey(l.path)));
   const sections = [...new Set(available.map((l) => l.path[0]))];
-  const dirty = JSON.stringify(doc) !== JSON.stringify(settingsQ.data.value);
+  const dirty = stableJson(doc) !== stableJson(settingsQ.data.value);
 
   return (
     <Card className="mt-6">
@@ -298,19 +300,32 @@ function GroupOverrideEditor({ groupId }: { groupId: number }) {
           </TabsContent>
           <TabsContent value="json">
             <Field label="覆盖文档（JSON）">
-              <JsonEditor value={doc} rows={12} onChange={(v) => isPlainObject(v) && setDoc(v)} />
+              <JsonEditor
+                value={doc}
+                rows={12}
+                resetKey={jsonReset}
+                onValidityChange={setJsonValid}
+                onChange={(v) => isPlainObject(v) && setDoc(v)}
+              />
             </Field>
           </TabsContent>
         </Tabs>
         <div className="mt-4 flex gap-2">
           <PendingButton
             pending={save.isPending}
-            disabled={!dirty}
+            disabled={!dirty || !jsonValid}
             onClick={() => save.mutate({ path: { group_id: groupId }, body: doc })}
           >
             保存
           </PendingButton>
-          <Button variant="outline" disabled={!dirty} onClick={() => setDoc(settingsQ.data.value)}>
+          <Button
+            variant="outline"
+            disabled={!dirty && jsonValid}
+            onClick={() => {
+              setDoc(settingsQ.data.value);
+              setJsonReset((n) => n + 1);
+            }}
+          >
             还原
           </Button>
         </div>

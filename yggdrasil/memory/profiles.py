@@ -4,7 +4,8 @@ A profile is updated from the closed topics it has not consumed yet in which the
 wrote at least ``profile_min_messages`` messages. Topics are consumed in close order
 (``closed_at``, then id), not id order: topics close in a different order than they start,
 so an id watermark skipped a topic still open when a newer one was consumed. Every fact
-keeps the ids of the messages supporting it. Opted-out users are skipped entirely.
+keeps the ids of the messages supporting it. Opted-out users are skipped entirely, and so is what a user said before
+their profile's ``since`` (``memory.privacy``).
 
 The model sees the user's highest-ranked active facts (weight with recency decay) and rates
 each new fact itself; facts it rates below ``fact_archive_below_importance`` are stored archived,
@@ -16,7 +17,7 @@ from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, func, select, text, true, tuple_, update
+from sqlalchemy import func, select, text, true, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from yggdrasil.core.log import LOGGER
@@ -48,6 +49,7 @@ LEFT JOIN user_profiles p ON p.group_id = t.group_id AND p.user_id = m.user_id
 WHERE t.group_id = :g AND t.status = 'closed' AND t.closed_at < now() - CAST(:settle AS interval)
   AND (p.last_closed_at IS NULL OR (t.closed_at, t.id) > (p.last_closed_at, p.last_topic_id))
   AND NOT m.is_self AND NOT m.recalled AND NOT COALESCE(p.opted_out, false)
+  AND (p.since IS NULL OR m.sent_at > p.since)
 GROUP BY m.user_id
 HAVING count(*) >= :min
 ORDER BY n DESC
@@ -99,6 +101,8 @@ async def update_user(group_id: int, user_id: int) -> bool:
         profile = await session.get(UserProfile, (group_id, user_id))
         if profile is not None and profile.opted_out:
             return False
+        since = profile.since if profile is not None else None
+        after = [Message.sent_at > since] if since is not None else []
         participated = (
             select(TopicMessage.topic_id)
             .join(Message, Message.id == TopicMessage.message_id)
@@ -107,6 +111,7 @@ async def update_user(group_id: int, user_id: int) -> bool:
                 Message.group_id == group_id,
                 Message.user_id == user_id,
                 Message.recalled.is_(False),
+                *after,
             )
             .exists()
         )
@@ -140,6 +145,7 @@ async def update_user(group_id: int, user_id: int) -> bool:
                 Message.user_id == user_id,
                 Message.recalled.is_(False),
                 Message.sent_at.between(min(t.start_at for t in topics), max(t.end_at for t in topics)),
+                *after,
             )
             .order_by(Message.id.desc())
             .limit(MAX_MESSAGES)
@@ -180,12 +186,15 @@ async def update_user(group_id: int, user_id: int) -> bool:
         await llm.run_structured(TASK, ProfileUpdate, prompt), [m.id for m in messages], [f[0] for f in facts]
     )
     async with get_session() as session:
-        # The user may have opted out while the model was running.
-        if await session.scalar(
-            select(
-                exists().where(UserProfile.group_id == group_id, UserProfile.user_id == user_id, UserProfile.opted_out)
+        # The user may have opted out, or had the profile forgotten, while the model was running.
+        stored = (
+            await session.execute(
+                select(UserProfile.opted_out, UserProfile.since).where(
+                    UserProfile.group_id == group_id, UserProfile.user_id == user_id
+                )
             )
-        ):
+        ).one_or_none()
+        if stored is not None and (stored.opted_out or stored.since != since):
             return False
         values = {
             "display_name": name,

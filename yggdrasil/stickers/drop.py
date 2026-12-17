@@ -300,9 +300,9 @@ async def deliver_forever() -> None:
 
 
 async def _deliver(pick: dict[str, Any]) -> None:
-    from yggdrasil.bot.state import identity
     from yggdrasil.delivery.send import send_image
     from yggdrasil.qq import client as qq_client
+    from yggdrasil.qq.state import identity
 
     group_id, sticker_id = int(pick["group_id"]), int(pick["sticker_id"])
     if time.time() - float(pick["at"]) > MAX_AGE_S:

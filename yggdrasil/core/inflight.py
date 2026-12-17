@@ -1,4 +1,4 @@
-"""Work started for incoming QQ events (invocations, ops runs, event handling).
+"""In-flight work tracking for graceful shutdown (invocations, ops runs, event handling, job reports).
 
 A rolling update waits for it (``drain``) before the old pod drops the QQ connection, so replies
 in progress still go out over that connection.

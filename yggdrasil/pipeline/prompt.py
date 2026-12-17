@@ -1,49 +1,14 @@
-"""What the agent of a chat or tldr run is told: its instructions, and the user prompt with the images the request
-is about attached up front."""
+"""What the agent of a chat or tldr run is told: its instructions."""
 
 from datetime import datetime
 
-from pydantic_ai.messages import UserContent
-
-from yggdrasil.agent.context import BuiltContext
-from yggdrasil.agent.media import load_images, looks_like_image
 from yggdrasil.config import APP_CONFIG
-from yggdrasil.core.telemetry import TRACER
-from yggdrasil.llm.registry import sees_images
 from yggdrasil.people import self_label
 from yggdrasil.pipeline.session import SWITCH_MARK
 from yggdrasil.prompts import render
-from yggdrasil.qq.client import QQ
 from yggdrasil.relay import relay_url
 from yggdrasil.runtime import snapshot
 from yggdrasil.settings import Settings, ToolSettings
-from yggdrasil.transcript.notes import TraceNotes
-
-
-async def inline_images(
-    ctx: BuiltContext, qq: QQ, group_id: int | None, user_id: int, handler: str, limit: int, notes: TraceNotes
-) -> str | list[UserContent]:
-    """Attach the images of the messages the request is about up front when the route can see them.
-
-    They are almost always what the request is about ("总结一下" on a reply to three screenshots),
-    and a view_image round trip per image costs a model turn.
-    """
-    focus = (ctx.handles.get(key) for key in ctx.focus)
-    handles = [h for h in focus if h is not None and looks_like_image(h)][:limit]
-    if not handles or not sees_images(handler):
-        return ctx.prompt
-    with TRACER.start_as_current_span("ygg.inline_images") as span:
-        loaded = await load_images(qq, group_id, user_id, handles)
-        span.set_attribute("ygg.images", len(loaded))
-    if not loaded:
-        return ctx.prompt
-    keys = "、".join(key for key, _ in loaded)
-    prompt: list[UserContent] = [ctx.prompt, f"下面直接附上了 {keys} 的原图：直接看图，不用再调用 view_image。"]
-    for key, img in loaded:
-        handle = ctx.handles.get(key)
-        notes.image(img.data, img.content.media_type, segment=handle.data if handle else None)
-        prompt += [f"{key}{img.note}：", img.content]
-    return prompt
 
 
 def _bridged(cfg: ToolSettings) -> bool:
@@ -62,8 +27,10 @@ def instructions(
     report: bool,
     nonce: str = "",
 ) -> str:
-    """Render the static + group-scoped system prompt (without ``now`` or ``nonce``, which hurt cross-request
-    prefix caching; ``now`` goes into the user prompt and ``nonce_note(nonce)`` is appended last)."""
+    """The ``<handler>_system`` prompt. ``tools`` names what the run offers up front; ``sandbox`` is the settings of
+    the workspace suite when the run has it, and ``draw`` says that it can load the draw skill. Without a
+    ``group_id`` the run is in a superuser's private chat. Nothing about the request goes here (see
+    ``pipeline.session``; ``now`` goes into the user prompt and ``nonce_note(nonce)`` is appended last)."""
     del nonce  # kept as an optional parameter for existing callers; appended via nonce_note() at the tail
     group_name = ""
     if group_id is not None:
@@ -73,9 +40,11 @@ def instructions(
         f"{handler}_system",
         persona=settings.persona,
         group_name=group_name or "本群",
+        private=group_id is None,
         tools=tools,
         sandbox=sandbox is not None,
         sandbox_bridge=sandbox is not None and _bridged(sandbox),
+        feedback=settings.tools.feedback,
         report=report,
         style=render("style_rules", draw=draw),
         data_rules=render("data_rules", me=self_label(settings.persona.name), sandbox=sandbox is not None),

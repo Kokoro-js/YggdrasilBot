@@ -17,9 +17,8 @@ from tests.support.files import png
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
 from tests.support.routes import Routes
-from yggdrasil.agent import media
+from yggdrasil import media
 from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.schema import BotReply, Section, SourceRef
 from yggdrasil.agent.tools.attachments import expand_forward
 from yggdrasil.agent.tools.history import lookup_glossary, recent_chat, search_history
 from yggdrasil.agent.tools.web import read_url
@@ -30,6 +29,7 @@ from yggdrasil.ingest.writer import IncomingMessage
 from yggdrasil.pipeline.record import Meta
 from yggdrasil.qq.model import Sent
 from yggdrasil.qq.segments import text as text_seg
+from yggdrasil.schema import BotReply, Section, SourceRef
 from yggdrasil.settings import ContextSettings, InteractionSettings, Settings
 from yggdrasil.tools.web import Extracted
 from yggdrasil.transcript.notes import blob_id

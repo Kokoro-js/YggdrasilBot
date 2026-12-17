@@ -205,7 +205,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/providers/{provider_id}/test": {
@@ -540,7 +541,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/search-providers/{provider_id}/test": {
@@ -753,7 +755,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/embed-spaces": {
@@ -818,7 +821,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/embed-spaces/{space_id}/reembed": {
@@ -861,7 +865,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/embed-spaces/{space_id}": {
@@ -1534,7 +1539,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       },
       "delete": {
         "tags": [
@@ -1554,7 +1560,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/qq/milky/token": {
@@ -1576,7 +1583,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/groups": {
@@ -1693,7 +1701,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/groups/{group_id}/backfill": {
@@ -2125,7 +2134,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/prompts/{key}/reset": {
@@ -2168,7 +2178,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/prompts/{key}/preview": {
@@ -2284,7 +2295,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/admins/{kind}/{value}": {
@@ -2315,6 +2327,116 @@
             "schema": {
               "type": "string",
               "title": "Value"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-confirm": true
+      }
+    },
+    "/bans": {
+      "get": {
+        "tags": [
+          "bans"
+        ],
+        "summary": "List Bans",
+        "description": "The bans in force, the one that ends last first.",
+        "operationId": "list_bans",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BanOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Bans"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "bans"
+        ],
+        "summary": "Create Ban",
+        "description": "Ban a member from now on for ``minutes``. A ban he already has in the same scope is replaced.",
+        "operationId": "create_ban",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BanOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/bans/{ban_id}": {
+      "delete": {
+        "tags": [
+          "bans"
+        ],
+        "summary": "Delete Ban",
+        "description": "Lift a ban before it runs out.",
+        "operationId": "delete_ban",
+        "parameters": [
+          {
+            "name": "ban_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Ban Id"
             }
           }
         ],
@@ -3050,6 +3172,60 @@
         }
       }
     },
+    "/memory/topics/participants": {
+      "get": {
+        "tags": [
+          "memory"
+        ],
+        "summary": "List Topic Participants",
+        "description": "Everyone in a topic (of one group, if given), the latest to talk first: the options of the topic list's\nparticipant filter.",
+        "operationId": "list_topic_participants",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PersonOut"
+                  },
+                  "title": "Response List Topic Participants"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/memory/topics/{topic_id}/archive": {
       "post": {
         "tags": [
@@ -3185,7 +3361,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/memory/topics/close-open": {
@@ -3227,7 +3404,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/memory/digests": {
@@ -3758,7 +3936,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/memory/profiles/{group_id}/{user_id}/facts/{fact_id}": {
@@ -3948,6 +4127,22 @@
             }
           },
           {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          },
+          {
             "name": "handler",
             "in": "query",
             "required": false,
@@ -4020,6 +4215,32 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/invocations/callers": {
+      "get": {
+        "tags": [
+          "invocations"
+        ],
+        "summary": "List Callers",
+        "description": "Everyone with an invocation, the latest caller first: the options of the list's caller filter.",
+        "operationId": "list_callers",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PersonOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Callers"
                 }
               }
             }
@@ -4583,7 +4804,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/sandbox/workspaces/destroy-all": {
@@ -4604,7 +4826,8 @@
               }
             }
           }
-        }
+        },
+        "x-confirm": true
       }
     },
     "/sandbox/jobs": {
@@ -5176,6 +5399,98 @@
           "fetched_at"
         ],
         "title": "BalanceOut"
+      },
+      "BanIn": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "User Id",
+            "description": "被封禁的 QQ 号"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id",
+            "description": "只在这个群封禁；不填是所有群和私聊"
+          },
+          "minutes": {
+            "type": "integer",
+            "maximum": 5270400.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Minutes",
+            "description": "从现在起封禁多少分钟"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "minutes"
+        ],
+        "title": "BanIn"
+      },
+      "BanOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Until"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "group_id",
+          "until",
+          "reason",
+          "created_by",
+          "created_at"
+        ],
+        "title": "BanOut"
       },
       "BotOut": {
         "properties": {
@@ -8372,6 +8687,28 @@
         ],
         "title": "Page[WorkspaceOut]"
       },
+      "PersonOut": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Names"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "names"
+        ],
+        "title": "PersonOut",
+        "description": "A QQ user offered as a filter option."
+      },
       "PipelineOut": {
         "properties": {
           "pipeline": {
@@ -8463,6 +8800,14 @@
             "type": "string",
             "title": "Display Name"
           },
+          "former_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Former Names",
+            "description": "在本群用过的其他群名片、昵称，最新的在前"
+          },
           "summary": {
             "type": "string",
             "title": "Summary"
@@ -8503,6 +8848,7 @@
           "group_id",
           "user_id",
           "display_name",
+          "former_names",
           "summary",
           "interests",
           "traits",
@@ -8525,6 +8871,14 @@
           "display_name": {
             "type": "string",
             "title": "Display Name"
+          },
+          "former_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Former Names",
+            "description": "在本群用过的其他群名片、昵称，最新的在前"
           },
           "summary": {
             "type": "string",
@@ -8559,6 +8913,7 @@
           "group_id",
           "user_id",
           "display_name",
+          "former_names",
           "summary",
           "interests",
           "traits",
@@ -10940,6 +11295,14 @@
             "type": "array",
             "title": "Participants"
           },
+          "participant_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Participant Names",
+            "description": "participants 各人在本群最新的群名片或昵称，顺序相同；没见过的为空串"
+          },
           "start_at": {
             "type": "string",
             "format": "date-time",
@@ -11006,6 +11369,7 @@
           "summary",
           "keywords",
           "participants",
+          "participant_names",
           "start_at",
           "end_at",
           "msg_count",

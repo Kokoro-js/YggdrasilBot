@@ -1,6 +1,5 @@
 """A reply to one of the bot's answers continues that answer's conversation (``pipeline.session``)."""
 
-import random
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,7 +23,6 @@ from tests.support.groups import fresh_group
 from tests.support.models import prompt_of, streaming_model
 from tests.support.qq import FakeQQ, incoming
 from yggdrasil.agent.deps import Handles
-from yggdrasil.agent.schema import BotReply
 from yggdrasil.agent.skills import qq as qq_skill
 from yggdrasil.db.models import Invocation, InvocationSession
 from yggdrasil.db.session import get_session
@@ -34,6 +32,7 @@ from yggdrasil.pipeline import invoke
 from yggdrasil.pipeline import session as sessions
 from yggdrasil.qq.model import Login, Message, Sender, Sent
 from yggdrasil.qq.segments import text as text_seg
+from yggdrasil.schema import BotReply
 from yggdrasil.settings import Settings
 from yggdrasil.transcript import store as transcripts
 from yggdrasil.transcript.capture import TranscriptRecorder, entries
@@ -126,7 +125,7 @@ def test_handles_carry_over_and_keep_counting() -> None:
 
 @pytest.mark.db
 async def test_only_a_recent_delivered_answer_is_continued() -> None:
-    group_id, answer = fresh_group(), random.randint(1, 2**31)
+    group_id, answer = fresh_group(), 5001
     messages = [ModelRequest(parts=[UserPromptPart("问题")]), ModelResponse(parts=[_answer("答案")])]
     handles = Handles()
     handles.add("forward", {"forward_id": "res-1"})
@@ -166,7 +165,7 @@ async def test_only_a_recent_delivered_answer_is_continued() -> None:
 @pytest.mark.db
 async def test_a_reply_to_a_tldr_answer_goes_on_as_chat(monkeypatch: pytest.MonkeyPatch) -> None:
     group_id, bot, alice = fresh_group(), 10002, 20001
-    summary, answer = random.randint(1, 2**30), random.randint(2**30, 2**31)
+    summary, answer = 5001, 6001
     settings = Settings.model_validate(
         {"moderation": {"enabled": False}, "privacy": {"capture_llm_content": True}, "tools": {"skills": ["qq"]}}
     )

@@ -1,8 +1,7 @@
 """OpenAI-compatible providers: CRUD, connectivity test, balance, model list + capability refresh, aliases."""
 
-import time
 from datetime import UTC, datetime
-from typing import Any, cast
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter
@@ -11,15 +10,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from yggdrasil.admin.auth import Actor
-from yggdrasil.admin.common import Ok, change, conflict, not_found, unavailable, unprocessable
-from yggdrasil.config import APP_CONFIG
+from yggdrasil.admin.common import NEEDS_CONFIRM, Ok, change, conflict, not_found, unavailable, unprocessable
 from yggdrasil.crypto import decrypt, encrypt, mask
 from yggdrasil.db.models import Provider
 from yggdrasil.db.session import get_session
 from yggdrasil.llm.balance import BalanceError, BalanceOut, BalanceUnsupported, fetch_balance
-from yggdrasil.llm.catalog import Catalog, ModelCaps, load_catalog, upstream_caps
-from yggdrasil.llm.protocols import gemini_root, is_gemini_host
+from yggdrasil.llm.catalog import Catalog, ModelCaps, load_catalog
 from yggdrasil.llm.registry import ApiFormat
+from yggdrasil.stores.providers import ProviderProbe, apply_caps, fetch_models
 
 router = APIRouter(prefix="/providers", tags=["providers"])
 
@@ -56,14 +54,6 @@ class ProviderIn(BaseModel):
     api_format: ApiFormat = "openai"
 
 
-class ProviderProbe(BaseModel):
-    ok: bool
-    status_code: int | None = None
-    latency_ms: int
-    model_count: int | None = None
-    error: str | None = None
-
-
 def _masked(enc: bytes | None) -> str | None:
     if not enc:
         return None
@@ -92,9 +82,21 @@ def _out(p: Provider) -> ProviderOut:
     )
 
 
+def _origin(url: str) -> tuple[str, str]:
+    parsed = urlsplit(url.strip())
+    return parsed.scheme.lower(), parsed.netloc.lower()
+
+
 def _apply(p: Provider, body: ProviderIn) -> None:
+    new_url = body.base_url.strip().rstrip("/")
+    # M29: changing base_url's scheme/host must not silently forward an existing write-only key to a new host.
+    if p.id is not None and _origin(p.base_url) != _origin(new_url):
+        if p.api_key_enc and not (body.api_key or body.clear_api_key):
+            raise unprocessable("修改 base_url 的域名或协议时，请重新填写或清空 api_key")
+        if p.balance_key_enc and not (body.balance_key or body.clear_balance_key):
+            raise unprocessable("修改 base_url 的域名或协议时，请重新填写或清空 balance_key")
     p.name = body.name.strip()
-    p.base_url = body.base_url.strip().rstrip("/")
+    p.base_url = new_url
     p.headers = body.headers
     p.enabled = body.enabled
     p.api_format = body.api_format
@@ -152,7 +154,7 @@ async def update_provider(provider_id: int, body: ProviderIn, actor: Actor) -> P
     return _out(p)
 
 
-@router.delete("/{provider_id}")
+@router.delete("/{provider_id}", openapi_extra=NEEDS_CONFIRM)
 async def delete_provider(provider_id: int, actor: Actor) -> Ok:
     try:
         async with change(actor, "provider", "delete", provider_id) as c:
@@ -165,106 +167,6 @@ async def delete_provider(provider_id: int, actor: Actor) -> Ok:
     except IntegrityError as e:
         raise conflict("仍有模型路由或向量空间在使用这个 provider") from e
     return Ok()
-
-
-class _ModelsError(Exception):
-    def __init__(self, error: str, status_code: int | None = None) -> None:
-        super().__init__(error)
-        self.error, self.status_code = error, status_code
-
-
-async def _get_models(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> tuple[int, list[dict[str, Any]]]:
-    try:
-        resp = await client.get(url, headers=headers)
-    except httpx.HTTPError as e:
-        raise _ModelsError(f"{type(e).__name__}: {e}") from e
-    if resp.status_code >= 400:
-        raise _ModelsError(resp.text[:500] or resp.reason_phrase, resp.status_code)
-    try:
-        data = resp.json().get("data", [])
-    except (ValueError, AttributeError) as e:
-        raise _ModelsError(f"无法解析 /models 响应: {e}", resp.status_code) from e
-    if not isinstance(data, list):
-        raise _ModelsError("无法解析 /models 响应: data 不是列表", resp.status_code)
-    return resp.status_code, [m for m in cast(list[Any], data) if isinstance(m, dict) and "id" in m]
-
-
-async def _get_gemini_models(
-    client: httpx.AsyncClient, url: str, headers: dict[str, str]
-) -> tuple[int, list[dict[str, Any]]]:
-    try:
-        resp = await client.get(url, headers=headers)
-    except httpx.HTTPError as e:
-        raise _ModelsError(f"{type(e).__name__}: {e}") from e
-    if resp.status_code >= 400:
-        raise _ModelsError(resp.text[:500] or resp.reason_phrase, resp.status_code)
-    try:
-        models = resp.json().get("models", [])
-    except (ValueError, AttributeError) as e:
-        raise _ModelsError(f"无法解析 /models 响应: {e}", resp.status_code) from e
-    if not isinstance(models, list):
-        raise _ModelsError("无法解析 /models 响应: models 不是列表", resp.status_code)
-    return resp.status_code, [
-        {"id": str(m["name"]).removeprefix("models/")}
-        for m in cast(list[Any], models)
-        if isinstance(m, dict) and isinstance(m.get("name"), str) and m["name"].strip()
-    ]
-
-
-async def fetch_models(p: Provider) -> tuple[ProviderProbe, list[str], dict[str, dict[str, Any]]]:
-    """Model ids plus the capabilities the provider itself reports (empty unless OpenRouter-style).
-
-    OpenRouter lists only text-output models by default, so when items carry ``architecture`` the
-    image-output models are fetched too and merged. Anthropic-format providers authenticate with
-    ``x-api-key`` + ``anthropic-version`` (falling back to ``Authorization: Bearer`` for gateways
-    that require Bearer auth on ``/models``) and try ``/v1/models`` when ``base_url`` omits ``/v1``.
-    Native Gemini endpoints (without ``/openai``) query ``/v1beta/models`` with ``x-goog-api-key``.
-    """
-    api_key = decrypt(p.api_key_enc) if p.api_key_enc else None
-    base = p.base_url.rstrip("/")
-    native_gemini = p.api_format != "anthropic" and is_gemini_host(base) and not base.lower().endswith("/openai")
-    url = f"{gemini_root(base)}/v1beta/models?pageSize=1000" if native_gemini else f"{base}/models"
-    headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
-    if p.api_format == "anthropic":
-        headers.setdefault("anthropic-version", "2023-06-01")
-        if api_key and "x-api-key" not in {k.lower() for k in headers}:
-            headers["x-api-key"] = api_key
-    elif native_gemini:
-        if api_key and "x-goog-api-key" not in {k.lower() for k in headers}:
-            headers["x-goog-api-key"] = api_key
-    elif api_key:
-        headers.setdefault("Authorization", f"Bearer {api_key}")
-    started = time.perf_counter()
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=10)) as client:
-            if native_gemini:
-                status, items = await _get_gemini_models(client, url, headers)
-            else:
-                try:
-                    status, items = await _get_models(client, url, headers)
-                except _ModelsError as first_err:
-                    if p.api_format != "anthropic":
-                        raise
-                    if first_err.status_code == 404 and not base.endswith("/v1"):
-                        url = f"{base}/v1/models"
-                        status, items = await _get_models(client, url, headers)
-                    elif first_err.status_code in (401, 403) and api_key:
-                        bearer_headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
-                        bearer_headers.setdefault("Authorization", f"Bearer {api_key}")
-                        status, items = await _get_models(client, url, bearer_headers)
-                    else:
-                        raise
-                if any(upstream_caps(str(m["id"]), m) is not None for m in items):
-                    _, extra = await _get_models(client, f"{url}?output_modalities=image", headers)
-                    items += extra
-    except _ModelsError as e:
-        latency = int((time.perf_counter() - started) * 1000)
-        return ProviderProbe(ok=False, status_code=e.status_code, latency_ms=latency, error=e.error), [], {}
-    latency = int((time.perf_counter() - started) * 1000)
-    ids = sorted({str(m["id"]) for m in items})
-    upstream = {str(m["id"]): c.model_dump() for m in items if (c := upstream_caps(str(m["id"]), m))}
-    probe = ProviderProbe(ok=True, status_code=status, latency_ms=latency, model_count=len(ids))
-    return probe, ids, upstream
 
 
 @router.post("/{provider_id}/test")
@@ -309,17 +211,6 @@ async def _catalog() -> tuple[Catalog | None, str | None]:
         return await load_catalog(), None
     except (httpx.HTTPError, ValueError) as e:
         return None, f"无法获取 models.dev 能力目录: {type(e).__name__}: {e}"
-
-
-def apply_caps(p: Provider, catalog: Catalog | None) -> None:
-    """Recompute ``model_caps`` from aliases, the stored upstream caps and models.dev."""
-    aliases = {str(k): str(v) for k, v in (p.model_aliases or {}).items()}
-    upstream = p.upstream_caps or {}
-    if catalog is not None:
-        p.model_caps = catalog.resolve([str(m) for m in p.models or ()], aliases, upstream)
-    elif upstream:
-        # models.dev unreachable: still take what the provider reports, keep the rest from last time.
-        p.model_caps = {**(p.model_caps or {}), **{k: v for k, v in upstream.items() if k not in aliases}}
 
 
 @router.post("/{provider_id}/refresh-models")

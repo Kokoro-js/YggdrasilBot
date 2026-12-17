@@ -8,8 +8,8 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.capabilities.abstract import RawOutput
 from pydantic_ai.output import OutputContext
 
-from yggdrasil.agent.schema import reply_json
 from yggdrasil.core.log import LOGGER
+from yggdrasil.schema import reply_json
 
 
 @dataclass

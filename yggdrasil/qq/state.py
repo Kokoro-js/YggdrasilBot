@@ -1,4 +1,4 @@
-"""Process-wide bot state: identity cache, connection and heartbeat tracking (keyed by the bot's ``self_id``)."""
+"""Process-wide QQ connection state: identity cache, connection and heartbeat tracking (keyed by ``self_id``)."""
 
 import time
 from dataclasses import dataclass
@@ -38,9 +38,10 @@ async def identity(qq: QQ) -> Identity:
     if ident is None:
         try:
             login = await qq.login()
-            ident = Identity(login.user_id, login.nickname)
         except QQError:
-            ident = Identity(qq.self_id, "Bot")
+            # Do not cache the fallback nickname: a transient login failure at connect shouldn't stick until disconnect.
+            return Identity(qq.self_id, "Bot")
+        ident = Identity(login.user_id, login.nickname)
         _identities[key] = ident
     return ident
 
@@ -58,3 +59,12 @@ def mark_disconnected(self_id: str) -> None:
 
 def heartbeat(self_id: str) -> None:
     last_heartbeat[self_id] = time.time()
+
+
+def reset() -> None:
+    """Clear connection/identity/quote tracking (for test isolation)."""
+    _identities.clear()
+    connected.clear()
+    last_heartbeat.clear()
+    offline.clear()
+    last_group_message.clear()

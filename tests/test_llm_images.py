@@ -316,7 +316,9 @@ async def test_fetch_models_supports_native_gemini_provider(monkeypatch: pytest.
         }
     )
     upstream.install(monkeypatch)
-    monkeypatch.setattr(providers_api, "decrypt", lambda blob: blob.decode())
+    from yggdrasil.stores import providers as providers_store
+
+    monkeypatch.setattr(providers_store, "decrypt", lambda blob: blob.decode())
     p = Provider(
         name="google-native",
         base_url="https://generativelanguage.googleapis.com",
@@ -335,22 +337,20 @@ async def test_fetch_models_supports_native_gemini_provider(monkeypatch: pytest.
 
 
 async def test_route_validation_allows_gemini_api_for_images_only() -> None:
-    from fastapi import HTTPException
+    from yggdrasil.audit import Invalid
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(Invalid) as exc_info:
         await routes_api.upsert_route(
             "sticker_pick",
             routes_api.RouteIn(provider_id=1, model="m", params={"api": "gemini"}),
             actor="admin",
         )
-    assert exc_info.value.status_code == 422
-    assert "auto / openrouter / openai" in str(exc_info.value.detail)
+    assert "auto / openrouter / openai" in str(exc_info.value)
 
-    with pytest.raises(HTTPException) as img_exc:
+    with pytest.raises(Invalid) as img_exc:
         await routes_api.upsert_route(
             "image",
             routes_api.RouteIn(provider_id=1, model="gemini-2.5-flash-image", params={"api": "bogus"}),
             actor="admin",
         )
-    assert img_exc.value.status_code == 422
-    assert "gemini" in str(img_exc.value.detail)
+    assert "gemini" in str(img_exc.value)

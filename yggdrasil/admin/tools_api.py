@@ -19,8 +19,6 @@ from sqlalchemy import select
 from yggdrasil.admin import settings_api
 from yggdrasil.admin.auth import Actor
 from yggdrasil.admin.common import Ok, change, conflict, not_found, unprocessable
-from yggdrasil.agent.skills import memory as memory_skill
-from yggdrasil.agent.skills import qq as qq_skill
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.crypto import decrypt, encrypt, mask
 from yggdrasil.db.models import EmbedSpace, Provider, SearchProvider, SettingsDoc, TaskRoute
@@ -276,9 +274,13 @@ TOOL_SPEC_MAP: dict[str, ToolSpec] = {spec.id: spec for spec in TOOL_SPECS}
 
 BUILTIN_SKILL_SPECS: tuple[BuiltinSkillSpec, ...] = (
     BuiltinSkillSpec(
-        id=qq_skill.ID,
+        id="qq",
         name="QQ 群信息与操作",
-        description=qq_skill.DESCRIPTION,
+        description=(
+            "QQ 群本身的信息和操作：群成员资料（群名片、头衔、等级、入群和最后发言时间、禁言）、群或群友的头像、群名和人数、"
+            "群公告、精华消息、群文件（列出、读取，把工作区里的文件上传到群文件）、戳一戳；还有你自己的运行状态（版本、运行了多久、"
+            "QQ 是否在线、用的模型、本群近 24 小时的用量）。问到或要做这些事时先加载它。"
+        ),
         tools=(
             "member_info",
             "group_info",
@@ -291,9 +293,13 @@ BUILTIN_SKILL_SPECS: tuple[BuiltinSkillSpec, ...] = (
         param_keys=(),
     ),
     BuiltinSkillSpec(
-        id=memory_skill.ID,
+        id="memory",
         name="记忆整理与画像管理",
-        description=memory_skill.DESCRIPTION,
+        description=(
+            "整理本群的记忆：话题（查找、结束、归档、改标题和摘要、调重要度）、黑话词典（增删改词条）、群友画像（列出事实，"
+            "纠正、补充、删除，改摘要，清空，停止或恢复记录）。有人要你记住、忘掉或纠正关于他自己的记录，"
+            "或者要整理话题、词典时先加载它。"
+        ),
         tools=(
             "list_topics",
             "edit_topic",

@@ -1,7 +1,10 @@
+import dataclasses
+
 import pytest
 
+from yggdrasil.qq import segments as seg
 from yggdrasil.runtime import GroupInfo, Snapshot, TriggerRule
-from yggdrasil.triggers.index import MatchInput, TriggerIndex
+from yggdrasil.triggers.index import MatchInput, TriggerIndex, with_mentions
 
 GROUP = 100
 
@@ -95,9 +98,33 @@ def test_private_scope_only_sees_private_and_admin_privacy_globals():
         rule(1, "chat", "keyword_prefix", ["ygg"]),
         rule(2, "admin.status", "keyword_exact", ["状态"]),
         rule(3, "admin.review", "keyword_prefix", ["通过"], scope="private", arg_template="approve {rest}"),
+        rule(4, "tldr", "keyword_prefix", ["tldr"], priority=10),
     )
     assert idx.match(inp("ygg hi", scope="private")) is None
+    # A superuser's private chat also reaches chat, and nothing else of the group handlers.
+    assert handler_of(idx.match(inp("ygg hi", scope="private", role="superuser"))) == "chat"
+    assert idx.match(inp("tldr 这个", scope="private", role="superuser")) is None
     assert handler_of(idx.match(inp("状态", scope="private"))) == "admin.status"
     got = idx.match(inp("通过 R12", scope="private"))
     assert got is not None
     assert got.args == "approve R12"
+
+
+def test_the_arguments_keep_the_people_a_request_names():
+    # Prod, 2026-12-10: "ops 封禁 @someone 240s" reached the ops agent as "封禁 240s".
+    idx = index(rule(1, "tldr", "keyword_prefix", ["tldr"], priority=10), rule(2, "chat", "mention"))
+    me, member = 10000, 20001
+
+    def args(text: str, segments: list[dict], **kw) -> str:
+        got = idx.match(dataclasses.replace(inp(text, **kw), mentions=with_mentions(segments, me)))
+        assert got is not None
+        return got.args
+
+    assert args("tldr 说得对吗", [seg.text("tldr "), seg.mention(member), seg.text(" 说得对吗")]) == "@20001 说得对吗"
+    # QQ puts an @ of the member one replies to ahead of the text: the command still matches, the name stays.
+    assert args("tldr 靠谱吗", [seg.mention(member), seg.text(" tldr 靠谱吗")]) == "@20001 靠谱吗"
+    assert args("tldr", [seg.mention(member), seg.text(" tldr")]) == ""  # a mention alone asks for nothing
+    assert args(
+        "封禁 240s", [seg.mention(me), seg.text(" 封禁"), seg.mention(member), seg.text(" 240s")], to_me=True
+    ) == ("封禁 @20001 240s")
+    assert with_mentions([seg.mention(me), seg.text(" 你好")], me) is None  # only the bot: nothing to keep

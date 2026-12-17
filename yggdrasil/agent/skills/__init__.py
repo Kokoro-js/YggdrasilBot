@@ -6,13 +6,14 @@ instructions. Built-in skills (``qq``, ``memory``) are enabled in ``tools.skills
 dashboard-managed custom skills can target ``chat`` and/or ``tldr`` and optionally private chats.
 
 One more bundle is loaded the same way and needs no entry in ``tools.skills``, because ``tools.enabled`` already turns
-its tools on: ``draw``, the ``render_*`` / ``generate_image`` tools of a chat run.
+its tools on: ``draw``, the ``render_*`` / ``generate_image`` tools of a chat run. And one goes by who asks, not by the
+group: ``ops``, the management tools, owned by ``yggdrasil.ops.skill`` and injected via ``extra`` by the caller.
 
 A run that cannot load anything has its skills at hand from the start instead (``at_hand``): a chat request that
-goes on from a tldr answer, whose earlier requests offered no ``load_capability``.
+goes on from a tldr answer, whose earlier requests offered no ``load_capability``. ``ops`` is never at hand.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from pydantic_ai import Tool
@@ -22,6 +23,8 @@ from yggdrasil.agent.deps import Deps
 from yggdrasil.agent.skills import draw, memory, qq
 from yggdrasil.runtime import CustomSkillInfo, snapshot
 from yggdrasil.settings import Settings
+
+OPS_SKILL_ID = "ops"
 
 
 class Skill(NamedTuple):
@@ -47,14 +50,17 @@ def custom_capability(skill: CustomSkillInfo) -> Capability[Deps]:
     )
 
 
-def skill_names(settings: Settings, handler: str, group_id: int | None) -> list[str]:
-    """Resolve active built-in and custom skill IDs for a run."""
+def skill_names(settings: Settings, handler: str, group_id: int | None, *, superuser: bool = False) -> list[str]:
+    """Resolve active built-in, ops (for superusers in chat), and custom skill IDs for a run."""
     configured = list(dict.fromkeys(settings.tools.skills))
     configured_set = set(configured)
     names: list[str] = []
 
-    if handler == "chat" and group_id is not None:
-        names.extend(name for name in configured if name in SKILLS)
+    if handler == "chat":
+        if group_id is not None:
+            names.extend(name for name in configured if name in SKILLS)
+        if superuser:
+            names.append(OPS_SKILL_ID)
 
     seen = set(names)
     for skill in snapshot().custom_skills.values():
@@ -71,15 +77,24 @@ def skill_names(settings: Settings, handler: str, group_id: int | None) -> list[
     return names
 
 
-def skills_for(names: list[str], drawing: list[str] | None = None) -> list[AbstractCapability[Deps]]:
-    """Instantiate capabilities for resolved skill IDs (skipping deleted skills safely); ``drawing`` adds ``draw``."""
+def skills_for(
+    names: list[str],
+    drawing: list[str] | None = None,
+    *,
+    extra: Mapping[str, Callable[[], AbstractCapability[Deps]]] | None = None,
+) -> list[AbstractCapability[Deps]]:
+    """Instantiate capabilities for resolved skill IDs (skipping deleted skills safely); ``drawing`` adds ``draw``.
+    Higher-layer skills such as ``ops`` are passed in ``extra`` so ``agent.skills`` stays acyclic."""
     snap = snapshot()
+    factories = extra or {}
     out: list[AbstractCapability[Deps]] = []
     for name in names:
-        if name in SKILLS:
+        if name in factories:
+            out.append(factories[name]())
+        elif name in SKILLS:
             override = snap.builtin_skill_overrides.get(name)
-            extra = override.extra_instructions if override is not None else ""
-            out.append(SKILLS[name].capability(extra_instructions=extra))
+            extra_inst = override.extra_instructions if override is not None else ""
+            out.append(SKILLS[name].capability(extra_instructions=extra_inst))
         elif (custom := snap.custom_skills.get(name)) is not None and custom.enabled:
             out.append(custom_capability(custom))
     if drawing:

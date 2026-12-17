@@ -18,9 +18,9 @@ from sqlalchemy import delete
 
 from tests.support.groups import fresh_group
 from yggdrasil.agent.repair import ReplyRepair
-from yggdrasil.agent.schema import BotReply
 from yggdrasil.db.models import Invocation, Message, ModerationResult, TranscriptBlob, UserAlias
 from yggdrasil.db.session import get_session
+from yggdrasil.schema import BotReply
 from yggdrasil.transcript import store
 from yggdrasil.transcript.capture import TranscriptRecorder
 from yggdrasil.transcript.notes import TraceNotes, blob_id

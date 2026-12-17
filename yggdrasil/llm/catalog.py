@@ -13,9 +13,9 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 import httpx
-from pydantic import BaseModel
 
 from yggdrasil.config import APP_CONFIG
+from yggdrasil.schema import ModelCaps
 
 CATALOG_URL = "https://models.dev/api.json"
 _TTL_S = 3600
@@ -39,17 +39,6 @@ _FIRST_PARTY = (
 _TWINS = (("claude-mythos-", "claude-fable-"),)
 
 _cache: tuple[float, "Catalog"] | None = None
-
-
-class ModelCaps(BaseModel):
-    catalog_id: str  # models.dev "provider/model", or UPSTREAM_PREFIX + the provider's model id
-    vision: bool
-    pdf: bool
-    tools: bool
-    reasoning: bool
-    context: int | None = None
-    output: int | None = None
-    image_output: bool = False  # generates images (the `image` task)
 
 
 class Catalog:

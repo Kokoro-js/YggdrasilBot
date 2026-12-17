@@ -640,3 +640,25 @@ async def test_relay_protocol_mismatch_returns_404(
     assert r2.status_code == 404
     assert r2.json()["type"] == "error"
     assert upstream.seen == []
+
+
+async def test_messages_refuses_oversized_body_declared_and_streamed(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yggdrasil.relay import server as relay_server
+
+    monkeypatch.setattr(relay_server, "MAX_BODY_BYTES", 256)
+    token = await _token()
+    big = b'{"model":"' + MODEL.encode() + b'","pad":"' + b"x" * 300 + b'"}'
+
+    declared = await client.post("/v1/messages", content=big, headers={"x-api-key": token})
+    assert declared.status_code == 413
+    assert declared.headers.get("x-should-retry") == "false"
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for i in range(0, len(big), 64):
+            yield big[i : i + 64]
+
+    streamed = await client.post("/v1/messages", content=chunks(), headers={"x-api-key": token})
+    assert streamed.status_code == 413
+    assert streamed.headers.get("x-should-retry") == "false"

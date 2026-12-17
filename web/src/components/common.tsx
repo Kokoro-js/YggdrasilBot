@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { CalendarIcon, ChevronRightIcon, ExternalLinkIcon, InboxIcon, XIcon } from "lucide-react";
+import { CalendarIcon, ChevronRightIcon, ChevronsUpDownIcon, ExternalLinkIcon, InboxIcon, XIcon } from "lucide-react";
 import {
   type ComponentProps,
   type FormEvent,
@@ -14,6 +14,7 @@ import {
 import type { DateRange } from "react-day-picker";
 import { zhCN } from "react-day-picker/locale";
 import { listGroupsOptions } from "@/client/@tanstack/react-query.gen";
+import type { PersonOut } from "@/client/types.gen";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -51,6 +52,7 @@ import {
 import { FieldContent, FieldDescription, FieldError, FieldLabel, Field as UIField } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -60,7 +62,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { errorMessage } from "@/lib/api";
-import { fmtJson, parseJson } from "@/lib/format";
+import { fmtJson, parseJson, stableJson } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
@@ -447,23 +449,28 @@ export function JsonEditor({
   onChange,
   rows = 8,
   onValidityChange,
+  resetKey = 0,
 }: {
   id?: string;
   value: unknown;
   onChange: (v: unknown) => void;
   rows?: number;
   onValidityChange?: (valid: boolean) => void;
+  /** Increment to force-reset the editor text to `value` even when `value` itself didn't change (e.g. after invalid edits). */
+  resetKey?: number;
 }) {
   const [text, setText] = useState(() => fmtJson(value ?? {}));
   const [error, setError] = useState<string | null>(null);
+  const canonical = stableJson(value ?? {});
   useEffect(() => {
-    // Follow external changes unless they are just the echo of what the user typed.
+    // Follow external changes (or explicit resetKey bumps) unless they are just the echo of what the user typed.
     const parsed = parseJson(text);
-    if (!parsed.ok || JSON.stringify(parsed.value) !== JSON.stringify(value ?? {})) {
+    if (!parsed.ok || stableJson(parsed.value) !== canonical) {
       setText(fmtJson(value ?? {}));
       setError(null);
+      onValidityChange?.(true);
     }
-  }, [JSON.stringify(value ?? {})]);
+  }, [canonical, resetKey]);
   return (
     <div className="grid gap-1">
       <Textarea
@@ -559,6 +566,80 @@ export function GroupSelect({
         label: g.name ? `${g.name}（${g.group_id}）` : String(g.group_id),
       }))}
     />
+  );
+}
+
+/** Picks one QQ user out of `people`, searched by any name they were seen under or by QQ number. */
+export function PersonSelect({
+  value,
+  onChange,
+  people,
+  allLabel,
+  className,
+  "aria-label": ariaLabel,
+}: {
+  value: number | null;
+  onChange: (v: number | null) => void;
+  people: PersonOut[] | undefined;
+  allLabel: string;
+  className?: string;
+  "aria-label": string;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = people?.find((p) => p.user_id === value);
+  const pick = (v: number | null) => {
+    onChange(v);
+    setOpen(false);
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-label={ariaLabel}
+          aria-expanded={open}
+          className={cn("justify-between font-normal", className)}
+        >
+          <span className="truncate">{value === null ? allLabel : (current?.names[0] ?? value)}</span>
+          <ChevronsUpDownIcon data-icon="inline-end" className="text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-72 p-0" align="start">
+        <Command filter={(item, search) => (item.includes(search.toLowerCase()) ? 1 : 0)}>
+          <CommandInput aria-label="搜索昵称或 QQ 号" placeholder="搜索昵称或 QQ 号" />
+          <CommandList>
+            <CommandEmpty>没有匹配的人</CommandEmpty>
+            <CommandGroup>
+              {value !== null && (
+                <CommandItem value={"\u0000all"} onSelect={() => pick(null)} className="text-muted-foreground">
+                  {allLabel}
+                </CommandItem>
+              )}
+              {people?.map((p) => (
+                <CommandItem
+                  key={p.user_id}
+                  value={`${p.user_id} ${p.names.join(" ").toLowerCase()}`}
+                  data-checked={p.user_id === value}
+                  onSelect={() => pick(p.user_id)}
+                >
+                  <div className="grid min-w-0 gap-0.5">
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      {p.names[0] && <span className="truncate">{p.names[0]}</span>}
+                      <span className="font-mono text-xs text-muted-foreground">{p.user_id}</span>
+                    </div>
+                    {p.names.length > 1 && (
+                      <span className="truncate text-xs text-muted-foreground">{p.names.slice(1).join("、")}</span>
+                    )}
+                  </div>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
   );
 }
 

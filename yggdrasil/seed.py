@@ -38,6 +38,7 @@ DEFAULT_TRIGGERS: list[dict] = [
         "priority": 5,
     },
     # chat: @bot, reply to bot, or the bot's name in the text
+    # (a superuser's private messages reach these too: ``triggers.index``)
     {"handler": "chat", "match_type": "mention", "patterns": [], "priority": 100},
     {"handler": "chat", "match_type": "reply_to_bot", "patterns": [], "priority": 100},
     {"handler": "chat", "match_type": "name_mention", "patterns": [], "priority": 110},

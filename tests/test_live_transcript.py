@@ -1,7 +1,6 @@
 """A running invocation in the console: its transcript and the row's numbers are written while the run goes."""
 
 import asyncio
-import functools
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
@@ -15,6 +14,7 @@ from pydantic_ai.usage import UsageLimits
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from yggdrasil.agent.deps import Deps, Handles
+from yggdrasil.execution.runner import RunPorts
 from yggdrasil.llm.registry import ResolvedModel
 from yggdrasil.moderation.guard import Verdict
 from yggdrasil.pipeline import invoke, record
@@ -55,14 +55,16 @@ async def test_the_console_follows_a_run_that_waits_on_a_tool(monkeypatch: pytes
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    monkeypatch.setattr(invoke.transcripts, "save_invocation", save_invocation)
-    monkeypatch.setattr(invoke.transcripts, "LiveWriter", functools.partial(LiveWriter, interval=0.01))
-    monkeypatch.setattr(invoke.record, "progress_row", progress_row)
-    monkeypatch.setattr(invoke.record, "finish_row", finish_row)
-    monkeypatch.setattr(invoke, "moderate", moderate)
-    monkeypatch.setattr(invoke, "react", nothing)
+    ports = RunPorts(
+        moderate=moderate,
+        react=nothing,
+        progress_row=progress_row,
+        finish_row=finish_row,
+        save_transcript=save_invocation,
+        add_tokens=nothing,
+        live_interval_s=0.01,
+    )
     monkeypatch.setattr(invoke.Invocator, "deliver", nothing)
-    monkeypatch.setattr(invoke.ratelimit, "add_tokens", nothing)
 
     async def wait(_ctx: RunContext[Deps]) -> str:
         """Wait."""
@@ -82,7 +84,7 @@ async def test_the_console_follows_a_run_that_waits_on_a_tool(monkeypatch: pytes
     settings = Settings()
     qq = FakeQQ({"login": Login(SELF, "Yggdrasil")}, self_id=SELF)
     m = incoming("问个问题", group_id=GROUP, user_id=ALICE, self_id=SELF, message_id=7, to_me=True)
-    inv = invoke.Invocator(qq, m, CHAT, "chat", "", settings, GROUP)
+    inv = invoke.Invocator(qq, m, CHAT, "chat", "", settings, GROUP, ports=ports)
     inv.invocation_id = uuid4()
     model = FunctionModel(never, stream_function=stream)
     resolved = ResolvedModel("chat", model, {}, UsageLimits(), "test")

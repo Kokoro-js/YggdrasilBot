@@ -62,13 +62,14 @@ _TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=60.0, pool=10.0)
 # for code and CJK-heavy text, more for English, so this errs on the high side).
 _CHARS_PER_TOKEN = 3
 _START_TIMEOUT_S = 10.0
+# Matches Anthropic's own request size limit; keeps workspace scripts from exhausting bot RAM.
+MAX_BODY_BYTES = 32 * 1024 * 1024
 
 _ApiFormat = Literal["anthropic", "openai"]
 
-
 def _error(status: int, kind: str, message: str, *, api_format: _ApiFormat = "anthropic") -> JSONResponse:
     # Refusals a retry can't fix: tell SDKs not to retry them.
-    headers = {"x-should-retry": "false"} if status in (400, 401, 403, 404, 429) else None
+    headers = {"x-should-retry": "false"} if status in (400, 401, 403, 404, 413, 429) else None
     if api_format == "openai":
         return JSONResponse({"error": {"message": message, "type": kind, "code": kind}}, status, headers=headers)
     return JSONResponse({"type": "error", "error": {"type": kind, "message": message}}, status, headers=headers)
@@ -433,7 +434,10 @@ class Relay:
         grant = await _grant(request, api_format=api_format)
         if isinstance(grant, Response):
             return grant
-        body = await request.body()
+        try:
+            body = await bridge.read_body(request, MAX_BODY_BYTES)
+        except bridge.BodyTooLarge:
+            return _error(413, "invalid_request_error", f"请求体太大（超过 {MAX_BODY_BYTES // 1024 // 1024} MiB）")
         try:
             payload = json.loads(body)
         except ValueError:

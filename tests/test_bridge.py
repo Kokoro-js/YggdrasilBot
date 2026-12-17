@@ -12,11 +12,10 @@ import pytest
 from tests.support.agent import run_ctx
 from tests.support.files import colors, png
 from tests.support.qq import FakeQQ
+from yggdrasil import media as media_mod
 from yggdrasil import relay
 from yggdrasil.agent import bridge
-from yggdrasil.agent import media as media_mod
 from yggdrasil.agent.deps import Handles
-from yggdrasil.agent.schema import BotReply, Section
 from yggdrasil.agent.tools import attachments, images
 from yggdrasil.agent.tools.sandbox import sh
 from yggdrasil.config import APP_CONFIG
@@ -27,6 +26,7 @@ from yggdrasil.relay.server import Relay
 from yggdrasil.runtime import Snapshot
 from yggdrasil.sandbox.backend import ExecResult
 from yggdrasil.sandbox.job_model import Job, job_key
+from yggdrasil.schema import BotReply, Section
 from yggdrasil.settings import Settings
 from yggdrasil.tools import web
 from yggdrasil.tools.web.model import ImageLink
@@ -305,3 +305,25 @@ async def test_a_job_grant_resolves_the_requesting_runs_handles_as_text_and_byte
     )
     assert seen.status_code == 200
     assert seen.json()["text"] == "（以下是另一个模型写的图片描述）\n是什么：一个红色方块"
+
+
+async def test_bridge_refuses_oversized_body_declared_and_streamed(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yggdrasil.relay import bridge as relay_bridge
+
+    monkeypatch.setattr(relay_bridge, "MAX_BODY_BYTES", 256)
+    token = await _token(tools=("read_url",))
+    big = b'{"url_or_handle":"https://example.com/' + b"a" * 300 + b'"}'
+
+    declared = await client.post("/v1/tools/read_url", headers=_auth(token), content=big)
+    assert declared.status_code == 413
+    assert "请求体太大" in declared.json()["error"]
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for i in range(0, len(big), 64):
+            yield big[i : i + 64]
+
+    streamed = await client.post("/v1/media", headers=_auth(token), content=chunks())
+    assert streamed.status_code == 413
+    assert "请求体太大" in streamed.json()["error"]

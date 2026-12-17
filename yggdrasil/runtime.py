@@ -8,9 +8,11 @@ Redis channel reloads its snapshot.
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import redis.asyncio as aioredis
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from yggdrasil.config import APP_CONFIG
@@ -18,6 +20,7 @@ from yggdrasil.core.log import LOGGER
 from yggdrasil.crypto import decrypt
 from yggdrasil.db.models import (
     Admin,
+    Ban,
     CommandTrigger,
     EmbedSpace,
     Group,
@@ -30,7 +33,7 @@ from yggdrasil.db.models import (
 )
 from yggdrasil.db.session import get_session
 from yggdrasil.kv import redis_client
-from yggdrasil.llm.catalog import ModelCaps
+from yggdrasil.schema import ModelCaps
 from yggdrasil.settings import Settings, effective_settings
 
 CHANNEL = "ygg:config"
@@ -149,19 +152,34 @@ class Snapshot:
     tool_secrets: dict[str, ToolSecretInfo] = field(default_factory=dict)
     custom_skills: dict[str, CustomSkillInfo] = field(default_factory=dict)
     builtin_skill_overrides: dict[str, BuiltinSkillOverrideInfo] = field(default_factory=dict)
+    # (user, group or None for everywhere) → when the ban ends; one that has ended may still be listed.
+    bans: dict[tuple[int, int | None], datetime] = field(default_factory=dict)
     _settings_cache: dict[int | None, Settings] = field(default_factory=dict, repr=False)
 
     def settings(self, group_id: int | None = None) -> Settings:
         cached = self._settings_cache.get(group_id)
         if cached is None:
             group = self.groups.get(group_id) if group_id is not None else None
-            cached = effective_settings(self.global_settings_doc, group.settings_doc if group else None)
+            try:
+                cached = effective_settings(self.global_settings_doc, group.settings_doc if group else None)
+            except ValidationError as e:
+                if group_id is not None:
+                    LOGGER.error("invalid merged settings for group {}, falling back to global: {}", group_id, e)
+                    cached = self.settings(None)
+                else:
+                    LOGGER.error("invalid global settings document, falling back to defaults: {}", e)
+                    cached = Settings()
             self._settings_cache[group_id] = cached
         return cached
 
     def group_enabled(self, group_id: int) -> bool:
         group = self.groups.get(group_id)
         return group is not None and group.enabled
+
+    def banned(self, user_id: int, group_id: int | None) -> bool:
+        """Whether the bot ignores what ``user_id`` asks for in ``group_id`` (None: a private chat) right now."""
+        now = datetime.now(UTC)
+        return any((until := self.bans.get((user_id, scope))) is not None and until > now for scope in {None, group_id})
 
 
 _snapshot = Snapshot()
@@ -172,8 +190,16 @@ def snapshot() -> Snapshot:
     return _snapshot
 
 
+def install(snap: Snapshot) -> Snapshot:
+    """Replace the process-wide snapshot directly (for tests and bootstrap). Returns the previous snapshot."""
+    global _snapshot
+    previous = _snapshot
+    _snapshot = snap
+    return previous
+
+
 def on_reload(fn: Callable[[Snapshot], Awaitable[None] | None]) -> None:
-    """Register a callback run after every reload (e.g. recompiling the trigger index)."""
+    """Register a callback run after every reload (e.g. syncing the Milky link)."""
     _listeners.append(fn)
 
 
@@ -246,6 +272,7 @@ async def load() -> Snapshot:
         )
         prompts = dict(prompt_rows.all())
         admins = (await session.scalars(select(Admin))).all()
+        bans = {(b.user_id, b.group_id): b.until for b in await session.scalars(select(Ban))}
         space = await session.scalar(select(EmbedSpace).where(EmbedSpace.active))
 
     superusers = {int(a.value) for a in admins if a.kind == "qq"} | set(APP_CONFIG.bootstrap_superusers)
@@ -269,6 +296,7 @@ async def load() -> Snapshot:
         tool_secrets=tool_secrets,
         custom_skills=custom_skills,
         builtin_skill_overrides=builtin_skill_overrides,
+        bans=bans,
     )
     for fn in _listeners:
         result = fn(_snapshot)
@@ -359,25 +387,44 @@ async def publish_change(reason: str) -> None:
     await redis_client().publish(CHANNEL, reason)
 
 
-async def listen_forever() -> None:
-    """Reload on every published change. Reconnects with backoff."""
+async def listen_forever(*, refresh_s: float = 120.0) -> None:
+    """Reload on every published change, after every (re)subscribe, and periodically as a safety net."""
     delay = 1.0
     while True:
+        pubsub = None
         try:
             pubsub = aioredis.Redis.from_pool(redis_client().connection_pool).pubsub()
             await pubsub.subscribe(CHANNEL)
             delay = 1.0
-            async for message in pubsub.listen():
+            # Reconcile anything committed while disconnected or during backoff.
+            await _reload_safe("resubscribe")
+            while True:
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=refresh_s)
+                if message is None:
+                    await _reload_safe("periodic")
+                    continue
                 if message.get("type") != "message":
                     continue
                 LOGGER.info("config change: {}", message.get("data"))
-                try:
-                    await load()
-                except Exception:
-                    LOGGER.exception("config reload failed")
+                await _reload_safe("message")
         except asyncio.CancelledError:
             raise
         except Exception:
             LOGGER.exception("config listener error; retrying in {}s", delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.aclose()
+                except Exception:
+                    pass
+
+
+async def _reload_safe(reason: str) -> bool:
+    try:
+        await load()
+        return True
+    except Exception:
+        LOGGER.exception("config reload failed ({})", reason)
+        return False

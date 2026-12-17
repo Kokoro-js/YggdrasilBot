@@ -160,6 +160,8 @@ class Workspaces(Protocol):
 
 Reporter = Callable[[Job], Awaitable[str | None]]
 """Runs the report invocation of a finished job; returns its invocation id."""
+Biller = Callable[[int, int], Awaitable[None]]
+"""Charges relay tokens to a group's daily budget when a job ends without a report."""
 Archiver = Callable[[Job, list[JobEvent]], Awaitable[None]]
 """Stores a settled job for good with its event log (oldest first)."""
 Transcriber = Callable[[str, list[Entry], dict[str, Blob], bool], Awaitable[None]]
@@ -179,9 +181,12 @@ def _default_settings(group_id: int) -> Settings:
 
 
 async def _default_report(job: Job) -> str | None:
-    from yggdrasil.pipeline.report import run_report
+    LOGGER.warning("sandbox job {} finished with no reporter configured", job.id)
+    return None
 
-    return await run_report(job)
+
+async def _default_bill(group_id: int, tokens: int) -> None:
+    del group_id, tokens
 
 
 async def _default_archive(job: Job, events: list[JobEvent]) -> None:
@@ -214,6 +219,7 @@ class JobRunner:
         redis: Callable[[], Redis] = redis_client,
         ops: Callable[[JobBackend], JobOps] = JobOps,
         report: Reporter = _default_report,
+        bill: Biller = _default_bill,
         archive: Archiver = _default_archive,
         transcribe: Transcriber = _default_transcribe,
         settings: Callable[[int], Settings] = _default_settings,
@@ -225,6 +231,7 @@ class JobRunner:
         self._redis = redis
         self._ops = ops
         self._report = report
+        self._bill_tokens = bill
         self._archive = archive
         self._transcribe = transcribe
         self._tool_starts: dict[str, dict[str, float]] = {}  # per job: tool call id -> when its call was made (ms)
@@ -234,6 +241,13 @@ class JobRunner:
         self._clock = clock
         self._wake = asyncio.Event()
         self._inflight: dict[str, asyncio.Task[None]] = {}
+
+    def configure(self, *, report: Reporter | None = None, bill: Biller | None = None) -> None:
+        """Bind upper-layer callbacks (report invocation, daily token billing) at process startup."""
+        if report is not None:
+            self._report = report
+        if bill is not None:
+            self._bill_tokens = bill
 
     def _r(self) -> Redis:
         return self._redis()
@@ -618,7 +632,7 @@ class JobRunner:
         if report is not None:
             # Tracked like an event-triggered reply, so a rolling update's drain waits for it; shielded so the
             # poller's own cancellation at shutdown does not cut a reply half sent.
-            from yggdrasil.bot.inflight import track
+            from yggdrasil.core.inflight import track
 
             await asyncio.shield(track(self._run_report(report)))
 
@@ -783,10 +797,8 @@ class JobRunner:
         """Charge the relay tokens to the group's daily budget when no report invocation carries them."""
         tokens = job.usage.get("input_tokens", 0) + job.usage.get("output_tokens", 0)
         if tokens:
-            from yggdrasil.pipeline import ratelimit
-
             try:
-                await ratelimit.add_tokens(job.group_id, tokens)
+                await self._bill_tokens(job.group_id, tokens)
             except Exception:
                 LOGGER.exception("billing sandbox job {} failed", job.id)
 

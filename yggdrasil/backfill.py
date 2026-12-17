@@ -1,6 +1,7 @@
 """Import recent group history via ``QQ.history`` (throttled)."""
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from sqlalchemy import select, update
@@ -23,8 +24,44 @@ def request_backfill(group_id: int, *, before: datetime | None = None) -> bool:
     task = _running.get(group_id)
     if task and not task.done():
         return False
-    _running[group_id] = asyncio.create_task(backfill(group_id, before=before), name=f"backfill-{group_id}")
+    task = asyncio.create_task(backfill(group_id, before=before), name=f"backfill-{group_id}")
+    task.add_done_callback(_failed)
+    _running[group_id] = task
     return True
+
+
+def _failed(task: asyncio.Task[int]) -> None:
+    """Nobody awaits a backfill: say so when one died, or the gap it was to fill stays unnoticed."""
+    if not task.cancelled() and (error := task.exception()) is not None:
+        LOGGER.opt(exception=error).error("{} failed", task.get_name())
+
+
+async def _stored(group_id: int, page: list[qq_model.Message], self_id: int) -> Callable[[qq_model.Message], bool]:
+    """Tells which of ``page``'s messages are stored already, from the rows sent in the page's own span.
+
+    Only that span is read: a group's whole history does not fit in memory, and a protocol's message ids repeat over
+    time, so an id counts only next to its send time. Ids are protocol-native (Milky seq, OneBot hash): history
+    stored through another protocol (or endpoint) carries other ids, so a message is also matched by sender + send
+    second. Our own sends are stamped locally: allow ±1s.
+    """
+    times = [m.time for m in page]
+    start, end = datetime.fromtimestamp(min(times) - 2, UTC), datetime.fromtimestamp(max(times) + 2, UTC)
+    async with get_session() as session:
+        rows = (
+            await session.execute(
+                select(Message.qq_message_id, Message.user_id, Message.sent_at).where(
+                    Message.group_id == group_id, Message.sent_at.between(start, end)
+                )
+            )
+        ).all()
+    known_ids = {r.qq_message_id for r in rows}
+    known_at = {(r.user_id, int(r.sent_at.timestamp())) for r in rows}
+
+    def stored(m: qq_model.Message) -> bool:
+        drift = (-1, 0, 1) if m.sender.user_id == self_id else (0,)
+        return m.message_id in known_ids or any((m.sender.user_id, m.time + d) in known_at for d in drift)
+
+    return stored
 
 
 async def backfill(group_id: int, *, before: datetime | None = None) -> int:
@@ -38,21 +75,7 @@ async def backfill(group_id: int, *, before: datetime | None = None) -> int:
         LOGGER.warning("backfill {}: no bot connected", group_id)
         return 0
     target = snapshot().settings(group_id).memory.backfill_messages
-    # Message ids are protocol-native (Milky seq, OneBot hash): history stored through another protocol (or endpoint)
-    # carries other ids, so it is also matched by sender + send second. Our own sends are stamped locally: allow ±1s.
-    async with get_session() as session:
-        rows = (
-            await session.execute(
-                select(Message.qq_message_id, Message.user_id, Message.sent_at).where(Message.group_id == group_id)
-            )
-        ).all()
-    known_ids = {r.qq_message_id for r in rows}
-    known_at = {(r.user_id, int(r.sent_at.timestamp())) for r in rows}
-
-    def stored(m: qq_model.Message) -> bool:
-        drift = (-1, 0, 1) if m.sender.user_id == qq.self_id else (0,)
-        return m.message_id in known_ids or any((m.sender.user_id, m.time + d) in known_at for d in drift)
-
+    await WRITER.flush()  # what just arrived live is stored before the first page is compared with the table
     seen: set[int] = set()
     imported = 0
     cursor: int | None = None
@@ -66,6 +89,7 @@ async def backfill(group_id: int, *, before: datetime | None = None) -> int:
         batch = [m for m in history if m.message_id not in seen]
         if not batch:
             break
+        stored = await _stored(group_id, batch, qq.self_id)
         reached_known = False
         for m in batch:
             seen.add(m.message_id)

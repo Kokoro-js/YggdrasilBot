@@ -123,6 +123,43 @@ async def names_in_groups(pairs: Iterable[tuple[int | None, int | None]]) -> dic
         return {(g, u): n for g, u, n in rows.all() if n}
 
 
+async def all_names_in_groups(pairs: Iterable[tuple[int, int]]) -> dict[tuple[int, int], list[str]]:
+    """Every alias per ``(group_id, user_id)``, latest first, in one query."""
+    keys = set(pairs)
+    if not keys:
+        return {}
+    names: dict[tuple[int, int], list[str]] = {}
+    async with get_session() as session:
+        rows = await session.execute(
+            select(UserAlias.group_id, UserAlias.user_id, UserAlias.name)
+            .where(tuple_(UserAlias.group_id, UserAlias.user_id).in_(keys))
+            .order_by(UserAlias.last_seen.desc())
+        )
+        for group_id, user_id, name in rows.all():
+            if name:
+                names.setdefault((group_id, user_id), []).append(name)
+    return names
+
+
+async def known_names(user_ids: Iterable[int]) -> dict[int, list[str]]:
+    """Every name each user was seen under in any group, latest first; users never seen in a group are left out."""
+    ids = set(user_ids)
+    if not ids:
+        return {}
+    names: dict[int, list[str]] = {}
+    async with get_session() as session:
+        rows = await session.execute(
+            select(UserAlias.user_id, UserAlias.name)
+            .where(UserAlias.user_id.in_(ids))
+            .order_by(UserAlias.last_seen.desc())
+        )
+        for user_id, name in rows.all():
+            known = names.setdefault(user_id, [])
+            if name and name not in known:
+                known.append(name)
+    return names
+
+
 async def member_label(group_id: int | None, user_id: int | None) -> str:
     """For human-facing notices: ``名字(QQ)`` when the alias table knows the member, else the bare QQ."""
     if not group_id or not user_id:

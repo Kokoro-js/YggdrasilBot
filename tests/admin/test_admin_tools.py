@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from yggdrasil.admin import common as admin_common
+from yggdrasil import audit
 from yggdrasil.admin import tools_api
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.crypto import decrypt, encrypt
@@ -111,7 +111,7 @@ def fake_db(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         yield _FakeSession(store)
 
     monkeypatch.setattr(tools_api, "get_session", _session)
-    monkeypatch.setattr(admin_common, "get_session", _session)
+    monkeypatch.setattr(audit, "get_session", _session)
     monkeypatch.setattr(APP_CONFIG, "openai_api_key", "")
     return store
 

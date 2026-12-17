@@ -78,6 +78,6 @@ async def decide_event(event_id: int, body: EventDecideIn, actor: Actor) -> Even
         row = await decide_request(event_id, body.approve, actor, body.reason)
     except EventError as e:
         raise conflict(str(e)) from e
-    async with change(actor, "event", "approve" if body.approve else "reject", event_id) as c:
+    async with change(actor, "event", "approve" if body.approve else "reject", event_id, reload=False) as c:
         c.detail = {"kind": row.kind, "status": row.status}
     return _out(row)

@@ -5,38 +5,16 @@ from collections.abc import Callable
 from typing import Any, cast
 
 import grpc
-import httpx
 import pytest
 
+from tests.sandbox.helpers import Executed, FakeChannel
+from tests.sandbox.helpers import direct_workspace as workspace
 from tests.support.agent import run_ctx
 from yggdrasil.agent.tools.sandbox import sh
 from yggdrasil.sandbox import SandboxToolError
 from yggdrasil.sandbox import backend as backend_mod
-from yggdrasil.sandbox.backend import UNKNOWN_OUTCOME, Connection, Endpoint, SandboxdWorkspace, StaticResolver
+from yggdrasil.sandbox.backend import UNKNOWN_OUTCOME
 from yggdrasil.settings import Settings
-
-ENDPOINT = Endpoint(rest_url="http://sandboxd.test", grpc_target="sandboxd.test:9090")
-
-
-class FakeChannel:
-    def __init__(self, ready: bool = True) -> None:
-        self.ready = ready
-        self.waits = 0
-
-    async def channel_ready(self) -> None:
-        self.waits += 1
-        if not self.ready:
-            import asyncio
-
-            await asyncio.Event().wait()
-
-    async def close(self) -> None:
-        return None
-
-
-class Response:
-    def __init__(self, exit_code: int, stdout: bytes = b"") -> None:
-        self.exit_code, self.stdout, self.stderr = exit_code, stdout, b""
 
 
 def unavailable() -> grpc.aio.AioRpcError:
@@ -50,27 +28,18 @@ class FakeStub:
         self.fail = fail
         self.calls: list[list[str]] = []
 
-    async def Execute(self, request: Any, **_: Any) -> Response:
+    async def Execute(self, request: Any, **_: Any) -> Executed:
         argv = list(request.config.command)
         self.calls.append(argv)
         if self.fail(argv):
             raise unavailable()
-        return Response(0)
+        return Executed(0)
 
 
 @pytest.fixture(autouse=True)
 def fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(backend_mod, "_RETRY_DELAYS", (0.0, 0.0))
     monkeypatch.setattr(backend_mod, "_READY_WAIT", 0.01)
-
-
-def workspace(stub: FakeStub, channel: FakeChannel) -> SandboxdWorkspace:
-    http = httpx.AsyncClient(base_url=ENDPOINT.rest_url, transport=httpx.MockTransport(lambda r: httpx.Response(200)))
-    return SandboxdWorkspace(
-        resolver=StaticResolver(ENDPOINT, "ws-1"),
-        token="t",
-        connect=lambda ep: Connection(ep, cast(Any, channel), cast(Any, stub), http),
-    )
 
 
 async def test_once_is_not_resent_after_the_connection_drops() -> None:

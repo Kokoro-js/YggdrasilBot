@@ -14,9 +14,9 @@ from sqlalchemy import select, update
 from tests.support.db import insert_message, purge_groups
 from tests.support.groups import fresh_group
 from tests.support.models import prompt_of, streaming_model
-from yggdrasil.db.models import Message, PipelineState, Topic, TopicMessage
+from yggdrasil.db.models import Message, PipelineState, Topic, TopicMessage, UserProfile
 from yggdrasil.db.session import get_session
-from yggdrasil.memory import glossary, llm, profiles, search, topics
+from yggdrasil.memory import glossary, llm, privacy, profiles, search, topics
 from yggdrasil.memory.topics import archive_closed, consolidate_group
 
 pytestmark = pytest.mark.db
@@ -248,13 +248,8 @@ async def test_profiles_consume_topics_in_close_order(insert: Insert, group_sett
     )
     prompts: list[str] = []
 
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        prompts.append(prompt_of(messages))
-        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, json.dumps({"summary": "群友"}))])
-
     async def run() -> int:
-        with llm.override_models(memory_profile=streaming_model(respond)):
-            return (await profiles.update_group(PROFILE_GROUP))["updated"]
+        return await _profiled(prompts)
 
     assert await run() == 1
     assert "猫" in prompts[-1]
@@ -268,6 +263,86 @@ async def test_profiles_consume_topics_in_close_order(insert: Insert, group_sett
     assert "攀岩" in prompts[-1]
     assert "猫" not in prompts[-1]
     assert await run() == 0
+
+
+async def _profiled(prompts: list[str]) -> int:
+    """Run the profile job for the group; how many profiles it wrote. ``prompts`` gets what the model was shown."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompts.append(prompt_of(messages))
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, json.dumps({"summary": "群友"}))])
+
+    with llm.override_models(memory_profile=streaming_model(respond)):
+        return (await profiles.update_group(PROFILE_GROUP))["updated"]
+
+
+async def test_a_forgotten_profile_is_not_rebuilt_from_what_was_said_before(insert: Insert, group_settings) -> None:
+    # Until v0.10.33 forgetting deleted the row and its watermark with it: the next run read the whole history again.
+    group_settings({PROFILE_GROUP: {"memory": {"profile_min_messages": 2}}})
+    h, m = timedelta(hours=1), timedelta(minutes=1)
+    cat = [
+        await insert(PROFILE_GROUP, 1, "我养了一只猫", ago=4 * h),
+        await insert(PROFILE_GROUP, 1, "猫又打翻水杯", ago=3 * h),
+    ]
+    await _topic(PROFILE_GROUP, cat, closed_ago=30 * m)
+    prompts: list[str] = []
+
+    await privacy.forget_user(PROFILE_GROUP, 1)
+    await _asked_an_hour_ago()
+    assert await _profiled(prompts) == 0
+
+    # A topic that was open when he asked closes later: it holds what he said before and after.
+    mixed = [
+        await insert(PROFILE_GROUP, 1, "我在练攀岩", ago=2 * h),
+        await insert(PROFILE_GROUP, 1, "换了新工作", ago=40 * m),
+        await insert(PROFILE_GROUP, 1, "新公司在上海", ago=35 * m),
+    ]
+    await _topic(PROFILE_GROUP, mixed, closed_ago=10 * m)
+    assert await _profiled(prompts) == 1
+    assert "换了新工作" in prompts[-1]
+    assert "攀岩" not in prompts[-1]
+    assert "猫" not in prompts[-1]
+
+
+async def _asked_an_hour_ago() -> None:
+    """Move the group's ``since`` an hour back, as if the members had asked then."""
+    async with get_session() as session:
+        await session.execute(
+            update(UserProfile)
+            .where(UserProfile.group_id == PROFILE_GROUP, UserProfile.since.is_not(None))
+            .values(since=datetime.now(UTC) - timedelta(hours=1))
+        )
+
+
+async def test_an_opt_out_outlives_a_forgotten_profile_and_coming_back_starts_from_now(
+    insert: Insert, group_settings
+) -> None:
+    group_settings({PROFILE_GROUP: {"memory": {"profile_min_messages": 2}}})
+    h, m = timedelta(hours=1), timedelta(minutes=1)
+    prompts: list[str] = []
+
+    # He opted out and then had the profile deleted (the console's delete, 忘记我, clear_profile): still opted out,
+    # also for what he says afterwards.
+    await privacy.set_opt_out(PROFILE_GROUP, 1, True)
+    await privacy.forget_user(PROFILE_GROUP, 1)
+    await _asked_an_hour_ago()
+    later = [
+        await insert(PROFILE_GROUP, 1, "换了新工作", ago=40 * m),
+        await insert(PROFILE_GROUP, 1, "在上海", ago=35 * m),
+    ]
+    await _topic(PROFILE_GROUP, later, closed_ago=10 * m)
+    assert await _profiled(prompts) == 0
+
+    # Another member opts out and comes back: what she said in between stays out.
+    between = [
+        await insert(PROFILE_GROUP, 2, "我养了一只猫", ago=4 * h),
+        await insert(PROFILE_GROUP, 2, "猫", ago=3 * h),
+    ]
+    await _topic(PROFILE_GROUP, between, closed_ago=30 * m)
+    await privacy.set_opt_out(PROFILE_GROUP, 2, True)
+    await privacy.set_opt_out(PROFILE_GROUP, 2, False)
+    assert await _profiled(prompts) == 0
+    assert prompts == []
 
 
 async def test_glossary_mining_catches_up_past_one_batch(

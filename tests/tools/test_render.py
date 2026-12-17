@@ -13,9 +13,9 @@ from tests.support.agent import run_ctx
 from tests.support.files import colors, png
 from tests.support.routes import Routes
 from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.schema import BotReply, Section
 from yggdrasil.agent.tools.images import MAX_IMAGES, render_html, render_markdown, render_mermaid, reply_images
 from yggdrasil.config import APP_CONFIG
+from yggdrasil.schema import BotReply, Section
 from yggdrasil.settings import Settings
 from yggdrasil.tools import render as renderer
 

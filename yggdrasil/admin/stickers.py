@@ -255,7 +255,7 @@ async def sticker_image(sticker_id: int) -> Response:
 
 @router.post("/{sticker_id}/enabled")
 async def set_sticker_enabled(sticker_id: int, body: StickerEnabledIn, actor: Actor) -> StickerOut:
-    async with change(actor, "sticker", "enable" if body.enabled else "disable", sticker_id) as c:
+    async with change(actor, "sticker", "enable" if body.enabled else "disable", sticker_id, reload=False) as c:
         st = await c.session.get(Sticker, sticker_id)
         if st is None:
             raise not_found("表情包")

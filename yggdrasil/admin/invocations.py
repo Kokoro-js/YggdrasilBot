@@ -11,12 +11,12 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 
 from yggdrasil.admin import transcripts
-from yggdrasil.admin.common import Page, VerdictOut, not_found
-from yggdrasil.agent.schema import BotReply, OpsReply
+from yggdrasil.admin.common import Page, PersonOut, VerdictOut, not_found, people_out
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.db.models import Invocation, ModerationResult
 from yggdrasil.db.session import get_session
 from yggdrasil.people import names_in_groups
+from yggdrasil.schema import BotReply, OpsReply
 from yggdrasil.transcript import store
 from yggdrasil.transcript.schema import Entry, TextPart
 
@@ -120,6 +120,7 @@ def _summary_fields(i: Invocation, names: dict[tuple[int, int], str]) -> dict[st
 async def list_invocations(
     q: str | None = None,
     group_id: int | None = None,
+    user_id: int | None = None,
     handler: str | None = None,
     status: str | None = None,
     limit: int = Query(50, ge=1, le=200),
@@ -130,6 +131,8 @@ async def list_invocations(
         cond.append(Invocation.request_text.ilike(f"%{q}%"))
     if group_id is not None:
         cond.append(Invocation.group_id == group_id)
+    if user_id is not None:
+        cond.append(Invocation.user_id == user_id)
     if handler:
         cond.append(Invocation.handler == handler)
     if status:
@@ -144,6 +147,17 @@ async def list_invocations(
     names = await names_in_groups((i.group_id, i.user_id) for i in rows)
     items = [InvocationSummary(**_summary_fields(i, names)) for i in rows]
     return Page[InvocationSummary](items=items, total=total)
+
+
+@router.get("/callers")
+async def list_callers() -> list[PersonOut]:
+    """Everyone with an invocation, the latest caller first: the options of the list's caller filter."""
+    async with get_session() as s:
+        callers = await s.scalars(
+            select(Invocation.user_id).group_by(Invocation.user_id).order_by(func.max(Invocation.created_at).desc())
+        )
+        user_ids = callers.all()
+    return await people_out(user_ids)
 
 
 @router.get("/{invocation_id}")

@@ -34,6 +34,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { queryClient } from "@/lib/api";
 import { fmtTime, isPlainObject } from "@/lib/format";
 
 function probeToast(p: ProviderProbe) {
@@ -46,7 +47,7 @@ export function ProvidersPage() {
   const [editing, setEditing] = useState<ProviderOut | "new" | null>(null);
   const [modelsOf, setModelsOf] = useState<number | null>(null);
   const modelsProvider = providers.data?.find((p) => p.id === modelsOf);
-  const test = useMutation({ ...testProviderMutation(), onSuccess: probeToast });
+  const test = useMutation({ ...testProviderMutation(), meta: { readOnly: true }, onSuccess: probeToast });
   const refresh = useMutation({ ...refreshProviderModelsMutation(),
       onSuccess: (r) => {
         if (!r.probe.ok) return probeToast(r.probe);
@@ -188,8 +189,19 @@ function ProviderDialog({ provider, onClose }: { provider: ProviderOut | null; o
     enabled: provider?.enabled ?? true,
     api_format: parseApiFormat(provider?.api_format),
   });
+  const [headersValid, setHeadersValid] = useState(true);
   const create = useMutation({ ...createProviderMutation(), onSuccess: onClose });
-  const update = useMutation({ ...updateProviderMutation(), onSuccess: onClose });
+  const update = useMutation({
+    ...updateProviderMutation(),
+    onSuccess: (_data, vars) => {
+      if (vars.path?.provider_id != null) {
+        void queryClient.invalidateQueries({
+          queryKey: getProviderBalanceQueryKey({ path: { provider_id: vars.path.provider_id } }),
+        });
+      }
+      onClose();
+    },
+  });
   const submit = () => {
     const body = { ...form, api_key: form.api_key || null, balance_key: form.balance_key || null };
     if (provider) update.mutate({ path: { provider_id: provider.id }, body });
@@ -203,7 +215,7 @@ function ProviderDialog({ provider, onClose }: { provider: ProviderOut | null; o
       description="OpenAI 兼容的接口地址和凭据；保存后可以在列表里测试连通、拉取模型。"
       onSubmit={submit}
       pending={create.isPending || update.isPending}
-      submitDisabled={!form.name || !form.base_url}
+      submitDisabled={!form.name || !form.base_url || !headersValid}
     >
       <Field label="名称">
         <Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -248,6 +260,7 @@ function ProviderDialog({ provider, onClose }: { provider: ProviderOut | null; o
         <JsonEditor
           rows={3}
           value={form.headers}
+          onValidityChange={setHeadersValid}
           onChange={(v) => isPlainObject(v) && setForm({ ...form, headers: v as Record<string, string> })}
         />
       </Field>

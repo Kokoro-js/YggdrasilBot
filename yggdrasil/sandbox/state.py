@@ -20,6 +20,7 @@ INDEX_KEY_PREFIX = "ygg:sandbox:wsidx:"
 LOCK_KEY_PREFIX = "ygg:sandbox:lock:"
 GROUP_LOCK_KEY_PREFIX = "ygg:sandbox:grouplock:"
 KEEP_KEY_PREFIX = "ygg:sandbox:keep:"
+LEASE_KEY_PREFIX = "ygg:sandbox:leases:"
 RESERVED_PORTS = frozenset({8080, 9090})
 """sandboxd's REST and gRPC ports, never exposed."""
 NAME_MAX = 32
@@ -65,6 +66,11 @@ def group_lock_key(group_id: int) -> str:
 def keep_key(group_id: int, name: str) -> str:
     """Hash of processes the end-of-invocation reap must spare: ``kernel`` -> pid, ``job:<id>`` -> pid."""
     return f"{KEEP_KEY_PREFIX}{group_id}:{name}"
+
+
+def leases_key(group_id: int, name: str) -> str:
+    """Sorted set of active invocation leases (member = lease id, score = expiry epoch, M20)."""
+    return f"{LEASE_KEY_PREFIX}{group_id}:{name}"
 
 
 def valid_name(name: str) -> bool:

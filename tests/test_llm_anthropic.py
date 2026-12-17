@@ -11,9 +11,9 @@ from pydantic_ai.messages import ModelRequest, SystemPromptPart
 from pydantic_ai.settings import ModelSettings, ThinkingLevel
 
 from yggdrasil import runtime
-from yggdrasil.agent.schema import BotReply
 from yggdrasil.llm import registry
 from yggdrasil.runtime import ProviderInfo
+from yggdrasil.schema import BotReply
 
 _MESSAGE = {"id": "m", "type": "message", "role": "assistant", "model": "m", "stop_reason": "end_turn"}
 _REPLY = '{"mode": "silent"}'

@@ -6,13 +6,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, model_validator
-from sqlalchemy import func, select
 
 from yggdrasil.admin.auth import Actor
-from yggdrasil.admin.common import Page, VerdictOut, change, conflict, unavailable
-from yggdrasil.agent.schema import BotReply
+from yggdrasil.admin.common import Page, VerdictOut, conflict
 from yggdrasil.db.models import ReviewItem
-from yggdrasil.db.session import get_session
+from yggdrasil.moderation import review as review_mod
+from yggdrasil.schema import BotReply
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
@@ -69,27 +68,16 @@ async def list_reviews(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> Page[ReviewOut]:
-    cond = [ReviewItem.status == status] if status else []
-    if group_id is not None:
-        cond.append(ReviewItem.group_id == group_id)
-    async with get_session() as s:
-        total = await s.scalar(select(func.count()).select_from(ReviewItem).where(*cond)) or 0
-        rows = await s.scalars(
-            select(ReviewItem).where(*cond).order_by(ReviewItem.id.desc()).limit(limit).offset(offset)
-        )
-        return Page[ReviewOut](items=[_out(r) for r in rows.all()], total=total)
+    rows, total = await review_mod.list_reviews(status=status, group_id=group_id, limit=limit, offset=offset)
+    return Page[ReviewOut](items=[_out(r) for r in rows], total=total)
 
 
 @router.post("/{review_id}/decide")
 async def decide_review(review_id: int, body: DecideIn, actor: Actor) -> ReviewOut:
     try:
-        from yggdrasil.moderation.review import ReviewError, decide
-    except ImportError as e:
-        raise unavailable(f"审核模块不可用: {e}") from e
-    try:
-        item = await decide(review_id, body.action, actor, edited_text=body.text if body.action == "edit" else None)
-    except ReviewError as e:
+        item = await review_mod.decide(
+            review_id, body.action, actor, edited_text=body.text if body.action == "edit" else None
+        )
+    except review_mod.ReviewError as e:
         raise conflict(str(e)) from e
-    async with change(actor, "review", body.action, review_id) as c:
-        c.detail = {"status": item.status, "edited": body.action == "edit"}
     return _out(item)

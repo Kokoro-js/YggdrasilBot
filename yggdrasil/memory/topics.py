@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
-from pydantic_ai.exceptions import IncompleteToolCall
+from pydantic_ai.exceptions import IncompleteToolCall, UnexpectedModelBehavior
 from sqlalchemy import ColumnElement, and_, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -368,12 +368,14 @@ async def consolidate_group(group_id: int, *, now: datetime | None = None) -> di
         while windows < MAX_WINDOWS_PER_RUN:
             try:
                 done = await _segment_window(group_id, force, limit)
-            except IncompleteToolCall:
-                # Too many messages for the output limit: an unhandled failure would retry the same window forever.
+            except (IncompleteToolCall, UnexpectedModelBehavior):
+                # M26: handle both truncated tool calls and prompted-output truncation/retry exhaustion.
                 if limit <= MIN_WINDOW_MESSAGES:
                     raise
                 limit = max(MIN_WINDOW_MESSAGES, limit // 2)
-                LOGGER.warning("group {}: topic ops hit the output limit; retrying with {} messages", group_id, limit)
+                LOGGER.warning(
+                    "group {}: topic ops hit output limit/invalid output; retrying with {} messages", group_id, limit
+                )
                 continue
             if done is None:
                 break

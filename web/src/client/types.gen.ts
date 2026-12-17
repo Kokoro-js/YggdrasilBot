@@ -165,6 +165,68 @@ export type BalanceOut = {
 };
 
 /**
+ * BanIn
+ */
+export type BanIn = {
+    /**
+     * User Id
+     *
+     * 被封禁的 QQ 号
+     */
+    user_id: number;
+    /**
+     * Group Id
+     *
+     * 只在这个群封禁；不填是所有群和私聊
+     */
+    group_id?: number | null;
+    /**
+     * Minutes
+     *
+     * 从现在起封禁多少分钟
+     */
+    minutes: number;
+    /**
+     * Reason
+     */
+    reason?: string;
+};
+
+/**
+ * BanOut
+ */
+export type BanOut = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * User Id
+     */
+    user_id: number;
+    /**
+     * Group Id
+     */
+    group_id: number | null;
+    /**
+     * Until
+     */
+    until: string;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Created By
+     */
+    created_by: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
  * BotOut
  */
 export type BotOut = {
@@ -2007,6 +2069,22 @@ export type PageWorkspaceOut = {
 };
 
 /**
+ * PersonOut
+ *
+ * A QQ user offered as a filter option.
+ */
+export type PersonOut = {
+    /**
+     * User Id
+     */
+    user_id: number;
+    /**
+     * Names
+     */
+    names: Array<string>;
+};
+
+/**
  * PipelineOut
  */
 export type PipelineOut = {
@@ -2085,6 +2163,12 @@ export type ProfileDetail = {
      */
     display_name: string;
     /**
+     * Former Names
+     *
+     * 在本群用过的其他群名片、昵称，最新的在前
+     */
+    former_names: Array<string>;
+    /**
      * Summary
      */
     summary: string;
@@ -2126,6 +2210,12 @@ export type ProfileOut = {
      * Display Name
      */
     display_name: string;
+    /**
+     * Former Names
+     *
+     * 在本群用过的其他群名片、昵称，最新的在前
+     */
+    former_names: Array<string>;
     /**
      * Summary
      */
@@ -3583,6 +3673,12 @@ export type TopicOut = {
      * Participants
      */
     participants: Array<number>;
+    /**
+     * Participant Names
+     *
+     * participants 各人在本群最新的群名片或昵称，顺序相同；没见过的为空串
+     */
+    participant_names: Array<string>;
     /**
      * Start At
      */
@@ -5571,6 +5667,79 @@ export type RemoveAdminResponses = {
 
 export type RemoveAdminResponse = RemoveAdminResponses[keyof RemoveAdminResponses];
 
+export type ListBansData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/bans';
+};
+
+export type ListBansResponses = {
+    /**
+     * Response List Bans
+     *
+     * Successful Response
+     */
+    200: Array<BanOut>;
+};
+
+export type ListBansResponse = ListBansResponses[keyof ListBansResponses];
+
+export type CreateBanData = {
+    body: BanIn;
+    path?: never;
+    query?: never;
+    url: '/bans';
+};
+
+export type CreateBanErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateBanError = CreateBanErrors[keyof CreateBanErrors];
+
+export type CreateBanResponses = {
+    /**
+     * Successful Response
+     */
+    200: BanOut;
+};
+
+export type CreateBanResponse = CreateBanResponses[keyof CreateBanResponses];
+
+export type DeleteBanData = {
+    body?: never;
+    path: {
+        /**
+         * Ban Id
+         */
+        ban_id: number;
+    };
+    query?: never;
+    url: '/bans/{ban_id}';
+};
+
+export type DeleteBanErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteBanError = DeleteBanErrors[keyof DeleteBanErrors];
+
+export type DeleteBanResponses = {
+    /**
+     * Successful Response
+     */
+    200: Ok;
+};
+
+export type DeleteBanResponse = DeleteBanResponses[keyof DeleteBanResponses];
+
 export type ListReviewsData = {
     body?: never;
     path?: never;
@@ -5870,6 +6039,38 @@ export type ListTopicsResponses = {
 };
 
 export type ListTopicsResponse = ListTopicsResponses[keyof ListTopicsResponses];
+
+export type ListTopicParticipantsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Group Id
+         */
+        group_id?: number | null;
+    };
+    url: '/memory/topics/participants';
+};
+
+export type ListTopicParticipantsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListTopicParticipantsError = ListTopicParticipantsErrors[keyof ListTopicParticipantsErrors];
+
+export type ListTopicParticipantsResponses = {
+    /**
+     * Response List Topic Participants
+     *
+     * Successful Response
+     */
+    200: Array<PersonOut>;
+};
+
+export type ListTopicParticipantsResponse = ListTopicParticipantsResponses[keyof ListTopicParticipantsResponses];
 
 export type ArchiveTopicData = {
     body: ArchiveIn;
@@ -6393,6 +6594,10 @@ export type ListInvocationsData = {
          */
         group_id?: number | null;
         /**
+         * User Id
+         */
+        user_id?: number | null;
+        /**
          * Handler
          */
         handler?: string | null;
@@ -6429,6 +6634,24 @@ export type ListInvocationsResponses = {
 };
 
 export type ListInvocationsResponse = ListInvocationsResponses[keyof ListInvocationsResponses];
+
+export type ListCallersData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/invocations/callers';
+};
+
+export type ListCallersResponses = {
+    /**
+     * Response List Callers
+     *
+     * Successful Response
+     */
+    200: Array<PersonOut>;
+};
+
+export type ListCallersResponse = ListCallersResponses[keyof ListCallersResponses];
 
 export type GetInvocationData = {
     body?: never;

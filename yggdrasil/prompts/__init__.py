@@ -4,17 +4,24 @@
 default file. Templates are Jinja2; unknown variables render empty so an edited
 prompt referencing a removed variable degrades instead of failing. ``parse`` and
 ``compile_template`` take a template body as text (the dashboard's prompt editor).
+
+A body can come from the console or from a preview request, so templates run in Jinja's sandbox: one that reaches
+for Python internals (``{{ x.__class__ }}``) raises ``SecurityError``, a ``TemplateError``, instead of running code in
+this process.
 """
 
 from functools import cache
 from pathlib import Path
 
-from jinja2 import Environment, Template, nodes
+from jinja2 import Template, nodes
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from yggdrasil.runtime import snapshot
 
 _DIR = Path(__file__).parent
-_env = Environment(autoescape=False, keep_trailing_newline=False, trim_blocks=True, lstrip_blocks=True)
+_env = ImmutableSandboxedEnvironment(
+    autoescape=False, keep_trailing_newline=False, trim_blocks=True, lstrip_blocks=True
+)
 
 
 def default_keys() -> list[str]:

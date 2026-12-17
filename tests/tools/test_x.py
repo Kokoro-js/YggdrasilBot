@@ -5,7 +5,7 @@ import pytest
 
 from tests.support.routes import Routes
 from yggdrasil.agent.deps import Handle
-from yggdrasil.agent.media import media_bytes
+from yggdrasil.media import media_bytes
 from yggdrasil.runtime import SearchProviderInfo
 from yggdrasil.tools import x
 from yggdrasil.tools.errors import ToolError

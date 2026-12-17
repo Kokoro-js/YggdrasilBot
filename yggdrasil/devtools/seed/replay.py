@@ -21,7 +21,6 @@ from pydantic_ai.usage import RequestUsage
 from sqlalchemy import update
 
 from yggdrasil.agent.context import build_context
-from yggdrasil.agent.schema import BotReply, OpsReply
 from yggdrasil.db.models import Invocation, Message, ModerationResult, Transcript
 from yggdrasil.db.session import get_session
 from yggdrasil.devtools.seed.chat import Chat, bot_message, sender_label, text_segment
@@ -30,10 +29,12 @@ from yggdrasil.devtools.seed.scenarios import SAFE, MsgId, Run, Turn, verdict_re
 from yggdrasil.devtools.seed.tools import CHAT_TOOLS, OPS_TOOLS, SeedDeps
 from yggdrasil.memory import search
 from yggdrasil.memory.search import MessageView
+from yggdrasil.ops import panel
 from yggdrasil.people import self_label
 from yggdrasil.prompts import render
 from yggdrasil.qq import model as qq
 from yggdrasil.sandbox.job_model import Job
+from yggdrasil.schema import BotReply, OpsReply
 from yggdrasil.settings import Settings
 from yggdrasil.transcript import store
 from yggdrasil.transcript.capture import TranscriptRecorder
@@ -147,7 +148,18 @@ async def _prompt(run: Run, chat: Chat | None, trigger: Message | None, notes: T
             asker = QQMessage(user_id=run.user_id, sender_name=MEMBERS[run.user_id], segments=[text_segment(text)])
         notes.context = QQContextDisplay(trigger=asker, blocks=["请求"])
         instructions = render(
-            "ops_system", where=where, in_group=run.group_id is not None, protocol="milky", nonce=nonce
+            "ops_system",
+            where=where,
+            in_group=run.group_id is not None,
+            nonce=nonce,
+            rules=render(
+                "ops_rules",
+                chat=False,
+                in_group=run.group_id is not None,
+                protocol="milky",
+                nonce=nonce,
+                api_areas=panel.areas(),
+            ),
         )
         return (
             instructions,

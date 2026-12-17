@@ -10,8 +10,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Literal
 
-from yggdrasil.agent.schema import BotReply
 from yggdrasil.core.log import LOGGER
+from yggdrasil.delivery import private
 from yggdrasil.delivery.send import (
     SEND_IMAGE_TIMEOUT_S,
     MessageDropped,
@@ -25,6 +25,7 @@ from yggdrasil.qq import segments as seg
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import Dropped, Node, QQError, Sent, Unconfirmed
 from yggdrasil.qq.segments import ForwardNodeData, Segment
+from yggdrasil.schema import BotReply
 from yggdrasil.settings import InteractionSettings
 
 # Code is kept verbatim (only its fences and backticks go): emphasis rules would eat ``__init__`` or ``*args``.
@@ -39,7 +40,7 @@ _MD_BULLET = re.compile(r"^(\s*)[*+]\s+", re.MULTILINE)
 _CODE_SLOT = re.compile("\x00(\\d+)\x00")
 # First line of the metadata node; expand_forward also uses it to skip that node in forwards stored before it was
 # left out of our records.
-META_TITLE = "⚙ 元数据"
+# Matches leading markdown headings / bullets left in metadata parsing.
 
 
 def strip_markdown(text: str) -> str:
@@ -351,6 +352,7 @@ async def send_forward(
     )
     if isinstance(outcome, Sent):
         if group_id is None:
+            await private.keep(user_id, reply_text(reply, cfg), is_self=True, message_id=outcome.message_id)
             return outcome.message_id
         forward_id = outcome.forward_id or await _sent_forward_id(qq, group_id, user_id, outcome.message_id)
         await _record_forward(group_id, self_id, nickname, outcome.message_id, forward_id, title, nodes, meta_text)
@@ -364,6 +366,7 @@ async def send_forward(
         LOGGER.warning("forward to {} failed, sending the answer as text: {}", target, outcome)
     elif group_id is None:
         LOGGER.warning("forward to {} was not confirmed ({}); counting it as sent", target, outcome)
+        await private.keep(user_id, reply_text(reply, cfg), is_self=True)
         return None
     else:
         match await _find_own_forward(qq, group_id, self_id, started, nodes):
