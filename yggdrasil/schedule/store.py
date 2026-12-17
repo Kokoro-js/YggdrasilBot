@@ -8,11 +8,11 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import ColumnElement, func, select, text, update
 
-from yggdrasil.agent.permissions import Role
 from yggdrasil.db.models import ScheduledTask
 from yggdrasil.db.session import get_session
 from yggdrasil.tools.errors import ToolError
 
+type Role = Literal["member", "admin", "owner", "superuser"]
 type TaskMode = Literal["remind", "followup"]
 type TaskStatus = Literal["pending", "running", "done", "cancelled", "expired", "failed"]
 

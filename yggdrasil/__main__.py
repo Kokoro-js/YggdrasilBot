@@ -209,12 +209,14 @@ def main() -> None:
         from yggdrasil.ingest.writer import WRITER
         from yggdrasil.moderation.review import expire_loop
         from yggdrasil.pipeline import ratelimit
+        from yggdrasil.pipeline.followup import run_followup
         from yggdrasil.pipeline.report import run_report
         from yggdrasil.readiness import wait_for_dependencies
         from yggdrasil.relay.server import start_relay
         from yggdrasil.sandbox import manager
         from yggdrasil.sandbox.jobs import runner
         from yggdrasil.schedule import recover_stale as recover_stale_schedules
+        from yggdrasil.schedule.runner import configure as configure_schedule
         from yggdrasil.schedule.runner import run_forever as schedule_forever
         from yggdrasil.seed import seed_defaults
         from yggdrasil.stickers import collect as sticker_collect
@@ -231,6 +233,7 @@ def main() -> None:
         WRITER.register_hook(sticker_collect.ingest_hook)
         register_bridge()
         runner().configure(report=run_report, bill=ratelimit.add_tokens)
+        configure_schedule(followup=run_followup)
         Agent.instrument_all(
             InstrumentationSettings(
                 include_content=snap.settings().privacy.capture_llm_content, include_binary_content=False
