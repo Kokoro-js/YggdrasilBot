@@ -308,6 +308,14 @@ def test_build_followup_prompt_sanitizes_nonce() -> None:
     assert "T42" in prompt
 
 
+def test_ops_panel_exposes_scheduled_tasks_area() -> None:
+    from yggdrasil.ops import panel
+
+    assert "scheduled-tasks" in panel.areas()
+    calls = {entry["call"] for entry in panel.reference("scheduled-tasks")}
+    assert calls == {"GET /scheduled-tasks", "POST /scheduled-tasks/{task_id}/cancel"}
+
+
 # --------------------------------------------------------------------------- Postgres integration tests
 
 

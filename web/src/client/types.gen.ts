@@ -2013,6 +2013,20 @@ export type PageReviewOut = {
 };
 
 /**
+ * Page[ScheduledTaskOut]
+ */
+export type PageScheduledTaskOut = {
+    /**
+     * Items
+     */
+    items: Array<ScheduledTaskOut>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * Page[StickerDropOut]
  */
 export type PageStickerDropOut = {
@@ -2798,6 +2812,88 @@ export type RouteOut = {
      * Updated At
      */
     updated_at: string;
+};
+
+/**
+ * ScheduledTaskOut
+ */
+export type ScheduledTaskOut = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Group Id
+     */
+    group_id: number | null;
+    /**
+     * User Id
+     */
+    user_id: number;
+    /**
+     * Trigger Qq Message Id
+     */
+    trigger_qq_message_id: number | null;
+    /**
+     * Mode
+     */
+    mode: 'remind' | 'followup';
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Prompt
+     */
+    prompt: string;
+    /**
+     * Fire At
+     */
+    fire_at: string;
+    /**
+     * Next Attempt At
+     */
+    next_attempt_at: string;
+    /**
+     * Attempts
+     */
+    attempts: number;
+    /**
+     * Status
+     */
+    status: 'pending' | 'running' | 'done' | 'cancelled' | 'expired' | 'failed';
+    /**
+     * Created Invocation Id
+     */
+    created_invocation_id: string | null;
+    /**
+     * Fired Invocation Id
+     */
+    fired_invocation_id: string | null;
+    /**
+     * Claimed At
+     */
+    claimed_at: string | null;
+    /**
+     * Fired At
+     */
+    fired_at: string | null;
+    /**
+     * Cancelled At
+     */
+    cancelled_at: string | null;
+    /**
+     * Cancelled By
+     */
+    cancelled_by: string | null;
+    /**
+     * Error
+     */
+    error: string | null;
 };
 
 export type SearchKind = 'searxng' | 'exa' | 'deepseek' | 'gemini' | 'x' | 'grok';
@@ -6712,6 +6808,86 @@ export type GetInvocationTranscriptResponses = {
 };
 
 export type GetInvocationTranscriptResponse = GetInvocationTranscriptResponses[keyof GetInvocationTranscriptResponses];
+
+export type ListScheduledTasksData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: 'pending' | 'running' | 'done' | 'cancelled' | 'expired' | 'failed' | null;
+        /**
+         * Mode
+         */
+        mode?: 'remind' | 'followup' | null;
+        /**
+         * Group Id
+         */
+        group_id?: number | null;
+        /**
+         * User Id
+         */
+        user_id?: number | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/scheduled-tasks';
+};
+
+export type ListScheduledTasksErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListScheduledTasksError = ListScheduledTasksErrors[keyof ListScheduledTasksErrors];
+
+export type ListScheduledTasksResponses = {
+    /**
+     * Successful Response
+     */
+    200: PageScheduledTaskOut;
+};
+
+export type ListScheduledTasksResponse = ListScheduledTasksResponses[keyof ListScheduledTasksResponses];
+
+export type CancelScheduledTaskData = {
+    body?: never;
+    path: {
+        /**
+         * Task Id
+         */
+        task_id: number;
+    };
+    query?: never;
+    url: '/scheduled-tasks/{task_id}/cancel';
+};
+
+export type CancelScheduledTaskErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CancelScheduledTaskError = CancelScheduledTaskErrors[keyof CancelScheduledTaskErrors];
+
+export type CancelScheduledTaskResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScheduledTaskOut;
+};
+
+export type CancelScheduledTaskResponse = CancelScheduledTaskResponses[keyof CancelScheduledTaskResponses];
 
 export type ListStickersData = {
     body?: never;

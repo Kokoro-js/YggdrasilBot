@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fmtTime } from "@/lib/format";
+import { ScheduledTasks } from "@/pages/scheduled-tasks";
 import { StickerDrops } from "@/pages/sticker-drops";
 
 const STATUSES = [
@@ -65,15 +66,19 @@ export function InvocationsPage() {
     <div>
       <PageHeader
         title="调用记录"
-        description="每次触发的完整记录：点开看完整对话，trace 链接打开 Grafana Tempo。表情包页签是每次挑表情包的判断。"
+        description="每次触发的完整记录：点开看完整对话，trace 链接打开 Grafana Tempo。表情包页签是每次挑表情包的判断，定时任务页签可查看排队中与历史的提醒/跟进。"
       />
       <Tabs defaultValue="runs">
         <TabsList>
           <TabsTrigger value="runs">对话与指令</TabsTrigger>
+          <TabsTrigger value="scheduled">定时任务</TabsTrigger>
           <TabsTrigger value="stickers">表情包</TabsTrigger>
         </TabsList>
         <TabsContent value="runs">
           <Runs />
+        </TabsContent>
+        <TabsContent value="scheduled">
+          <ScheduledTasks />
         </TabsContent>
         <TabsContent value="stickers">
           <StickerDrops />
