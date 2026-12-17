@@ -251,6 +251,7 @@ def main() -> None:
         from yggdrasil.ingest.writer import WRITER
         from yggdrasil.relay.server import stop_relay
         from yggdrasil.sandbox.jobs import runner
+        from yggdrasil.tools.net import close_shared_clients
 
         await stop_relay()
         for task in _tasks:
@@ -259,6 +260,7 @@ def main() -> None:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         await runner().aclose()  # in-flight job visits; the jobs keep running and are resumed on restart
+        await close_shared_clients()
         try:
             await WRITER.flush()
         except Exception:

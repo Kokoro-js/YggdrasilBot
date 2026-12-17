@@ -87,3 +87,25 @@ def test_outbound_client_configures_proxy_for_public_and_direct_for_local(snapsh
     assert isinstance(pub_transport._pool, httpcore.AsyncHTTPProxy)  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
     assert isinstance(loc_transport._pool, httpcore.AsyncConnectionPool)  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
     assert not isinstance(loc_transport._pool, httpcore.AsyncHTTPProxy)  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+
+
+async def test_shared_outbound_client_reuses_per_proxy_and_closes(snapshot) -> None:
+    snapshot(global_settings_doc={"tools": {"web_proxy": "http://127.0.0.1:7890"}})
+    try:
+        pub1 = net.shared_outbound_client(target_url="https://api.exa.ai/search")
+        pub2 = net.shared_outbound_client(target_url="https://api.deepseek.com/v1/tools/search")
+        loc1 = net.shared_outbound_client(target_url="http://searxng:8080/search")
+        loc2 = net.shared_outbound_client(target_url="http://127.0.0.1:8080/search")
+        assert pub1 is pub2
+        assert loc1 is loc2
+        assert pub1 is not loc1
+
+        # Changing the configured proxy returns a distinct pooled client immediately.
+        snapshot(global_settings_doc={"tools": {"web_proxy": "http://127.0.0.1:7891"}})
+        pub3 = net.shared_outbound_client(target_url="https://api.exa.ai/search")
+        assert pub3 is not pub1
+    finally:
+        await net.close_shared_clients()
+    assert pub1.is_closed
+    assert loc1.is_closed
+    assert pub3.is_closed

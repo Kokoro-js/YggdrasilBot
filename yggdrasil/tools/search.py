@@ -19,7 +19,7 @@ from yggdrasil.core.telemetry import TRACER
 from yggdrasil.kv import redis_client
 from yggdrasil.runtime import SearchProviderInfo
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.net import outbound_client
+from yggdrasil.tools.net import shared_outbound_client
 
 WEB_KINDS = ("searxng", "exa", "deepseek", "gemini")
 KINDS = (*WEB_KINDS, "x", "grok")
@@ -137,8 +137,8 @@ async def search_with(
     try:
         if client is None:
             provider_proxy = str(p.params.get("proxy") or "").strip() or None
-            async with outbound_client(target_url=str(request.url), proxy=provider_proxy) as own:
-                response = await own.send(request)
+            own = shared_outbound_client(target_url=str(request.url), proxy=provider_proxy)
+            response = await own.send(request)
         else:
             response = await client.send(request)
     except httpx.HTTPError as e:
@@ -518,12 +518,12 @@ async def _gemini_hits(
         hits = await _send_and_parse(client)
         return await _resolve_grounding_urls(hits, client, n)
 
-    async with outbound_client(target_url=str(request.url), proxy=provider_proxy) as api_client:
-        hits = await _send_and_parse(api_client)
+    api_client = shared_outbound_client(target_url=str(request.url), proxy=provider_proxy)
+    hits = await _send_and_parse(api_client)
     if not any(_is_grounding_redirect(h.url) for h in hits):
         return hits[:n]
-    async with outbound_client(target_url=f"https://{_GEMINI_REDIRECT_HOST}/", proxy=provider_proxy) as redirect_client:
-        return await _resolve_grounding_urls(hits, redirect_client, n)
+    redirect_client = shared_outbound_client(target_url=f"https://{_GEMINI_REDIRECT_HOST}/", proxy=provider_proxy)
+    return await _resolve_grounding_urls(hits, redirect_client, n)
 
 
 # --- helpers -----------------------------------------------------------------
