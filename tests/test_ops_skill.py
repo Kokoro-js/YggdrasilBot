@@ -77,19 +77,22 @@ async def _banned() -> list[int]:
 
 
 def test_only_a_superusers_chat_run_can_load_it() -> None:
-    assert skill_names(Settings(), "chat", GROUP, superuser=True) == ["ops"]
-    assert skill_names(Settings(), "chat", GROUP) == []
-    assert skill_names(Settings(), "chat", None, superuser=True) == ["ops"]  # his private chat
-    assert skill_names(Settings(), "chat", None) == []
+    assert "ops" in skill_names(Settings(), "chat", GROUP, superuser=True)
+    assert "ops" not in skill_names(Settings(), "chat", GROUP)
+    assert "ops" in skill_names(Settings(), "chat", None, superuser=True)  # his private chat
+    assert "ops" not in skill_names(Settings(), "chat", None)
     assert skill_names(Settings(), "tldr", GROUP, superuser=True) == []
 
 
 def test_its_tools_share_no_name_with_what_a_chat_run_already_has() -> None:
+    from yggdrasil.agent.skills import schedule as schedule_skill
+
     # Two tools of one name fail the whole run when the agent is built.
     ours = {tool.name for tool in chat_tools()}
     actions = {tool.name for tool in action_tools(Settings())}
     theirs = {*ALL_TOOLS, *actions, *sandbox_tools.suite().names, "load_capability"}
     theirs |= {tool.name for skill in SKILLS.values() for tool in skill.tools()}
+    theirs |= {tool.name for tool in schedule_skill.tools()}
     assert not ours & theirs
 
 

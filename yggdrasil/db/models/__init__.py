@@ -33,6 +33,7 @@ from yggdrasil.db.models.ops import (
     ModerationResult,
     ReviewItem,
     SandboxJob,
+    ScheduledTask,
     Transcript,
     TranscriptBlob,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "Provider",
     "ReviewItem",
     "SandboxJob",
+    "ScheduledTask",
     "SearchProvider",
     "SettingsDoc",
     "Sticker",

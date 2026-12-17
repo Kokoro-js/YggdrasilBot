@@ -45,6 +45,7 @@ SANDBOX = "sandbox"
 _HANDLER_EXCLUDED: dict[str, frozenset[str]] = {
     "chat": frozenset({"recent_chat"}),
     "tldr": frozenset({"get_profile", "generate_image", "check_provenance", SANDBOX}),
+    "followup": frozenset({"generate_image", "check_provenance", SANDBOX}),
 }
 
 

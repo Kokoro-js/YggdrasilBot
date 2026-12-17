@@ -124,6 +124,44 @@ class Feedback(Base):
     handled_at: Mapped[datetime | None]
 
 
+class ScheduledTask(Base):
+    """One-shot scheduled reminder or delayed AI follow-up (``yggdrasil.schedule``). Shown as T<id>."""
+
+    __tablename__ = "scheduled_tasks"
+    __table_args__ = (
+        Index("ix_scheduled_tasks_pending_due", "next_attempt_at", postgresql_where=text("status = 'pending'")),
+        Index(
+            "ix_scheduled_tasks_active_scope",
+            "group_id",
+            "user_id",
+            postgresql_where=text("status IN ('pending', 'running')"),
+        ),
+        Index("ix_scheduled_tasks_running_claimed", "claimed_at", postgresql_where=text("status = 'running'")),
+        Index("ix_scheduled_tasks_created", text("created_at DESC")),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)  # shown as T<id>
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    group_id: Mapped[int | None]  # None: superuser private chat
+    user_id: Mapped[int]
+    trigger_qq_message_id: Mapped[int | None]
+    mode: Mapped[str] = mapped_column(Text)  # remind | followup
+    title: Mapped[str] = mapped_column(Text)
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    fire_at: Mapped[datetime]
+    next_attempt_at: Mapped[datetime]
+    attempts: Mapped[int] = mapped_column(default=0)
+    # pending | running | done | cancelled | expired | failed
+    status: Mapped[str] = mapped_column(Text, default="pending")
+    created_invocation_id: Mapped[UUID | None] = mapped_column(ForeignKey("invocations.id", ondelete="SET NULL"))
+    fired_invocation_id: Mapped[UUID | None] = mapped_column(ForeignKey("invocations.id", ondelete="SET NULL"))
+    claimed_at: Mapped[datetime | None]
+    fired_at: Mapped[datetime | None]
+    cancelled_at: Mapped[datetime | None]
+    cancelled_by: Mapped[str | None] = mapped_column(Text)  # qq:<uid> | system
+    error: Mapped[str | None] = mapped_column(Text)
+
+
 class BotEvent(Base):
     """A non-message QQ event worth keeping: requests (with their decision) and notices about
     the bot itself or members of enabled groups. Shown as E<id>."""

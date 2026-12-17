@@ -285,6 +285,7 @@ class Invocator:
             notes=self.notes,
             # In their private chat every word is the superuser's own and to the bot: calls run as in an ops run.
             ops=OpsState(quoted=quoted, held=held, ask_first=self.group_id is not None) if managing else None,
+            speaker_role=self.role,
         )
         if self.notes.full:
             self.notes.context = ctx.display

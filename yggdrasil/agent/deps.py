@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from yggdrasil.agent.permissions import Role
 from yggdrasil.media.handles import Handle, Handles
 from yggdrasil.qq.client import QQ
 from yggdrasil.settings import Settings
@@ -29,6 +30,7 @@ class RunIdentity:
     trigger_message_id: int | None
     invocation_id: str | None
     settings: Settings
+    speaker_role: Role = "member"
 
 
 @dataclass(slots=True)
@@ -102,6 +104,7 @@ class Deps:
     text_only: bool = False
     bridge: "RunBridge | None" = None  # the run's tool bridge token, issued by its first sh / py call (agent.bridge)
     ops: OpsState | None = None  # management-tool state (ops runs and superuser chat runs)
+    speaker_role: Role = "member"  # requester's role (member / admin / owner / superuser)
 
     @property
     def actor(self) -> str:
@@ -118,6 +121,7 @@ class Deps:
             trigger_message_id=self.trigger_message_id,
             invocation_id=self.invocation_id,
             settings=self.settings,
+            speaker_role=self.speaker_role,
         )
 
     @property

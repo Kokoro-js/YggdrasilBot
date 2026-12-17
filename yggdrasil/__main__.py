@@ -26,11 +26,13 @@ async def _gauge_loop() -> None:
     from yggdrasil.db.session import engine
     from yggdrasil.moderation.review import refresh_pending
     from yggdrasil.runtime import snapshot
+    from yggdrasil.schedule import pending_count as schedule_pending_count
 
     while True:
         try:
             pending = await refresh_pending()
             _gauges["review"] = [(pending, {})]
+            _gauges["schedule_pending"] = [(float(await schedule_pending_count()), {})]
             async with engine().connect() as conn:
                 _gauges["runway"] = [(await months_of_runway(conn), {})]
                 lag = []
@@ -115,6 +117,7 @@ def _register_gauges() -> None:
     observe_gauge("ygg.memory.lag", "{message}", lambda: _gauges.get("lag", []))
     observe_gauge("ygg.sandbox.workspaces", "{workspace}", lambda: _gauges.get("sandbox_workspaces", []))
     observe_gauge("ygg.sandbox.links", "{link}", lambda: _gauges.get("sandbox_links", []))
+    observe_gauge("ygg.schedule.pending", "{task}", lambda: _gauges.get("schedule_pending", []))
 
 
 def _health_routes(app: FastAPI) -> None:
@@ -211,6 +214,8 @@ def main() -> None:
         from yggdrasil.relay.server import start_relay
         from yggdrasil.sandbox import manager
         from yggdrasil.sandbox.jobs import runner
+        from yggdrasil.schedule import recover_stale as recover_stale_schedules
+        from yggdrasil.schedule.runner import run_forever as schedule_forever
         from yggdrasil.seed import seed_defaults
         from yggdrasil.stickers import collect as sticker_collect
         from yggdrasil.stickers.drop import deliver_forever
@@ -220,6 +225,8 @@ def main() -> None:
         await seed_defaults()
         if stale := await fail_stale_running():
             LOGGER.warning("marked {} orphaned running invocation(s) as failed", stale)
+        if stale_sched := await recover_stale_schedules():
+            LOGGER.warning("marked {} orphaned running scheduled task(s) as failed", stale_sched)
         snap = await runtime.load()
         WRITER.register_hook(sticker_collect.ingest_hook)
         register_bridge()
@@ -237,6 +244,7 @@ def main() -> None:
                 ("review-expiry", expire_loop()),
                 ("gauges", _gauge_loop()),
                 ("sticker-drop", deliver_forever()),
+                ("scheduler", schedule_forever()),
             )
         )
         if manager().configured:

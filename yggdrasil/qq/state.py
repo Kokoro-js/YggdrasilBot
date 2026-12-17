@@ -25,7 +25,7 @@ last_group_message: dict[int, int] = {}
 
 
 def should_quote(group_id: int | None, trigger_message_id: int, mode: str) -> bool:
-    if group_id is None or mode == "never":
+    if group_id is None or trigger_message_id <= 0 or mode == "never":
         return False
     if mode == "always":
         return True

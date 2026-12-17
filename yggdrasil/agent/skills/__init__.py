@@ -20,11 +20,12 @@ from pydantic_ai import Tool
 from pydantic_ai.capabilities import AbstractCapability, Capability
 
 from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.skills import draw, memory, qq
+from yggdrasil.agent.skills import draw, memory, qq, schedule
 from yggdrasil.runtime import CustomSkillInfo, snapshot
 from yggdrasil.settings import Settings
 
 OPS_SKILL_ID = "ops"
+SCHEDULE_SKILL_ID = schedule.ID
 
 
 class Skill(NamedTuple):
@@ -50,8 +51,15 @@ def custom_capability(skill: CustomSkillInfo) -> Capability[Deps]:
     )
 
 
-def skill_names(settings: Settings, handler: str, group_id: int | None, *, superuser: bool = False) -> list[str]:
-    """Resolve active built-in, ops (for superusers in chat), and custom skill IDs for a run."""
+def skill_names(
+    settings: Settings,
+    handler: str,
+    group_id: int | None,
+    *,
+    superuser: bool = False,
+    allow_schedule: bool = True,
+) -> list[str]:
+    """Resolve active built-in, schedule, ops (for superusers in chat), and custom skill IDs for a run."""
     configured = list(dict.fromkeys(settings.tools.skills))
     configured_set = set(configured)
     names: list[str] = []
@@ -59,6 +67,8 @@ def skill_names(settings: Settings, handler: str, group_id: int | None, *, super
     if handler == "chat":
         if group_id is not None:
             names.extend(name for name in configured if name in SKILLS)
+        if allow_schedule and settings.tools.schedule:
+            names.append(SCHEDULE_SKILL_ID)
         if superuser:
             names.append(OPS_SKILL_ID)
 
@@ -91,6 +101,10 @@ def skills_for(
     for name in names:
         if name in factories:
             out.append(factories[name]())
+        elif name == SCHEDULE_SKILL_ID:
+            override = snap.builtin_skill_overrides.get(name)
+            extra_inst = override.extra_instructions if override is not None else ""
+            out.append(schedule.capability(extra_instructions=extra_inst))
         elif name in SKILLS:
             override = snap.builtin_skill_overrides.get(name)
             extra_inst = override.extra_instructions if override is not None else ""
@@ -109,7 +123,13 @@ def at_hand(names: list[str]) -> tuple[list[Tool[Deps]], list[str]]:
     all_tools: list[Tool[Deps]] = []
     texts: list[str] = []
     for name in names:
-        if name in SKILLS:
+        if name == SCHEDULE_SKILL_ID:
+            all_tools.extend(schedule.tools())
+            override = snap.builtin_skill_overrides.get(name)
+            extra = override.extra_instructions.strip() if override is not None else ""
+            base = schedule.INSTRUCTIONS
+            texts.append(f"{base}\n\n{extra}" if extra else base)
+        elif name in SKILLS:
             all_tools.extend(SKILLS[name].tools())
             override = snap.builtin_skill_overrides.get(name)
             extra = override.extra_instructions.strip() if override is not None else ""

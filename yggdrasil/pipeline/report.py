@@ -208,7 +208,8 @@ class ReportInvocator:
         agent = self._agent(
             resolved_model,
             tools=tools_for(upfront) + suite.tools,
-            capabilities=suite.capabilities + skills_for(skill_names(self.settings, "chat", self.group_id), drawing),
+            capabilities=suite.capabilities
+            + skills_for(skill_names(self.settings, "chat", self.group_id, allow_schedule=False), drawing),
             instructions=instructions(
                 "chat",
                 self.settings,

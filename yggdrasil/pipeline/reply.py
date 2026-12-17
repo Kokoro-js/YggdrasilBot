@@ -54,11 +54,11 @@ def usage_limits_for(budget: ToolBudget, route_limits: Mapping[str, int] | None 
 
 
 def check_plain(record_handler: str, recorder: TranscriptRecorder, ctx: RunContext[Deps], reply: BotReply) -> BotReply:
-    """``mode=plain`` is for short chat answers only (not tldr, not a job report). One over its limits goes out as a
-    forward instead of back to the model."""
+    """``mode=plain`` is for short chat/followup answers only (not tldr, not a job report). One over its limits goes
+    out as a forward instead of back to the model."""
     if reply.mode != "plain":
         return reply
-    if record_handler != "chat":
+    if record_handler not in ("chat", "followup"):
         raise ModelRetry("这里不能用 mode=plain，用 forward")
     attached = len(ctx.deps.images)
     if not reply.full_text().strip() and not attached and not any(s.images for s in reply.sections):
@@ -199,6 +199,7 @@ async def deliver_reply(
     recorder: TranscriptRecorder,
     deps: Deps | None,
     reply: BotReply,
+    mention_user_id: int | None = None,
 ) -> int | None:
     """Send ``reply`` as plain text/images or a merged forward; returns the sent QQ message id."""
     cfg = settings.interaction
@@ -225,6 +226,7 @@ async def deliver_reply(
             images=pictures,
             self_id=ident.self_id,
             nickname=ident.nickname,
+            mention_user_id=mention_user_id,
         )
     meta_text = meta.render(list(cfg.metadata_fields)) if cfg.metadata_node else None
     return await send_forward(

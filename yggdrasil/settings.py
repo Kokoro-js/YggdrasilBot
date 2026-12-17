@@ -229,6 +229,11 @@ class ToolSettings(BaseModel):
         description="群友对 bot 本身提意见（答错、故障、想要的功能、夸奖）时，模型用 record_feedback 记到控制台的"
         "反馈页，原话核实过的私聊通知超级管理员；关掉后模型没有这个工具，已有的反馈照常能看",
     )
+    schedule: bool = Field(
+        default=True,
+        description="允许通过 schedule 技能设置一次性定时提醒或延迟 AI 跟进（remind / followup）；"
+        "关掉后模型不提供该技能，待执行的任务也不再触发",
+    )
     file_max_mb: int = Field(default=30, ge=1, le=100, description="附件下载大小上限（MB）")
     file_max_pages: int = Field(default=40, ge=1, le=200, description="PDF 最大解析页数")
     file_max_chars: int = Field(default=60000, ge=2000, le=200_000, description="read_file 提取正文最大字符数")

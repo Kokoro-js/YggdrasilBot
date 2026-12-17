@@ -78,11 +78,13 @@ def _deps(qq: FakeQQ, **fields: Any) -> Deps:
 
 
 def test_only_group_chat_runs_that_enable_it_get_the_skill() -> None:
-    assert skill_names(SKILLED, "chat", GROUP) == ["qq"]  # job reports run as group chat too
-    assert skill_names(SKILLED, "chat", None) == []  # private chat
+    assert "qq" in skill_names(SKILLED, "chat", GROUP)  # job reports run as group chat too
+    assert "qq" not in skill_names(SKILLED, "chat", None)  # private chat
     assert skill_names(SKILLED, "tldr", GROUP) == []
-    assert skill_names(Settings(), "chat", GROUP) == []  # off unless a group turns it on
-    assert skill_names(Settings.model_validate({"tools": {"skills": ["qq", "nope", "qq"]}}), "chat", GROUP) == ["qq"]
+    assert "qq" not in skill_names(Settings(), "chat", GROUP)  # off unless a group turns it on
+    deduped = skill_names(Settings.model_validate({"tools": {"skills": ["qq", "nope", "qq"]}}), "chat", GROUP)
+    assert deduped.count("qq") == 1
+    assert "nope" not in deduped
 
 
 async def test_until_loaded_the_model_sees_only_the_catalog_and_load_capability() -> None:

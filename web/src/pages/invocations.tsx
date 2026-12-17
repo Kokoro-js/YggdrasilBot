@@ -39,7 +39,18 @@ const STATUSES = [
   "ratelimited",
   "cancelled",
 ];
-const HANDLERS = ["chat", "tldr", "ops", "report", "privacy.optout", "privacy.optin", "privacy.forget", "admin.review", "admin.status"];
+const HANDLERS = [
+  "chat",
+  "tldr",
+  "ops",
+  "report",
+  "followup",
+  "privacy.optout",
+  "privacy.optin",
+  "privacy.forget",
+  "admin.review",
+  "admin.status",
+];
 const LIMIT = 50;
 
 export function statusVariant(status: string): "default" | "destructive" | "outline" | "secondary" {

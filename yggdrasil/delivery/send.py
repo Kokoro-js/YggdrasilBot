@@ -66,10 +66,23 @@ async def notify_dropped(qq: QQ, group_id: int, self_id: int, nickname: str) -> 
 
 
 async def send_text(
-    qq: QQ, *, group_id: int | None, user_id: int, reply_to: int | None, text: str, self_id: int, nickname: str
+    qq: QQ,
+    *,
+    group_id: int | None,
+    user_id: int,
+    reply_to: int | None,
+    text: str,
+    self_id: int,
+    nickname: str,
+    mention_user_id: int | None = None,
 ) -> int:
     """Raises :class:`MessageDropped` (after posting a notice) when QQ swallows the group message."""
-    segments = ([seg.reply(reply_to)] if reply_to else []) + [seg.text(text)]
+    segments: list[Segment] = [seg.reply(reply_to)] if reply_to else []
+    if group_id is not None and mention_user_id:
+        segments.append(seg.mention(mention_user_id))
+        if text and not text[0].isspace():
+            text = " " + text
+    segments.append(seg.text(text))
     try:
         message_id = await qq.send(group_id=group_id, user_id=user_id, segments=segments)
     except Dropped as e:
@@ -100,6 +113,7 @@ async def send_image(
     self_id: int,
     nickname: str,
     sticker: bool = False,
+    mention_user_id: int | None = None,
 ) -> int | None:
     """Images (with an optional line of text) as one plain message, replying to the trigger; ``sticker`` sends them
     as stickers.
@@ -107,7 +121,11 @@ async def send_image(
     None: QQ didn't confirm (``Unconfirmed``, e.g. no answer within ``SEND_IMAGE_TIMEOUT_S``). The message almost
     always went out anyway (it did when the first drawing hit the default timeout), so callers must not send it again.
     """
-    segments = [seg.reply(reply_to)] if reply_to else []
+    segments: list[Segment] = [seg.reply(reply_to)] if reply_to else []
+    if group_id is not None and mention_user_id:
+        segments.append(seg.mention(mention_user_id))
+        if text and not text[0].isspace():
+            text = " " + text
     if text:
         segments.append(seg.text(text))
     segments += [seg.image("base64://" + base64.b64encode(png).decode(), sticker=sticker) for png in images]
@@ -142,13 +160,21 @@ async def send_plain(
     images: list[bytes],
     self_id: int,
     nickname: str,
+    mention_user_id: int | None = None,
 ) -> int | None:
     """A short answer (``BotReply`` mode=plain) as one ordinary message: its text, then its pictures. Like
     :func:`send_text`, raises :class:`MessageDropped` when QQ swallows it in a group; like :func:`send_image`, None
     when QQ didn't confirm a message with pictures."""
     if not images:
         return await send_text(
-            qq, group_id=group_id, user_id=user_id, reply_to=reply_to, text=text, self_id=self_id, nickname=nickname
+            qq,
+            group_id=group_id,
+            user_id=user_id,
+            reply_to=reply_to,
+            text=text,
+            self_id=self_id,
+            nickname=nickname,
+            mention_user_id=mention_user_id,
         )
     try:
         return await send_image(
@@ -160,6 +186,7 @@ async def send_plain(
             text=text,
             self_id=self_id,
             nickname=nickname,
+            mention_user_id=mention_user_id,
         )
     except Dropped as e:
         if group_id is None:

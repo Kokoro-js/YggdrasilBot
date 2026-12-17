@@ -25,6 +25,7 @@ def instructions(
     sandbox: ToolSettings | None,
     draw: bool,
     report: bool,
+    followup: bool = False,
     nonce: str = "",
 ) -> str:
     """The ``<handler>_system`` prompt. ``tools`` names what the run offers up front; ``sandbox`` is the settings of
@@ -46,6 +47,7 @@ def instructions(
         sandbox_bridge=sandbox is not None and _bridged(sandbox),
         feedback=settings.tools.feedback,
         report=report,
+        followup=followup,
         style=render("style_rules", draw=draw),
         data_rules=render("data_rules", me=self_label(settings.persona.name), sandbox=sandbox is not None),
     )

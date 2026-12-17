@@ -57,14 +57,14 @@ def test_custom_skill_resolution_and_capability_building(snapshot: Callable[...,
         builtin_skill_overrides={"qq": BuiltinSkillOverrideInfo(extra_instructions="本群回复请使用简体中文。")},
     )
 
-    # Group chat gets configured built-ins + default_active chat custom skills (not opt-in / disabled / tldr-only).
+    # Group chat gets configured built-ins + schedule + default_active chat custom skills.
     with_builtins = Settings()
     with_builtins.tools.skills = ["qq", "memory"]
     chat_names = skill_names(with_builtins, "chat", 10001)
-    assert chat_names == ["qq", "memory", "server-faq"]
+    assert chat_names == ["qq", "memory", "schedule", "server-faq"]
 
-    # Private chat skips built-ins (group_id is None) and group-only skills, keeps allow_private custom skills.
-    assert skill_names(with_builtins, "chat", None) == ["server-faq"]
+    # Private chat skips group built-ins, keeps schedule and allow_private custom skills.
+    assert skill_names(with_builtins, "chat", None) == ["schedule", "server-faq"]
 
     # TLDR handler receives tldr custom skills.
     assert skill_names(with_builtins, "tldr", 10001) == ["tldr-style"]
