@@ -204,7 +204,7 @@ async def test_a_superuser_asks_in_chat_and_confirms_in_a_later_request(monkeypa
     assert ops_skill.DESCRIPTION in asking.instructions[0]  # the catalog line: when to load it, and when not
     assert "ban_user" not in asking.offered[0]  # nothing of it until the model loads it
     assert "ban_user" in asking.offered[1]
-    assert "非常明确" in asking.returned[0]  # what loading it tells the model
+    assert "非常明确" in asking.prompts[1]  # what loading it tells the model
     assert asking.returned[1].startswith("[待确认] ban_user")
     assert await _banned() == []
 

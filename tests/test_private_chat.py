@@ -211,7 +211,7 @@ async def test_a_superuser_answers_a_notice_in_private_and_chat_acts_on_it_at_on
 
     assert "## 私聊" in script.instructions[0]
     assert NOTICE in script.prompts[0].partition("<最近私聊-")[2]
-    assert "这是和他本人的私聊" in script.returned[0]  # what loading the management tools says here
+    assert "这是和他本人的私聊" in script.prompts[1]  # what loading the management tools says here
     # Nobody else can speak in this chat: the call ran, it was not held for a 「确认」.
     assert not script.returned[1].startswith("[待确认]")
     assert qq.called("call") == [{"action": "set_group_member_card", "params": card}]
