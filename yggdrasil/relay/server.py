@@ -67,6 +67,7 @@ MAX_BODY_BYTES = 32 * 1024 * 1024
 
 _ApiFormat = Literal["anthropic", "openai"]
 
+
 def _error(status: int, kind: str, message: str, *, api_format: _ApiFormat = "anthropic") -> JSONResponse:
     # Refusals a retry can't fix: tell SDKs not to retry them.
     headers = {"x-should-retry": "false"} if status in (400, 401, 403, 404, 413, 429) else None
