@@ -1,9 +1,10 @@
 """Web and X tools: ``read_url``, ``read_x``, ``search_x``, ``web_search``."""
 
+from dataclasses import replace
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic_ai import RunContext
+from pydantic_ai import RunContext, ToolDefinition
 
 from yggdrasil.agent.deps import Deps
 from yggdrasil.agent.tools.base import chat_tool, resolve_ref
@@ -165,15 +166,61 @@ async def search_x(
     return x.format_posts(posts)
 
 
+async def prepare_web_search(_ctx: RunContext[Deps], definition: ToolDefinition) -> ToolDefinition:
+    """Expose ``engine`` with a dynamic enum and per-source guidance when 2+ web search providers are enabled."""
+    from yggdrasil.runtime import snapshot
+    from yggdrasil.tools.search import web_search_engines
+
+    engines = web_search_engines(snapshot().search_providers)
+    schema = dict(definition.parameters_json_schema)
+    props = dict(schema.get("properties") or {})
+    if len(engines) <= 1:
+        props.pop("engine", None)
+        schema["properties"] = props
+        if "required" in schema:
+            schema["required"] = [k for k in schema["required"] if k != "engine"]
+        return replace(definition, parameters_json_schema=schema)
+
+    labels = [label for label, _, _ in engines]
+    props["engine"] = {
+        "anyOf": [{"enum": labels, "type": "string"}, {"type": "null"}],
+        "default": None,
+        "description": "可选：优先使用的搜索源；不填按默认优先级，不可用或无结果时自动回退其他源。",
+    }
+    schema["properties"] = props
+    lines = [
+        "当前可用搜索源（不填默认按优先级，失败或无结果时自动回退其他源）：",
+        *(f"- {label}{'（默认）' if i == 0 else ''}：{hint}" for i, (label, _, hint) in enumerate(engines)),
+        "按「内容所在生态」和「检索形态」选择 engine，不要简单按中英文一刀切；"
+        "不确定覆盖面或需要交叉核实时，可在同一轮用不同 engine 并发搜索。",
+    ]
+    return replace(
+        definition,
+        description=f"{definition.description or ''}\n" + "\n".join(lines),
+        parameters_json_schema=schema,
+    )
+
+
 @chat_tool("web_search")
-async def web_search(ctx: RunContext[Deps], query: str) -> str:
+async def web_search(ctx: RunContext[Deps], query: str, engine: str | None = None) -> str:
     """用搜索引擎查资料，返回标题、链接和摘要。需要细节时再用 read_url 读原文。"""
     from yggdrasil.runtime import snapshot
-    from yggdrasil.tools.search import web_search as _search
+    from yggdrasil.tools.search import web_search_engines, web_search_with_provider
 
-    hits = await _search(query, snapshot().search_providers, n=ctx.deps.settings.tools.search_results)
+    providers = snapshot().search_providers
+    hits, used = await web_search_with_provider(
+        query, providers, n=ctx.deps.settings.tools.search_results, engine=engine
+    )
     if not hits:
         return "没有搜索结果"
     shown = [Hit(title=h.title, url=h.url, snippet=h.snippet) for h in hits]
     ctx.deps.notes.show(ctx.tool_call_id, HitsDisplay(query=query, hits=shown))
-    return "\n\n".join(f"{i + 1}. {h.title}\n{h.url}\n{h.snippet}" for i, h in enumerate(hits))
+    body = "\n\n".join(f"{i + 1}. {h.title}\n{h.url}\n{h.snippet}" for i, h in enumerate(hits))
+    engines = web_search_engines(providers)
+    if len(engines) >= 2 and used is not None:
+        label = next((lbl for lbl, p, _ in engines if p.id == used.id), used.name)
+        requested = (engine or "").strip()
+        fell_back = bool(requested and requested.lower() not in {label.lower(), used.name.lower(), used.kind.lower()})
+        tag = f"[搜索源: {label}（已从 {requested} 回退）]" if fell_back else f"[搜索源: {label}]"
+        return f"{tag}\n\n{body}"
+    return body

@@ -71,13 +71,14 @@ def tool_names(enabled: list[str], handler: str) -> list[str]:
     return [name for name in enabled if name in ALL_TOOLS and name not in excluded]
 
 
+_PREPARE = {
+    "generate_image": images.prepare_generate_image,
+    "web_search": web.prepare_web_search,
+}
+
+
 def tools_for(names: list[str]) -> list[Tool[Deps]]:
-    return [
-        Tool(
-            ALL_TOOLS[name], takes_ctx=True, prepare=images.prepare_generate_image if name == "generate_image" else None
-        )
-        for name in names
-    ]
+    return [Tool(ALL_TOOLS[name], takes_ctx=True, prepare=_PREPARE.get(name)) for name in names]
 
 
 @chat_tool("recall_message")

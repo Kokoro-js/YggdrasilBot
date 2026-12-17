@@ -6,6 +6,7 @@ the X API token for ``search_x`` / ``read_x`` (``yggdrasil.tools.x``) and the ``
 """
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,18 @@ DEFAULT_BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com",
     "x": "https://api.x.com",
     "grok": "https://api.x.ai",
+}
+DEFAULT_ENGINE_HINTS: dict[str, str] = {
+    "deepseek": (
+        "国内生态与中文互联网（新闻/公告/百科/公众号/知乎/贴吧/B站）、实时热点，"
+        "以及精确关键词、报错码、版本号和 site:/引号 语法检索（响应快、通用查询优先）"
+    ),
+    "exa": (
+        "神经语义检索与高质量海外专业索引：技术/API 文档、GitHub 仓库、学术论文、"
+        "英文深度博客、海外社区/Wiki 与概念/原理探索（不擅长国内站点和严格精确短语）"
+    ),
+    "gemini": "Google 全网实时检索：突发新闻、冷门长尾网页与多语种精确事实核查（延迟偏高）",
+    "searxng": "多引擎聚合网页搜索：通用精确关键词检索",
 }
 TIME_RANGES = frozenset({"day", "week", "month", "year"})
 _TIME_RANGE_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}
@@ -60,26 +73,55 @@ class SearchBackendError(Exception):
 type Reserve = Callable[[SearchProviderInfo], Awaitable[bool]]
 
 
-async def web_search(
+def web_search_engines(providers: Sequence[SearchProviderInfo]) -> list[tuple[str, SearchProviderInfo, str]]:
+    """Enabled web-search providers as ``(label, provider, hint)`` in priority order.
+
+    ``label`` uses ``kind`` when only one enabled provider has that kind (e.g. ``exa``, ``deepseek``),
+    and falls back to ``name`` when multiple enabled providers share a kind. ``hint`` reads
+    ``params["hint"]`` (or ``params["description"]``) with a built-in default per kind.
+    """
+    candidates = [p for p in providers if p.enabled and p.kind in WEB_KINDS]
+    kind_counts = Counter(p.kind for p in candidates)
+    out: list[tuple[str, SearchProviderInfo, str]] = []
+    for p in candidates:
+        label = p.kind if kind_counts[p.kind] == 1 else p.name
+        custom_hint = str(p.params.get("hint") or p.params.get("description") or "").strip()
+        hint = custom_hint or DEFAULT_ENGINE_HINTS.get(p.kind, p.kind)
+        out.append((label, p, hint))
+    return out
+
+
+def order_providers(candidates: Sequence[SearchProviderInfo], engine: str | None) -> list[SearchProviderInfo]:
+    """Move providers matching ``engine`` (exact name first, then kind, case-insensitive) to the front,
+    keeping the remaining providers behind them as fallback."""
+    if not engine or not (key := engine.strip().lower()):
+        return list(candidates)
+    matched = [p for p in candidates if p.name.lower() == key]
+    if not matched:
+        matched = [p for p in candidates if p.kind.lower() == key]
+    if not matched:
+        return list(candidates)
+    matched_ids = {id(p) for p in matched}
+    return matched + [p for p in candidates if id(p) not in matched_ids]
+
+
+async def web_search_with_provider(
     query: str,
     providers: Sequence[SearchProviderInfo],
     *,
     n: int = 6,
     time_range: str | None = None,
+    engine: str | None = None,
     client: httpx.AsyncClient | None = None,
     reserve: Reserve | None = None,
-) -> list[SearchHit]:
-    """Try enabled providers in priority order; the first one that returns hits wins.
-
-    A provider is skipped when its monthly limit is used up, and passed over when it fails or
-    returns nothing. No hits anywhere is an empty list; every provider failing is a ToolError.
-    """
+) -> tuple[list[SearchHit], SearchProviderInfo | None]:
+    """Like :func:`web_search`, also returning the provider that produced the hits (or ``None`` if empty)."""
     query = query.strip()
     if not query:
         raise ToolError("搜索关键词不能为空")
     if time_range is not None and time_range not in TIME_RANGES:
         raise ToolError("time_range 只能是 day、week、month、year 之一")
-    candidates = [p for p in providers if p.enabled and p.kind in WEB_KINDS]
+    candidates = order_providers([p for p in providers if p.enabled and p.kind in WEB_KINDS], engine)
     if not candidates:
         raise ToolError("没有可用的搜索源")
     reserve = reserve or reserve_quota
@@ -100,10 +142,32 @@ async def web_search(
             SEARCH_REQUESTS.add(1, {**attrs, "outcome": "ok" if hits else "empty"})
             if hits:
                 span.set_attribute("ygg.search.provider", p.name)
-                return hits
+                return hits, p
     if any_answered:
-        return []
+        return [], None
     raise ToolError("搜索服务暂时不可用，请稍后再试")
+
+
+async def web_search(
+    query: str,
+    providers: Sequence[SearchProviderInfo],
+    *,
+    n: int = 6,
+    time_range: str | None = None,
+    engine: str | None = None,
+    client: httpx.AsyncClient | None = None,
+    reserve: Reserve | None = None,
+) -> list[SearchHit]:
+    """Try enabled providers in priority order (preferring ``engine`` when specified); the first one that returns
+    hits wins.
+
+    A provider is skipped when its monthly limit is used up, and passed over when it fails or
+    returns nothing. No hits anywhere is an empty list; every provider failing is a ToolError.
+    """
+    hits, _ = await web_search_with_provider(
+        query, providers, n=n, time_range=time_range, engine=engine, client=client, reserve=reserve
+    )
+    return hits
 
 
 async def search_with(

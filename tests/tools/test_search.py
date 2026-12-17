@@ -4,10 +4,12 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.support.agent import run_ctx
 from tests.support.routes import Routes
+from yggdrasil.agent.tools import web as web_tool
 from yggdrasil.runtime import SearchProviderInfo
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.search import SearchHit, web_search
+from yggdrasil.tools.search import SearchHit, web_search, web_search_engines, web_search_with_provider
 
 SEARXNG_PAYLOAD = {
     "query": "原神",
@@ -307,3 +309,97 @@ async def test_gemini_search_grounding_falls_back_to_summary_without_supports() 
     async with routes.client() as client:
         hits = await web_search("test", [_provider("gemini")], n=3, client=client, reserve=_always)
     assert hits == [SearchHit(title="Example", url="https://example.com/a", snippet="一句话总结。", engine="google")]
+
+
+async def test_web_search_prefers_requested_engine_and_falls_back() -> None:
+    deepseek_payload = {"results": [{"title": "国内公告", "url": "https://example.cn/1", "summary": "中文摘要"}]}
+    exa = _provider("exa", 1)
+    ds = _provider("deepseek", 2)
+
+    routes = Routes(
+        {
+            "api.exa.ai": httpx.Response(200, json=EXA_PAYLOAD),
+            "api.deepseek.com": httpx.Response(200, json=deepseek_payload),
+        }
+    )
+    async with routes.client() as client:
+        hits, used = await web_search_with_provider(
+            "国内公告", [exa, ds], engine="deepseek", client=client, reserve=_always
+        )
+    assert used == ds
+    assert _hosts(routes) == ["api.deepseek.com"]
+    assert hits[0].engine == "deepseek"
+
+    # When the requested engine fails, seamlessly fall back to the remaining enabled provider.
+    fallback_routes = Routes(
+        {
+            "api.deepseek.com": httpx.Response(503, text="busy"),
+            "api.exa.ai": httpx.Response(200, json=EXA_PAYLOAD),
+        }
+    )
+    async with fallback_routes.client() as client:
+        hits, used = await web_search_with_provider(
+            "国内公告", [exa, ds], engine="deepseek", client=client, reserve=_always
+        )
+    assert used == exa
+    assert _hosts(fallback_routes) == ["api.deepseek.com", "api.exa.ai"]
+    assert hits[0].engine == "exa"
+
+
+def test_web_search_engines_labels_and_custom_hints() -> None:
+    exa1 = SearchProviderInfo(1, "Exa-Fast", "exa", "https://api.exa.ai", "k", True, 10, None, {"hint": "快速语义"})
+    exa2 = SearchProviderInfo(2, "Exa-Deep", "exa", "https://api.exa.ai", "k", True, 20, None, {})
+    ds = SearchProviderInfo(3, "DeepSeek", "deepseek", "https://api.deepseek.com", "k", True, 30, None, {})
+    grok = SearchProviderInfo(4, "xAI", "grok", "https://api.x.ai", "k", True, 40, None, {})
+
+    single_each = web_search_engines([exa1, ds, grok])
+    assert [(lbl, p.id) for lbl, p, _ in single_each] == [("exa", 1), ("deepseek", 3)]
+    assert single_each[0][2] == "快速语义"
+    assert "国内生态" in single_each[1][2]
+
+    dup_kind = web_search_engines([exa1, exa2, ds])
+    assert [lbl for lbl, _, _ in dup_kind] == ["Exa-Fast", "Exa-Deep", "deepseek"]
+
+
+async def test_prepare_web_search_hides_or_exposes_engine_dynamically(snapshot) -> None:
+    from pydantic_ai import Tool
+
+    base_def = Tool(web_tool.web_search, takes_ctx=True).tool_def
+    ctx = run_ctx(group_id=1, user_id=2)
+
+    # Single enabled web provider -> engine parameter hidden.
+    snapshot(
+        search_providers=[
+            _provider("exa", 1),
+            SearchProviderInfo(2, "xAI", "grok", "https://api.x.ai", "k", True, 2, None, {}),
+        ]
+    )
+    single_def = await web_tool.prepare_web_search(ctx, base_def)
+    assert "engine" not in single_def.parameters_json_schema["properties"]
+
+    # Multiple enabled web providers -> dynamic enum + per-engine guidance.
+    snapshot(search_providers=[_provider("exa", 1), _provider("deepseek", 2, hint="优先查国内站")])
+    multi_def = await web_tool.prepare_web_search(ctx, base_def)
+    engine_schema = multi_def.parameters_json_schema["properties"]["engine"]
+    assert engine_schema["anyOf"][0]["enum"] == ["exa", "deepseek"]
+    assert "- exa（默认）：" in (multi_def.description or "")
+    assert "- deepseek：优先查国内站" in (multi_def.description or "")
+
+
+async def test_chat_web_search_tags_actual_engine_and_fallback(snapshot, monkeypatch: pytest.MonkeyPatch) -> None:
+    exa = _provider("exa", 1)
+    ds = _provider("deepseek", 2)
+    snapshot(search_providers=[exa, ds])
+    ctx = run_ctx(group_id=1, user_id=2)
+    hit = SearchHit("标题", "https://example.com/a", "摘要", "exa")
+
+    async def fake_search(query: str, providers: Any, *, n: int = 6, engine: str | None = None, **_kw: Any) -> Any:
+        return [hit], exa
+
+    monkeypatch.setattr("yggdrasil.tools.search.web_search_with_provider", fake_search)
+
+    direct = str(await web_tool.web_search(ctx, "q", engine="exa"))
+    assert direct.startswith("[搜索源: exa]\n\n1. 标题")
+
+    fell_back = str(await web_tool.web_search(ctx, "q", engine="deepseek"))
+    assert fell_back.startswith("[搜索源: exa（已从 deepseek 回退）]\n\n1. 标题")
