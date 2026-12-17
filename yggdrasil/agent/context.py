@@ -140,10 +140,35 @@ async def _own_segments(group_id: int, qq_message_id: int) -> list[dict[str, Any
 
 
 async def quoted_message(incoming: Incoming, self_id: int) -> TargetMessage | None:
-    """The message ``incoming`` replies to, if any; one of the bot's own with the segments stored when it was sent."""
+    """The message ``incoming`` replies to, if any; one of the bot's own with the segments stored when it was sent.
+    Falls back to our stored group history when the QQ adapter failed to fetch the quoted message."""
     r = incoming.reply
     if r is None:
-        return None
+        if incoming.group_id is None:
+            return None
+        reply_to = normalize(incoming.segments).reply_to
+        if reply_to is None:
+            return None
+        from yggdrasil.memory import search
+
+        await WRITER.settle()
+        try:
+            row = await search.find_by_qq_id(incoming.group_id, reply_to)
+        except Exception:
+            LOGGER.exception("quoted message DB fallback failed")
+            return None
+        if row is None:
+            return None
+        segs = row.segments or []
+        return TargetMessage(
+            qq_message_id=row.qq_message_id,
+            user_id=row.user_id,
+            sender_name=row.sender_name.strip(),
+            text=normalize(segs).text,
+            segments=segs,
+            is_self=row.is_self,
+            sent_at=row.sent_at.astimezone(),
+        )
     segs = r.segments
     is_self = r.sender.user_id == self_id
     if is_self and incoming.group_id is not None:
@@ -317,11 +342,14 @@ async def build_context(
     quoted = target.qq_message_id != trigger.qq_message_id
     trigger_norm = normalize(trigger.segments)
     mentioned = trigger_norm.mentions
+    missing_quote = not quoted and resolved.target in ("quoted_or_self", "quoted") and trigger_norm.reply_to is not None
+    stub = incoming.reply_stub if missing_quote else None
     # A bare "tldr" (no quote, no words, nothing attached) means "what was just said": the recent chat is the
     # target, so it goes in up front. Without it the model saw nothing and stayed silent.
     bare_tldr = (
         resolved.handler == "tldr"
         and not quoted
+        and not missing_quote
         and not request_text.strip()
         and not trigger_norm.attachments
         and not trigger_norm.urls
@@ -352,6 +380,8 @@ async def build_context(
                 *normalize(target.segments).mentions,
                 *(m.user_id for m in chain),
                 *(u for m in chain for u in normalize(m.segments or []).mentions),
+                *([stub.sender.user_id] if stub is not None and stub.sender.user_id else []),
+                *(normalize(stub.segments).mentions if stub is not None else []),
             },
             bot_name=bot_name,
             self_id=self_id,
@@ -389,6 +419,24 @@ async def build_context(
             f"{target.text}{target_suffix}",
             f' 发送者="{people.who(target.user_id, target.sender_name, is_self=target.is_self)}" '
             f'时间="{_ts(target.sent_at)}"{number}',
+        )
+    elif missing_quote:
+        attrs = ""
+        preview = ""
+        if stub is not None:
+            if stub.sender.user_id:
+                who = people.who(stub.sender.user_id, stub.sender.name, is_self=stub.sender.user_id == self_id)
+                attrs += f' 发送者="{who}"'
+            if stub.time > 0:
+                attrs += f' 时间="{_ts(datetime.fromtimestamp(stub.time).astimezone())}"'
+            preview_text = normalize(stub.segments, people.mention).text.strip()
+            if preview_text:
+                preview = f"引用预览：{preview_text}\n"
+        blocks.add(
+            "被引用的消息",
+            f"{preview}（未能获取该被引用消息的原始内容：可能已被撤回、过早，或协议端未能解析该消息导致后台未收到。"
+            "不要把「最近群聊」里其他更早的消息或图片当成这条被引用消息来猜，直接告诉请求者看不到他回复的那条消息并请对方重发。）",
+            attrs,
         )
 
     if group_id is not None:

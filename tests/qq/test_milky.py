@@ -273,10 +273,43 @@ async def test_a_group_message_with_a_reply_and_a_mention_of_the_bot() -> None:
         seg.text(" 解释一下"),
     ]
     assert msg.reply is not None
+    assert msg.reply_stub is None
     assert (msg.reply.message_id, msg.reply.sender, msg.reply.segments) == (
         3415,
         Sender(OWNER, "群主", "owner"),
         [{"type": "reply", "data": {"message_id": 3414}}, seg.text("这是无栈协程吧")],
+    )
+
+
+async def test_missing_reply_keeps_inline_milky_reply_stub() -> None:
+    raw = json.loads(json.dumps(PAYLOADS["message_receive"]))
+    raw["data"]["segments"] = [
+        {
+            "type": "reply",
+            "data": {
+                "message_seq": 902233,
+                "sender_id": OWNER,
+                "sender_name": "路过的Optimus",
+                "time": 1797479748,
+                "segments": [{"type": "text", "data": {"text": "[图片]"}}],
+            },
+        },
+        {"type": "mention", "data": {"user_id": SELF, "name": "测试bot"}},
+        seg.text(" 这两张图是什么梗"),
+    ]
+    event = await _delivered(raw, quoted=None)
+    qq, _ = _qq()
+
+    msg = await qq.incoming(event)
+
+    assert msg is not None
+    assert msg.reply is None
+    assert msg.reply_stub is not None
+    assert (msg.reply_stub.message_id, msg.reply_stub.sender, msg.reply_stub.time, msg.reply_stub.segments) == (
+        902233,
+        Sender(OWNER, "路过的Optimus"),
+        1797479748,
+        [seg.text("[图片]")],
     )
 
 

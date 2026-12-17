@@ -322,6 +322,29 @@ def _observed(event: MilkyEvent, self_id: int) -> Observed | None:
             return None
 
 
+def _reply_stub(event: MessageEvent, group_id: int | None) -> Message | None:
+    """Inline metadata Milky carries inside a ``reply`` segment (sender, time, preview segments), kept as a fallback
+    when ``get_message`` could not fetch the quoted message (e.g. Yogurt returned -404)."""
+    for seg in event.original_message:
+        if seg.type != "reply":
+            continue
+        d = seg.data
+        seq = int(d.get("message_seq") or 0)
+        if not seq or "sender_id" not in d:
+            return None
+        raw_segs = d.get("segments") or ()
+        segs = incoming_segments([{"type": s.type, "data": s.data} if hasattr(s, "type") else s for s in raw_segs])
+        return Message(
+            message_id=seq,
+            group_id=group_id,
+            sender=Sender(int(d.get("sender_id") or 0), str(d.get("sender_name") or "").strip()),
+            time=int(d.get("time") or 0),
+            segments=segs,
+            seq=seq,
+        )
+    return None
+
+
 class MilkyQQ(QQ):
     protocol = "milky"
 
@@ -360,6 +383,7 @@ class MilkyQQ(QQ):
         # The message as sent. Not ``event.data.segments``: the adapter's @bot and reply stripping edits the text
         # dicts it shares with them in place; ``original_message`` is a copy taken before that.
         segments = incoming_segments([{"type": s.type, "data": s.data} for s in event.original_message])
+        reply = message_of(event.reply.model_dump(mode="json")) if event.reply is not None else None
         return Incoming(
             message_id=m.message_id,
             group_id=m.group_id,
@@ -370,7 +394,8 @@ class MilkyQQ(QQ):
             self_id=event.self_id,
             text=event.get_plaintext(),
             to_me=event.to_me or _mentions(segments, event.self_id),
-            reply=message_of(event.reply.model_dump(mode="json")) if event.reply is not None else None,
+            reply=reply,
+            reply_stub=None if reply is not None else _reply_stub(event, m.group_id),
             protocol="milky",
         )
 
