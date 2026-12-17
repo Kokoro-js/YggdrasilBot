@@ -82,3 +82,15 @@ async def test_verdicts_vet_origins_once_and_refuse_local_schemes(monkeypatch: p
     assert await verdicts.allowed("data:text/plain,hi")
     assert not await verdicts.allowed("file:///etc/passwd")
     assert checked == ["https://cdn.example.com/", "http://internal.example.com/"]
+
+
+def test_chrome_args_wires_proxy_when_configured() -> None:
+    assert not any(a.startswith("--proxy-server=") for a in service.chrome_args(None))
+    assert not any(a.startswith("--proxy-server=") for a in service.chrome_args("   "))
+    assert "--proxy-server=http://172.17.0.1:7890" in service.chrome_args(" http://172.17.0.1:7890 ")
+
+
+def test_skipped_resources_defaults_to_heavy_assets_and_allows_override() -> None:
+    assert service.skipped_resources(None) == frozenset({"image", "media", "font"})
+    assert service.skipped_resources("") == frozenset()
+    assert service.skipped_resources("Media, font , ") == frozenset({"media", "font"})

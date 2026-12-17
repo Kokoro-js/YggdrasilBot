@@ -273,6 +273,20 @@ async def test_browser_stops_at_a_captcha_wall(web_page: Routes) -> None:
     assert _engines(web_page) == ["patchright"]  # no captcha fighting: the second engine is not tried
 
 
+async def test_browser_does_not_escalate_on_plain_empty_shell(web_page: Routes) -> None:
+    web_page.answers.update(
+        {
+            "example.com": httpx.Response(200, html=SPA_SHELL),
+            "browser.example.com": _browser({"patchright": SPA_SHELL, "nodriver": ARTICLE}),
+        }
+    )
+    calls: list[str] = []
+    result = await read_url("https://example.com/app", browser_url=BROWSER, remote=_remote(REMOTE_PAGE, calls))
+    assert _engines(web_page) == ["patchright"]
+    assert result.via == "remote:deepseek"
+    assert calls == ["https://example.com/app"]
+
+
 async def test_browser_reports_a_challenge_both_engines_saw(web_page: Routes) -> None:
     challenge = _page("Just a moment...", "<p>Checking if the site connection is secure</p>")
     web_page.answers.update(

@@ -18,7 +18,7 @@ from yggdrasil.tools.docs import decode_html, parse_document
 from yggdrasil.tools.errors import ToolError
 from yggdrasil.tools.ssrf import GuardedResponse, check_url, guarded_client, impersonated_stream
 from yggdrasil.tools.web.adapters import adapter_for, unhashed
-from yggdrasil.tools.web.blocks import JS_CHALLENGES, detect_wall, is_challenge, raise_if_blocked, raise_if_wall
+from yggdrasil.tools.web.blocks import detect_wall, is_challenge, raise_if_blocked, raise_if_wall
 from yggdrasil.tools.web.extract import MIN_TEXT_CHARS, extract_html, json_text, page_images
 from yggdrasil.tools.web.model import (
     MAX_HTML_BYTES,
@@ -348,10 +348,8 @@ async def _render_or_raise(url: str, browser_url: str, timeout_s: float, fallbac
         title, text = await asyncio.to_thread(extract_html, html, final_url)
         via = "browser" if engine == _BROWSER_ENGINES[0] else f"browser:{engine}"
         rendered = Extracted(final_url, title, text, via, html=html)
-        if text and not is_challenge(title, text):
-            break
-        if detect_wall(title, text) not in (None, *JS_CHALLENGES):
-            break  # captcha / login wall: another engine will not help
+        if not is_challenge(title, text):
+            break  # readable text, captcha/login wall, or a plain empty shell: another engine will not help
     if rendered is not None:
         raise_if_wall(rendered)
         raise_if_blocked(rendered)

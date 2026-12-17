@@ -37,10 +37,27 @@ LOGGER = logging.getLogger("yggdrasil.browser")
 # No GPU in the pod: without SwiftShader Chrome has no WebGL at all, a strong bot signal. Linux Chrome ignores
 # --lang; the UI language and Accept-Language come from $LANGUAGE (set in the image).
 CHROME_ARGS = ["--disable-dev-shm-usage", "--window-size=1920,1080", "--enable-unsafe-swiftshader"]
-# Audio/video only: blocked images and fonts are themselves detectable (broken-image dimensions, font probing).
-_SKIPPED_RESOURCES = frozenset({"media"})
+# read_url only extracts rendered HTML text and <img src> URLs (never screenshots), so skipping images, fonts and
+# media cuts bandwidth by ~80-95% and speeds up page loads. Override via YGG_BROWSER_SKIP_RESOURCES if needed.
+_SKIPPED_RESOURCES = frozenset({"image", "media", "font"})
+_DEFAULT_IDLE_TIMEOUT_MS = 2500.0
 _PASSTHROUGH_SCHEMES = ("data:", "blob:", "about:")
 _MAX_TIMEOUT = 60.0
+
+
+def chrome_args(proxy: str | None = None) -> list[str]:
+    """Chromium launch flags, wiring ``--proxy-server`` when an outbound proxy is configured."""
+    args = list(CHROME_ARGS)
+    if proxy and (cleaned := proxy.strip()):
+        args.append(f"--proxy-server={cleaned}")
+    return args
+
+
+def skipped_resources(raw: str | None = None) -> frozenset[str]:
+    """Parse ``YGG_BROWSER_SKIP_RESOURCES`` (unset -> default image/media/font; empty -> skip nothing)."""
+    if raw is None:
+        return _SKIPPED_RESOURCES
+    return frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
 
 
 class Engine(Protocol):
@@ -77,10 +94,22 @@ class Verdicts:
 
 
 class PatchrightEngine:
-    def __init__(self, verdicts: Verdicts, profile_dir: str, max_pages: int = 4) -> None:
+    def __init__(
+        self,
+        verdicts: Verdicts,
+        profile_dir: str,
+        max_pages: int = 4,
+        *,
+        proxy: str | None = None,
+        skip_resources: frozenset[str] = _SKIPPED_RESOURCES,
+        idle_timeout_ms: float = _DEFAULT_IDLE_TIMEOUT_MS,
+    ) -> None:
         self._verdicts = verdicts
         self._profile_dir = profile_dir
         self._pages = asyncio.Semaphore(max_pages)
+        self._proxy = (proxy or "").strip() or None
+        self._skip_resources = skip_resources
+        self._idle_timeout_ms = max(idle_timeout_ms, 0.0)
         self._lock = asyncio.Lock()
         self._playwright: Any = None
         self._context: Any = None
@@ -98,7 +127,7 @@ class PatchrightEngine:
                     channel="chrome",
                     headless=False,
                     no_viewport=True,
-                    args=CHROME_ARGS,
+                    args=chrome_args(self._proxy),
                     service_workers="block",
                 )
                 await context.route("**/*", self._guard)
@@ -114,7 +143,7 @@ class PatchrightEngine:
         # A raising route handler is an unhandled task error; the page may already be gone.
         with contextlib.suppress(Exception):
             request = route.request
-            if request.resource_type in _SKIPPED_RESOURCES or not await self._verdicts.allowed(request.url):
+            if request.resource_type in self._skip_resources or not await self._verdicts.allowed(request.url):
                 await route.abort("blockedbyclient")
             else:
                 await route.continue_()
@@ -128,8 +157,11 @@ class PatchrightEngine:
             page = await context.new_page()
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=deadline_ms)
-                with contextlib.suppress(PlaywrightTimeout):  # long-polling pages never go idle
-                    await page.wait_for_load_state("networkidle", timeout=min(deadline_ms / 2, 8000))
+                if self._idle_timeout_ms > 0:
+                    with contextlib.suppress(PlaywrightTimeout):  # long-polling pages never go idle
+                        await page.wait_for_load_state(
+                            "networkidle", timeout=min(deadline_ms / 2, self._idle_timeout_ms)
+                        )
                 return page.url, await page.content()
             finally:
                 await page.close()
@@ -143,10 +175,20 @@ class PatchrightEngine:
 
 
 class NodriverEngine:
-    def __init__(self, verdicts: Verdicts, chrome_path: str, max_browsers: int = 1) -> None:
+    def __init__(
+        self,
+        verdicts: Verdicts,
+        chrome_path: str,
+        max_browsers: int = 1,
+        *,
+        proxy: str | None = None,
+        skip_resources: frozenset[str] = _SKIPPED_RESOURCES,
+    ) -> None:
         self._verdicts = verdicts
         self._chrome_path = chrome_path
         self._browsers = asyncio.Semaphore(max_browsers)
+        self._proxy = (proxy or "").strip() or None
+        self._skip_resources = skip_resources
 
     async def render(self, url: str, timeout_s: float) -> tuple[str, str]:
         import nodriver
@@ -159,12 +201,15 @@ class NodriverEngine:
                 browser_executable_path=self._chrome_path,
                 user_data_dir=profile,
                 sandbox=False,
-                browser_args=CHROME_ARGS,
+                browser_args=chrome_args(self._proxy),
                 lang="zh-CN",
             )
             try:
                 tab = browser.main_tab
-                skipped = {cdp.network.ResourceType(t.capitalize()) for t in _SKIPPED_RESOURCES}
+                skipped: set[Any] = set()
+                for resource_name in self._skip_resources:
+                    with contextlib.suppress(ValueError):
+                        skipped.add(cdp.network.ResourceType(resource_name.capitalize()))
 
                 async def on_paused(event: cdp.fetch.RequestPaused) -> None:
                     with contextlib.suppress(Exception):

@@ -1,7 +1,9 @@
 """``python -m yggdrasil.browser``: start Xvfb (unless a display exists) and serve the browser API.
 
 Environment: ``YGG_BROWSER_PORT`` (8080), ``YGG_BROWSER_CHROME`` (``/usr/bin/google-chrome``),
-``YGG_BROWSER_PROFILE`` (``/tmp/chrome-profile``, the warm patchright profile), ``YGG_BROWSER_MAX_PAGES`` (4).
+``YGG_BROWSER_PROFILE`` (``/tmp/chrome-profile``, the warm patchright profile), ``YGG_BROWSER_MAX_PAGES`` (4),
+``YGG_WEB_PROXY`` (optional HTTP(S) proxy for Chrome and SSRF checks), ``YGG_BROWSER_SKIP_RESOURCES``
+(comma-separated resource types to abort, default ``image,media,font``), ``YGG_BROWSER_IDLE_MS`` (2500).
 """
 
 import os
@@ -11,7 +13,7 @@ from pathlib import Path
 
 import uvicorn
 
-from yggdrasil.browser.service import NodriverEngine, PatchrightEngine, Verdicts, create_app
+from yggdrasil.browser.service import NodriverEngine, PatchrightEngine, Verdicts, create_app, skipped_resources
 
 _DISPLAY = ":99"
 
@@ -35,11 +37,24 @@ def main() -> None:
     # The warm profile outlives a container restart too; its singleton lock names a Chrome that no longer runs.
     for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
         (profile / name).unlink(missing_ok=True)
+    proxy = os.environ.get("YGG_WEB_PROXY", "").strip() or None
+    skip = skipped_resources(os.environ.get("YGG_BROWSER_SKIP_RESOURCES"))
+    idle_ms = float(os.environ.get("YGG_BROWSER_IDLE_MS", "2500"))
     engines = {
         "patchright": PatchrightEngine(
-            verdicts, str(profile), max_pages=int(os.environ.get("YGG_BROWSER_MAX_PAGES", "4"))
+            verdicts,
+            str(profile),
+            max_pages=int(os.environ.get("YGG_BROWSER_MAX_PAGES", "4")),
+            proxy=proxy,
+            skip_resources=skip,
+            idle_timeout_ms=idle_ms,
         ),
-        "nodriver": NodriverEngine(verdicts, os.environ.get("YGG_BROWSER_CHROME", "/usr/bin/google-chrome")),
+        "nodriver": NodriverEngine(
+            verdicts,
+            os.environ.get("YGG_BROWSER_CHROME", "/usr/bin/google-chrome"),
+            proxy=proxy,
+            skip_resources=skip,
+        ),
     }
     healthy = (lambda: xvfb.poll() is None) if xvfb is not None else (lambda: True)
     try:
