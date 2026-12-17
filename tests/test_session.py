@@ -227,7 +227,9 @@ async def test_a_reply_to_a_tldr_answer_goes_on_as_chat(monkeypatch: pytest.Monk
         found = await sessions.load(group_id, answer, timedelta(hours=1))
         assert found is not None
         assert found.switched
-        assert found.setup == sessions.Setup("tldr", "tldr 的规则", ["read_url", "recent_chat"], False, ["qq"])
+        assert found.setup == sessions.Setup(
+            "tldr", "tldr 的规则", ["read_url", "recent_chat"], False, ["qq", "schedule"]
+        )
         shown = await transcripts.for_invocation(found.invocation_id)  # the console shows what it was told
         assert shown is not None
         system = [entry["parts"][0]["text"] for entry in shown.entries if entry["kind"] == "system"]
