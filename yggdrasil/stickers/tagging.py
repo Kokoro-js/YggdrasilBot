@@ -10,7 +10,7 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, update
 
 from yggdrasil.core.log import LOGGER
@@ -32,7 +32,15 @@ class StickerTags(BaseModel):
     emotions: list[str] = Field(description="1-4 个情绪或语气标签")
     usage: str = Field(description="群聊里什么时候适合发")
     safe: bool
-    unsafe_category: Literal["", "sexual", "gore", "extremism", "personal_data"] = ""
+    # Gemini rejects "" inside schema enum values, so keep the enum non-empty and nullable.
+    unsafe_category: Literal["sexual", "gore", "extremism", "personal_data"] | None = None
+
+    @field_validator("unsafe_category", mode="before")
+    @classmethod
+    def _empty_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 async def tag_pending(limit: int = BATCH) -> dict[str, int]:
