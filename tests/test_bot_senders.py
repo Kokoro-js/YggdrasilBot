@@ -10,28 +10,15 @@ import pytest
 from tests.support.groups import fresh_group
 from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
+from tests.support.triggers import TLDR
 from yggdrasil.ingest.writer import IncomingMessage
 from yggdrasil.qq.model import Incoming, Member, QQError
-from yggdrasil.runtime import GroupInfo, Snapshot, TriggerRule
+from yggdrasil.runtime import GroupInfo, Snapshot
 
 GROUP, SELF = fresh_group(), 10001
 MEMBER, TAGGED, LISTED, OFFICIAL, OWNER, NEWCOMER = 20001, 20002, 20003, 20004, 20005, 20006
 # Senders of the lookup tests alone: what QQ answered about a sender is remembered for the whole process.
 ROBOT, PERSON, STRANGER, MILKY_SENDER = 20007, 20008, 20009, 20010
-TLDR = TriggerRule(
-    id=1,
-    handler="tldr",
-    scope="global",
-    group_id=None,
-    match_type="keyword_prefix",
-    patterns=("tldr",),
-    arg_template=None,
-    require_mention=False,
-    target="quoted_or_self",
-    priority=10,
-    cooldown_s=0,
-    allowed_roles=(),
-)
 
 
 def _connection(robots: frozenset[int] = frozenset(), *, down: bool = False, tells: bool = True) -> FakeQQ:
@@ -97,15 +84,13 @@ async def test_qq_is_asked_once_per_sender_and_only_about_triggers(
     assert _lookups(down) == [STRANGER]
 
 
-async def test_a_protocol_that_cant_tell_leaves_it_to_names_and_the_ignore_list(
+async def test_a_protocol_that_cant_tell_counts_a_sender_as_a_person(
     plugin: ModuleType, recorded: list[IncomingMessage]
 ) -> None:
     milky = _connection(tells=False)
     for _ in range(2):  # no robot flag: a person, and not asked about on every request
         assert await routed(plugin, milky, message(MILKY_SENDER, "小精灵")) == "tldr"
     assert _lookups(milky) == [MILKY_SENDER]
-    assert await routed(plugin, milky, message(TAGGED, "Mochi[bot]")) is None
-    assert await routed(plugin, milky, message(LISTED, "小助手")) is None
 
 
 async def test_the_bots_own_messages_reported_back_are_not_stored_again(

@@ -1,13 +1,12 @@
 """``SandboxdWorkspace.exec(once=True)``: commands that must not run twice (``sh`` / ``py`` runs, job starts, writes
 into omp's stdin) are retried only while the connection is not established, never after they were sent."""
 
-from collections.abc import Callable
 from typing import Any, cast
 
 import grpc
 import pytest
 
-from tests.sandbox.helpers import Executed, FakeChannel
+from tests.sandbox.helpers import Executed, FakeChannel, FakeStub
 from tests.sandbox.helpers import direct_workspace as workspace
 from tests.support.agent import run_ctx
 from yggdrasil.agent.tools.sandbox import sh
@@ -17,23 +16,8 @@ from yggdrasil.sandbox.backend import UNKNOWN_OUTCOME
 from yggdrasil.settings import Settings
 
 
-def unavailable() -> grpc.aio.AioRpcError:
-    return grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, grpc.aio.Metadata(), grpc.aio.Metadata(), "reset")
-
-
-class FakeStub:
-    """Execute: ``fail(argv)`` decides per command whether the connection drops (UNAVAILABLE)."""
-
-    def __init__(self, fail: Callable[[list[str]], bool]) -> None:
-        self.fail = fail
-        self.calls: list[list[str]] = []
-
-    async def Execute(self, request: Any, **_: Any) -> Executed:
-        argv = list(request.config.command)
-        self.calls.append(argv)
-        if self.fail(argv):
-            raise unavailable()
-        return Executed(0)
+def drops(_argv: list[str]) -> Executed:
+    raise grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, grpc.aio.Metadata(), grpc.aio.Metadata(), "reset")
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +27,7 @@ def fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_once_is_not_resent_after_the_connection_drops() -> None:
-    stub = FakeStub(lambda argv: True)
+    stub = FakeStub(drops)
     ws = workspace(stub, FakeChannel())
     with pytest.raises(SandboxToolError, match="结果未知"):
         await ws.exec(["/opt/ygg/ygg", "sh", "start", "/workspace/.ygg/jobs/x"], once=True)
@@ -51,7 +35,7 @@ async def test_once_is_not_resent_after_the_connection_drops() -> None:
 
 
 async def test_idempotent_helpers_are_still_retried() -> None:
-    stub = FakeStub(lambda argv: True)
+    stub = FakeStub(drops)
     ws = workspace(stub, FakeChannel())
     with pytest.raises(SandboxToolError, match="连不上"):
         await ws.exec(["cat", "/workspace/a"])
@@ -59,7 +43,7 @@ async def test_idempotent_helpers_are_still_retried() -> None:
 
 
 async def test_once_waits_for_the_connection_and_never_sends_while_down() -> None:
-    stub = FakeStub(lambda argv: False)
+    stub = FakeStub(lambda _argv: Executed(0))
     channel = FakeChannel(ready=False)
     ws = workspace(stub, channel)
     with pytest.raises(SandboxToolError, match="连不上"):
@@ -69,7 +53,7 @@ async def test_once_waits_for_the_connection_and_never_sends_while_down() -> Non
 
 
 async def test_sh_reports_an_unknown_outcome_instead_of_running_twice() -> None:
-    stub = FakeStub(lambda argv: argv[:3] == ["/opt/ygg/ygg", "sh", "run"])
+    stub = FakeStub(lambda argv: drops(argv) if argv[:3] == ["/opt/ygg/ygg", "sh", "run"] else Executed(0))
     ws = workspace(stub, FakeChannel())
     settings = Settings.model_validate({"moderation": {"enabled": False}})
     session = cast(Any, type("S", (), {"backend": ws})())

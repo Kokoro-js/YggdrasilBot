@@ -5,15 +5,15 @@ import json
 import random
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import fakeredis
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 
-from tests.support.db import insert_message, purge_groups, unit_vector
+from tests.support.db import insert_message, unit_vector
 from tests.support.files import png
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
@@ -57,33 +57,28 @@ ON = {
 
 
 @pytest.fixture
-async def stickers() -> AsyncIterator[list[int]]:
+async def stickers() -> list[int]:
     """Three sendable stickers the group has used, plus one disabled and one flagged unsafe; their ids (sendable
     first)."""
-    refs = [uuid.uuid4().hex for _ in range(5)]
     async with get_session() as session:
         rows = [
             Sticker(
                 kind="image",
-                ref=ref,
+                ref=uuid.uuid4().hex,
                 status="ready",
                 description=f"表情{i}",
                 usage="接梗",
                 enabled=i != 3,
                 unsafe_category="sexual" if i == 4 else "",
             )
-            for i, ref in enumerate(refs)
+            for i in range(5)
         ]
         session.add_all(rows)
         await session.flush()
         for st in rows:
             session.add(StickerBlob(sticker_id=st.id, data=png(size=(4, 3))))
             session.add(StickerUsage(sticker_id=st.id, group_id=GROUP, count=5))
-        ids = [st.id for st in rows]
-    yield ids
-    async with get_session() as session:
-        await session.execute(delete(Sticker).where(Sticker.ref.in_(refs)))
-    await purge_groups(GROUP)
+        return [st.id for st in rows]
 
 
 class Decisions:
@@ -175,7 +170,6 @@ async def test_the_candidates_are_the_stickers_nearest_to_the_chat_less_the_ones
     decisions: Decisions,
     snapshot: Callable[..., Snapshot],
     search_space: int,
-    fake_redis: fakeredis.FakeAsyncRedis,
 ) -> None:
     far, near, mid = stickers[:3]
     async with get_session() as session:
@@ -211,7 +205,7 @@ async def test_without_usable_vectors_the_candidates_are_the_weighted_sample(
 
     async def offered(minute: int) -> set[str]:
         await insert_message(GROUP, "笑死", sent_at=NOW + timedelta(minutes=minute, seconds=-30))
-        decisions.answers.append(_answers(0.9, f"s{stickers[0]}"))
+        decisions.answers.append(_answers(0.55, f"s{stickers[0]}"))  # below sure_fit: the dice (chance 0) holds it
         await drop.maybe_drop(GROUP, now=NOW + timedelta(minutes=minute))
         return set(_candidate_keys(decisions.requests[-1]))
 
@@ -220,12 +214,12 @@ async def test_without_usable_vectors_the_candidates_are_the_weighted_sample(
     assert len(first) == 2
     assert first < sendable
 
-    assert (await retrieval.embed_pending())["embedded"] >= len(stickers)  # every tagged sticker, sendable or not
+    assert (await retrieval.embed_pending())["embedded"] == len(stickers)  # every tagged sticker, sendable or not
     async with get_session() as session:
         embedded = await session.scalars(
             select(MemoryVector.ref_id).where(MemoryVector.kind == "sticker", MemoryVector.space_id == search_space)
         )
-        assert set(stickers) <= set(embedded)
+        assert set(embedded) == set(stickers)
 
     async def down(texts: list[str], **_: Any) -> list[list[float]]:
         raise TimeoutError
@@ -251,7 +245,7 @@ async def test_a_decision_waits_for_enough_new_messages_from_members(
     assert (await drop.maybe_drop(GROUP, now=NOW)).outcome == "quiet"
 
     await insert_message(GROUP, "二", sent_at=NOW - timedelta(minutes=1))
-    decisions.answers.append(_answers(0.9, f"s{stickers[0]}"))
+    decisions.answers.append(_answers(0.55, f"s{stickers[0]}"))
     assert (await drop.maybe_drop(GROUP, now=NOW)).outcome == "dice"  # decided (chance 0): no send, no gap
     assert (await drop.maybe_drop(GROUP, now=NOW + timedelta(minutes=5))).outcome == "quiet"
     assert len(decisions.requests) == 1
@@ -259,29 +253,32 @@ async def test_a_decision_waits_for_enough_new_messages_from_members(
 
 @pytest.mark.db
 @pytest.mark.parametrize(
-    ("answers", "outcome"),
+    ("fit", "pick", "outcome"),
     [
-        (_answers(0.3, "s0"), "unfit"),
-        ({"fit": RefusalAnswer(), "pick": RefusalAnswer()}, "refused"),
-        (_answers(0.9, "s999999999"), "refused"),  # not one of the candidates
+        (0.61, None, "sent"),  # above sure_fit it goes out without the dice, which never let one through here
+        (0.6, None, "dice"),
+        (0.3, None, "unfit"),
+        (0.9, "s999999999", "refused"),  # not one of the candidates
+        (None, None, "refused"),  # the model answered neither question
     ],
 )
-async def test_nothing_is_queued_when_the_model_says_no(
-    answers: dict[str, Any],
+async def test_only_a_fit_above_sure_fit_goes_out_without_the_dice(
+    fit: float | None,
+    pick: str | None,
     outcome: str,
     stickers: list[int],
     decisions: Decisions,
     snapshot: Callable[..., Snapshot],
     fake_redis: fakeredis.FakeAsyncRedis,
 ) -> None:
-    _install(snapshot)
-    await insert_message(GROUP, "在吗", sent_at=NOW - timedelta(minutes=1))
-    decisions.answers.append(answers)
+    _install(snapshot, chance=0.0)
+    await insert_message(GROUP, "笑死", sent_at=NOW - timedelta(minutes=1))
+    refusal: dict[str, Answer] = {"fit": RefusalAnswer(), "pick": RefusalAnswer()}
+    decisions.answers.append(refusal if fit is None else _answers(fit, pick or f"s{stickers[0]}"))
 
     assert (await drop.maybe_drop(GROUP, now=NOW)).outcome == outcome
-    assert await _queued(fake_redis) == []
-    [recorded] = await _drops()  # a decision that sends nothing is still on record
-    assert (recorded.outcome, recorded.sticker_id) == (outcome, None)
+    assert len(await _queued(fake_redis)) == (outcome == "sent")
+    assert [d.outcome for d in await _drops()] == [outcome]  # a decision that sends nothing is still on record
 
 
 @pytest.mark.db

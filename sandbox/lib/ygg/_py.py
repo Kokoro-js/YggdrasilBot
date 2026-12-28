@@ -13,6 +13,7 @@ import json
 import os
 import secrets
 import signal
+import site
 import subprocess
 import sys
 import time
@@ -108,6 +109,9 @@ def start_kernel() -> tuple[int, dict[str, Any]]:
     with os.fdopen(fd, "w") as f:
         json.dump(conn, f)
     os.replace(f"{CONNECTION}.tmp", CONNECTION)
+    # Python only searches the user site when it is there at start: without it, what a cell installs with pip into a
+    # fresh workspace could not be imported until the kernel restarts.
+    os.makedirs(site.getusersitepackages(), exist_ok=True)
     env = dict(os.environ)
     env.update(
         MPLBACKEND="module://matplotlib_inline.backend_inline",

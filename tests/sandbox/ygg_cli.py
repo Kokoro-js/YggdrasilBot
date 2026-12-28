@@ -8,16 +8,13 @@ import time
 import uuid
 from typing import Any
 
+from tests.support.files import png
 from yggdrasil.sandbox.backend import SandboxdWorkspace
 
 YGG = "/opt/ygg/ygg"
 REAP = "/opt/ygg/reap"
 
-# A valid 1x1 PNG.
-PNG = bytes.fromhex(
-    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
-    "1f15c4890000000d49444154789c6360f8cfc0f01f0005000201e5270ab50000000049454e44ae426082"
-)
+PNG = png()
 
 
 def scratch(kind: str) -> str:

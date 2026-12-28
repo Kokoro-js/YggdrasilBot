@@ -19,6 +19,7 @@ authors = [{ name = "FYWinds", email = "i@windis.cn" }]
 dependencies = [
     "alembic>=1.20.0",
     "asyncpg>=0.32.0",
+    "av>=19.1.0",
     "cryptography>=50.0.2",
     "curl-cffi>=0.16.3",
     "grpcio>=1.84.0",
@@ -73,6 +74,7 @@ test = [
     "pytest",
     "pytest-asyncio",
     "pytest-randomly",
+    "pytest-xdist",
     "nonebug",
     "fakeredis[lua]>=2.40.0",
     "looptime>=0.9",
@@ -114,9 +116,9 @@ known-first-party = ["yggdrasil", "tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
-pythonpath = ["."]
+pythonpath = [".", "sandbox/lib"]
 testpaths = ["tests"]
-markers = ["db: needs the test database; runs only with YGG_TEST_DB=1 (tests/conftest.py)"]
+markers = ["db: needs the test database; runs only with YGG_TEST_DB=1 (tests/fixtures.py)"]
 
 [tool.basedpyright]
 typeCheckingMode = "basic"

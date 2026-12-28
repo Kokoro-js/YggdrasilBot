@@ -30,7 +30,6 @@ _TREE_SKIP = (
     ".mypy_cache",
     ".pytest_cache",
     ".ruff_cache",
-    ".pydantic-ai-conformance-*",
 )
 _TREE_LINES = 50
 TREE_SCRIPT = (

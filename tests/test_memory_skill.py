@@ -1,16 +1,16 @@
 """The ``memory`` skill (``agent.skills.memory``): a member changes only their own profile; topics, the glossary and
 other members' profiles take a superuser. Every change is audited with the requester as actor."""
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from pydantic_ai import RunContext
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from tests.support.agent import run_ctx
-from tests.support.db import purge_groups
+from tests.support.db import topic
 from tests.support.groups import fresh_group
 from yggdrasil import runtime
 from yggdrasil.agent.deps import Deps
@@ -26,25 +26,7 @@ pytestmark = pytest.mark.db
 
 GROUP, OTHER_GROUP = fresh_group(), fresh_group()
 ROOT, ALICE, BOB = 90001, 20001, 20002
-ACTORS = [f"qq:{uid}" for uid in (ROOT, ALICE, BOB)]
 DENIED = "[工具错误] 没有权限"
-
-
-def _topic(group_id: int, title: str) -> Topic:
-    now = datetime.now(UTC)
-    return Topic(
-        group_id=group_id,
-        title=title,
-        summary=f"{title}的摘要",
-        keywords=[],
-        participants=[ALICE, BOB],
-        start_at=now,
-        end_at=now,
-        first_msg_id=1,
-        last_msg_id=1,
-        msg_count=10,
-        status="open",
-    )
 
 
 def _fact(text: str, **fields: Any) -> UserProfileFact:
@@ -52,34 +34,21 @@ def _fact(text: str, **fields: Any) -> UserProfileFact:
 
 
 @pytest.fixture
-async def rows(
-    monkeypatch: pytest.MonkeyPatch, snapshot: Callable[..., runtime.Snapshot]
-) -> AsyncIterator[dict[str, int]]:
+async def rows(snapshot: Callable[..., runtime.Snapshot]) -> dict[str, int]:
     """A group with two open topics and Bob's profile of two facts (one archived); another group with one topic."""
-
-    async def publish(_reason: str) -> None:
-        return None
-
-    monkeypatch.setattr(runtime, "publish_change", publish)
     snapshot(superusers=frozenset({ROOT}))
-    started = datetime.now(UTC)
-    await purge_groups(GROUP, OTHER_GROUP)
     made: dict[str, Any] = {
-        "lunch": _topic(GROUP, "午饭"),
-        "rust": _topic(GROUP, "Rust 报错"),
-        "elsewhere": _topic(OTHER_GROUP, "别的群"),
+        "lunch": topic(GROUP, "午饭", participants=[ALICE, BOB], msg_count=10),
+        "rust": topic(GROUP, "Rust 报错"),
+        "elsewhere": topic(OTHER_GROUP, "别的群"),
         "job": _fact("在找数据爬虫岗", source_msg_ids=[1, 2], importance=3),
-        "old": _fact("用 Arch Linux", source_msg_ids=[3], archived_at=started, archive_reason="cap"),
+        "old": _fact("用 Arch Linux", source_msg_ids=[3], archived_at=datetime.now(UTC), archive_reason="cap"),
     }
     async with get_session() as s:
         s.add(UserProfile(group_id=GROUP, user_id=BOB, display_name="Bob", summary="在找数据爬虫岗"))
         s.add_all(made.values())
         await s.flush()
-        ids = {key: row.id for key, row in made.items()}
-    yield ids
-    await purge_groups(GROUP, OTHER_GROUP)
-    async with get_session() as s:
-        await s.execute(delete(ConfigAudit).where(ConfigAudit.actor.in_(ACTORS), ConfigAudit.at >= started))
+        return {key: row.id for key, row in made.items()}
 
 
 def _as(user_id: int, settings: Settings | None = None) -> RunContext[Deps]:
@@ -184,11 +153,11 @@ async def test_topics_and_the_glossary_take_a_superuser(rows: dict[str, int]) ->
     assert edited.startswith("已改")
     assert (await _said(memory.edit_topic(root, lunch, importance=6))).startswith("[工具错误] 重要度")
     async with get_session() as s:
-        topic = await s.get(Topic, lunch)
-        assert topic is not None
-        assert (topic.title, topic.summary, topic.importance) == ("食堂", "涨价了", 5)
-        assert topic.weight == topic_weight(5, 10, 2)
-        assert topic.scored_at is not None  # curation leaves it alone
+        changed = await s.get(Topic, lunch)
+        assert changed is not None
+        assert (changed.title, changed.summary, changed.importance) == ("食堂", "涨价了", 5)
+        assert changed.weight == topic_weight(5, 10, 2)
+        assert changed.scored_at is not None  # curation leaves it alone
 
     # A topic of another group is not this group's to change.
     assert "本群没有编号" in await _said(memory.set_topic_status(root, rows["elsewhere"], "archive"))
@@ -219,9 +188,9 @@ async def test_a_profile_can_be_cleared_and_recording_stopped_by_its_owner(rows:
         assert emptied is not None
         assert (emptied.summary, emptied.interests, emptied.traits) == ("", [], [])
         assert emptied.since is not None  # what he said before stays out of the profile later chat builds
-        topic = await s.get(Topic, rows["lunch"])
-        assert topic is not None
-        assert topic.participants == [ALICE]
+        left = await s.get(Topic, rows["lunch"])
+        assert left is not None
+        assert left.participants == [ALICE]
     assert "没有可清空的画像" in await _said(memory.clear_profile(bob))
 
 

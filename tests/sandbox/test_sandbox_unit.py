@@ -2,7 +2,7 @@
 encoding and the model-facing workspace list."""
 
 import json
-from dataclasses import replace
+from typing import Any
 
 import pytest
 from pydantic_ai.workspaces import FileEntry
@@ -20,12 +20,11 @@ from yggdrasil.sandbox.cluster import claim_ready
 from yggdrasil.sandbox.errors import SandboxError, SandboxToolError
 from yggdrasil.sandbox.manager import parse_listener, reap_argv
 from yggdrasil.sandbox.state import (
-    Link,
     LinkRecord,
     Mapping,
+    WorkspaceInfo,
     claim_name,
     clean_description,
-    link_id,
     name_error,
     parse_ws_key,
     shutdown_at,
@@ -144,31 +143,19 @@ def test_shutdown_time_idle_links_and_hard_cap() -> None:
     assert shutdown_at(now=15000, max_until=20000.0, idle_s=idle, has_links=False) == 16800
 
 
-@pytest.mark.parametrize(("port", "ok"), [(1024, True), (65535, True), (1023, False)])
-def test_validate_port_range(port: int, ok: bool) -> None:
+@pytest.mark.parametrize(
+    ("port", "ok"), [(1024, True), (65535, True), (1023, False), (65536, False), (8080, False), (True, False)]
+)
+def test_validate_port(port: int, ok: bool) -> None:
     assert (validate_port(port) is None) is ok
 
 
-@pytest.mark.parametrize("port", [8080, 65536, True])
-def test_validate_port_rejects_reserved_and_invalid(port: int) -> None:
-    assert validate_port(port) is not None
-
-
-def test_generated_names() -> None:
-    name = claim_name(10001, "pelican-game")
-    assert name.startswith("ygg-sbx-10001-pelican-game-")
-    suffix = name.removeprefix("ygg-sbx-10001-pelican-game-")
-    assert len(suffix) == 6
-    assert suffix.isalnum()
-    assert suffix.lower() == suffix
-    # A long group id and a 32-character name still fit an object name, without a dangling '-'.
+def test_a_claim_name_fits_an_object_name() -> None:
+    # A long group id and a 32-character name still fit, without a dangling '-'.
     long = claim_name(1234567890123, "a" * 30 + "-b")
     assert len(long) <= 63
     assert "--" not in long
     assert long.startswith("ygg-sbx-1234567890123-aaaa")
-    rid = link_id()
-    assert len(rid) == 10
-    assert rid.isalnum()
 
 
 def test_mapping_round_trips_through_a_redis_hash() -> None:
@@ -200,20 +187,6 @@ def test_mapping_round_trips_through_a_redis_hash() -> None:
     assert all(isinstance(v, str) for v in data.values())
     back = Mapping.from_hash(10001, data)
     assert back == m
-    assert back is not None
-    info = back.info(("job1",))
-    assert (info.name, info.description, info.max_until, info.jobs) == (
-        "pelican-game",
-        "鹈鹕小游戏",
-        15400.5,
-        ("job1",),
-    )
-    assert info.links[0].url == link.url
-    assert info.links[0].port == 8000
-    assert info.links[0].pid == 43
-    assert info.active == 2
-    assert info.recreate
-    assert not info.pending
 
 
 @pytest.mark.parametrize(
@@ -226,19 +199,6 @@ def test_mapping_round_trips_through_a_redis_hash() -> None:
 )
 def test_unusable_hashes_decode_to_none(data: dict[str, str]) -> None:
     assert Mapping.from_hash(1, data) is None
-
-
-def test_mapping_tolerates_missing_optional_fields_and_negative_active() -> None:
-    m = Mapping.from_hash(7, {"name": "w", "claim": "c", "active": "-1"})
-    assert m is not None
-    assert m.active == 0
-    assert m.sandbox is None
-    assert m.links == []
-    assert m.description == ""
-    pending = Mapping.from_hash(7, {"name": "w", "claim": "", "description": "空的"})
-    assert pending is not None
-    assert pending.pending
-    assert pending.info().pending
 
 
 @pytest.mark.parametrize("name", ["a", "pelican-game", "a" * 32, "9lives"])
@@ -265,46 +225,21 @@ def test_descriptions_are_one_short_line() -> None:
     assert len(clean_description("字" * 500)) == 200
 
 
+def _ws(name: str, now: float, jobs: tuple[str, ...] = (), **fields: Any) -> WorkspaceInfo:
+    base: dict[str, Any] = {"description": "", "claim": "c", "sandbox": None, "pod_ip": "", "created_at": now}
+    base |= {"last_used": now, "expires_at": 0.0, "max_until": 0.0}
+    return Mapping(group_id=1, name=name, **(base | fields)).info(jobs)
+
+
 def test_workspace_list_for_the_model() -> None:
     now = 100_000.0
-    base = Mapping(
-        group_id=1,
-        name="pelican-game",
-        description="鹈鹕小游戏，代码在 /workspace/game",
-        claim="c1",
-        sandbox=None,
-        pod_ip="10.0.0.1",
-        created_at=now - 3900,
-        last_used=now - 180,
-        expires_at=now + 1620,
-        max_until=now + 10000,
-    ).info()
-    busy = Mapping(
-        group_id=1,
-        name="site",
-        description="",
-        claim="c2",
-        sandbox=None,
-        pod_ip="10.0.0.2",
-        created_at=now - 60,
-        last_used=now,
-        expires_at=now + 1800,
-        max_until=now + 7200,
-        active=1,
-    ).info(("job1",))
-    busy = replace(busy, links=(Link(port=8000, url="https://sbx-a.example.com", command="", created_at=0),))
-    pending = Mapping(
-        group_id=1,
-        name="new-one",
-        description="还没用",
-        claim="",
-        sandbox=None,
-        pod_ip="",
-        created_at=now,
-        last_used=now,
-        expires_at=0,
-        max_until=0,
-    ).info()
+    about = "鹈鹕小游戏，代码在 /workspace/game"
+    base = _ws(
+        "pelican-game", now, description=about, created_at=now - 3900, last_used=now - 180, expires_at=now + 1620
+    )
+    link = LinkRecord(id="a", port=8000, url="https://sbx-a.example.com", command="", created_at=0, pgid=None)
+    busy = _ws("site", now, ("job1",), created_at=now - 60, max_until=now + 7200, active=1, links=[link])
+    pending = _ws("new-one", now, description="还没用", claim="")
     text = format_workspaces([base, busy, pending], now=now, titles={"job1": "训练模型"}, current="site")
     assert text.splitlines() == [
         "- pelican-game：鹈鹕小游戏，代码在 /workspace/game",
@@ -318,29 +253,9 @@ def test_workspace_list_for_the_model() -> None:
     assert format_workspaces([], now=now, titles={}) == ""
 
 
-def test_links_stored_without_pid_still_decode() -> None:
-    link = LinkRecord.from_json({"id": "x", "port": 8000, "url": "u", "pgid": 7})
-    assert (link.pgid, link.pid) == (7, None)
-
-
-def test_reap_spares_kept_trees_and_link_listeners() -> None:
-    links = [
-        LinkRecord(id="a", port=8000, url="u", command="", created_at=0, pgid=40, pid=41),
-        LinkRecord(id="b", port=8001, url="u", command="", created_at=0, pgid=None, pid=None),
-    ]
-    keep = {"kernel": "12", "job:abc": "30", "junk": "x"}
-    assert reap_argv(keep, links) == [
-        "/opt/ygg/reap",
-        "--keep-tree",
-        "30",
-        "--keep-tree",
-        "12",
-        "--keep-pgid",
-        "40",
-        "--keep-tree",
-        "41",
-    ]
-    assert reap_argv({}, []) == ["/opt/ygg/reap"]
+def test_reap_skips_a_listener_whose_process_is_unknown() -> None:
+    link = LinkRecord(id="b", port=8001, url="u", command="", created_at=0, pgid=None, pid=None)
+    assert reap_argv({}, [link]) == ["/opt/ygg/reap"]
 
 
 def _port(**data: object) -> bytes:

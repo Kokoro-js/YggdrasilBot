@@ -60,8 +60,11 @@ The worker turns the raw message stream into memory the agent can search:
 - **Daily digests**: one summary of each day in a fixed plain-text format (overview, then numbered events with message counts and participants).
 - **Hybrid search**: BM25 with the jieba tokenizer (ParadeDB `pg_search`) plus pgvector embeddings, fused with RRF, over messages, topics, glossary and digests.
 - **Stickers**: custom stickers seen in chat are saved on first sight (QQ image links expire quickly), counted per group, and described, tagged and moderation-flagged by a vision model (`sticker` route). Flagged stickers stay enabled unless `moderation.disable_unsafe_stickers` is on, but the bot never sends them on its own.
-- **Sticker drops** (`sticker_drop`, off by default): every five minutes, once enough members' messages came in since the last decision, a decision model (`sticker_pick` route: `typesafe/jev-1.14` or another model on OpenRouter's Decisions API, or `gemini-decision-1` on Google's own, picked by the provider's base URL) judges whether the live chat invites a sticker and picks one from the collected stickers whose tags are nearest to the last messages (embedding similarity; a sticker the bot sent in the past week rarely comes up again). Without an embedding route the candidates are a weighted sample instead (log-compressed use counts, so rare ones get picked too; recent picks weigh less). A daily cap, a minimum gap, an activity window, a fit threshold and a final dice roll keep it occasional.
+- **Sticker drops** (`sticker_drop`, off by default): every five minutes, once enough members' messages came in since the last decision, a decision model (`sticker_pick` route: `typesafe/jev-1.14` or another model on OpenRouter's Decisions API, or `gemini-decision-1` on Google's own, picked by the provider's base URL) judges whether the live chat invites a sticker and picks one from the collected stickers whose tags are nearest to the last messages (embedding similarity; a sticker the bot sent in the past week rarely comes up again). Without an embedding route the candidates are a weighted sample instead (log-compressed use counts, so rare ones get picked too; recent picks weigh less). A daily cap, a minimum gap, an activity window, a fit threshold and a final dice roll (skipped when the fit is above `sure_fit`) keep it occasional.
+- **Picture search** (`image_embedding` route, a multimodal embedding model such as `wemm-embedding-2b`): every photo and sticker members send gets a vector, so `search_images` and the console's 图片 page find them by what they show, or by a similar picture ("who posted this before?"). The vectors and who sent what are kept; the pictures themselves are a size-capped cache of shrunk copies (`gallery.cache_max_mb`, 1 GB by default, the longest unseen go first). A picture that left the cache is only reachable through QQ, which deletes it about 30 days after it was sent. `python -m yggdrasil.cli images-backfill` indexes what is already in the message history.
 - **Privacy**: members can say `不要记我` / `记得我` / `忘记我` (with an @mention) to opt out, opt back in, or delete what was stored about them.
+- **X cards**: `xgg <X post link>` (or `xgg` as a reply to a message with one) sends the post as a picture of a card: its text in Chinese with the original below, pictures, the posts it answers and the one it quotes; GIFs follow as moving pictures. The `translate` route's model translates and refuses what the bot does not discuss; a post it or the provider's safeguard refuses shows only the reason. Quoting the card in a chat or tldr request gives the bot its full text.
+- **Starting over**: `/clear` (with an @mention) keeps the group's earlier chat out of later requests; words after it are answered right away. A reply to a request the model provider refused, or to the bot's notice about it, is answered without that chat too. Searching the history still finds everything.
 
 ### Doing real work: sandbox workspaces
 
@@ -72,6 +75,7 @@ gVisor pod, claimed from a warm pool.
 - `background` runs long commands, and `delegate` hands a small multi-step task to an inner coding agent, which works quickly: the bot rewrites the request into a narrow task, and at the time limit (10 minutes by default) the agent is told to stop and summarize what it finished. `delegate` can be switched off on its own (`tools.sandbox_delegate`). Both report back to the group when they finish.
 - Agents inside a workspace reach models through the bot's LLM relay, with a short-lived per-job token and budget instead of a provider key.
 - Code in a workspace can call the chat model's own tools and fetch chat images and files by reference over the same relay port (`tool(...)` / `media(...)` in `py`, `ygg tool` / `ygg media` in shell scripts and background jobs), so one script can batch dozens of searches or page reads. Tokens are per chat run or job, with their own call limit (30 per run, 120 per job by default).
+- That code can also fetch the group's stored chat as a CSV (`media("chat?days=7&user=123")`: a time range, the last 30 days by default, and optionally certain members; recalled messages and members who asked not to be recorded are left out), so questions like "what does everyone keep saying" or "draw a word cloud" are answered by counting instead of from a few search results. It needs `search_history` among the group's tools.
 - Services started in a workspace can be published on a public link, on a domain reserved for untrusted content.
 
 ### Rendering
@@ -88,9 +92,10 @@ tools and `generate_image` too, and fetch the result to work on it.
 
 ### Safety and operations
 
+- **Input filter**: regular expressions set in the console (`input_filter`, globally or per group). When any line of a request or of the message it quotes matches one, the request is refused with a configurable message and no model is called. The surrounding chat is not checked, and superusers' `ops` commands are exempt.
 - **Moderation**: an optional Qwen3Guard classifier checks requests and replies. Suspicious replies are held for a superuser's review instead of being sent.
 - **Guardrails in code**: per-user and per-group concurrency limits with bounded queues, a daily token budget per group, usage limits per run, SSRF-guarded fetching, untrusted content fenced in prompts, and action tools only handed to a run once the speaker is allowed to use them.
-- **Dashboard**: providers and model routes, groups and per-group settings, triggers (with a live tester), versioned prompts, stickers, search providers, memory browser, review queue, sandbox workspaces and a searchable, permanent history of background jobs with their full event logs, and invocation history with tool calls, token usage and latency. Every configuration change is audited.
+- **Dashboard**: providers and model routes, groups and per-group settings, triggers (with a live tester), versioned prompts, stickers, picture search, search providers, memory browser, review queue, sandbox workspaces and a searchable, permanent history of background jobs with their full event logs, and invocation history with tool calls, token usage and latency. Every configuration change is audited.
 - **Observability**: OpenTelemetry traces, metrics and logs, with invocations linked to their traces.
 - **Any model**: OpenAI- and Anthropic-compatible providers, a model route per task (chat, tldr, vision, memory, moderation, embeddings, ...) with fallbacks; model capabilities come from models.dev.
 
@@ -167,7 +172,7 @@ sequenceDiagram
 |---|---|
 | Web | `web_search`, `read_url`, `search_x`, `read_x` |
 | Attachments | `view_image`, `read_file`, `expand_forward` |
-| Group memory | `search_history`, `get_messages_around`, `recent_chat`, `lookup_glossary`, `get_profile` |
+| Group memory | `search_history`, `get_messages_around`, `recent_chat`, `search_images`, `lookup_glossary`, `get_profile` |
 | Pictures (in chat the skill `draw`, loaded on demand) | `render_markdown`, `render_mermaid`, `render_html`, `generate_image` |
 | Workspaces | `open_workspace`, `sh`, `py`, `sandbox_put`, `reset_workspace` |
 | Background jobs | `background`, `delegate`, `jobs`, `cancel_job` |
@@ -315,10 +320,11 @@ yggdrasil/
   memory/       topics, glossary, profiles, digests, hybrid search
   ingest/       message normalization and storage
   stickers/     sticker collection, vision tagging and sticker drops
+  gallery/      picture index: collection, cache, vectors, search
   tools/        web reading and search, documents, rendering client
   sandbox/      workspace manager, background jobs, inner agent
   relay/        LLM relay for agents inside workspaces
-  moderation/   guard model, review queue
+  moderation/   input filter, guard model, review queue
   ops/          natural-language admin agent
   admin/        dashboard API
   worker/       taskiq broker and scheduled tasks

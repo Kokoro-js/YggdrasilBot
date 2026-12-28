@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from tests.support.routes import Answer, Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
 from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import bilibili
@@ -35,9 +36,7 @@ async def test_bilibili_video_uses_public_api() -> None:
         },
     }
     routes = Routes({VIEW_API: httpx.Response(200, json=payload)})
-    async with routes.client() as client:
-        result = await bilibili.video(client, httpx.URL("https://www.bilibili.com/video/BV1xx411c7mD/?p=1"))
-    assert isinstance(result, Extracted)
+    result = await read(bilibili.page, "https://www.bilibili.com/video/BV1xx411c7mD/?p=1", routes)
     assert routes.seen[0].url.params["bvid"] == "BV1xx411c7mD"
     assert "Mozilla" not in routes.seen[0].headers["user-agent"]
     assert result.title == "字幕君交流场所"
@@ -49,20 +48,20 @@ async def test_bilibili_video_uses_public_api() -> None:
 
 
 async def test_bilibili_deleted_video_raises() -> None:
-    async with Routes({VIEW_API: httpx.Response(200, json={"code": -404, "message": "啥都木有"})}).client() as client:
-        with pytest.raises(ToolError, match="不存在"):
-            await bilibili.video(client, httpx.URL("https://www.bilibili.com/video/BV1GJ411x7h7"))
+    routes = Routes({VIEW_API: httpx.Response(200, json={"code": -404, "message": "啥都木有"})})
+    with pytest.raises(ToolError, match="不存在"):
+        await ask(bilibili.video, "https://www.bilibili.com/video/BV1GJ411x7h7", routes)
 
 
 async def test_bilibili_risk_control_falls_back_to_generic() -> None:
-    async with Routes({VIEW_API: httpx.Response(412, html="<html>blocked</html>")}).client() as client:
-        assert await bilibili.video(client, httpx.URL("https://www.bilibili.com/video/BV1GJ411x7h7")) is None
+    routes = Routes({VIEW_API: httpx.Response(412, html="<html>blocked</html>")})
+    assert await ask(bilibili.video, "https://www.bilibili.com/video/BV1GJ411x7h7", routes) is None
 
 
 async def test_b23_short_link_resolves_to_target() -> None:
     target = "https://www.bilibili.com/video/BV1xx411c7mD?share_source=qq"
-    async with Routes({"b23.tv": httpx.Response(302, headers={"Location": target})}).client() as client:
-        assert await bilibili.short_link(client, httpx.URL("https://b23.tv/abcd123")) == target
+    routes = Routes({"b23.tv": httpx.Response(302, headers={"Location": target})})
+    assert await ask(bilibili.short_link, "https://b23.tv/abcd123", routes) == target
 
 
 # --------------------------------------------------------------------------- subtitles
@@ -118,9 +117,7 @@ async def test_bilibili_subtitles_become_a_timed_transcript() -> None:
 
     routes = _bili_routes(dm_view)
     routes.answers["https://sub.example.com/cc"] = subtitle
-    async with routes.client() as client:
-        result = await bilibili.video(client, httpx.URL("https://www.bilibili.com/video/BV1xx411c7mD?p=2"))
-    assert isinstance(result, Extracted)
+    result = await read(bilibili.video, "https://www.bilibili.com/video/BV1xx411c7mD?p=2", routes)
     assert result.final_url == "https://www.bilibili.com/video/BV1xx411c7mD?p=2"
     assert result.text.endswith("字幕（P2 · 中文（中国））：\n\n[0:00] 第一句 第二句\n\n[1:01] 第三句")
     assert "https://sub.example.com/ai" not in [str(r.url) for r in routes.seen]  # uploaded subtitles win over AI
@@ -133,9 +130,7 @@ async def test_bilibili_part_number_out_of_range_reads_the_first_part() -> None:
         return httpx.Response(200, json={"code": 0, "data": {"subtitle": {"subtitles": []}}})
 
     routes = _bili_routes(dm_view)
-    async with routes.client() as client:
-        result = await bilibili.video(client, httpx.URL("https://www.bilibili.com/video/BV1xx411c7mD?p=9"))
-    assert isinstance(result, Extracted)
+    result = await read(bilibili.video, "https://www.bilibili.com/video/BV1xx411c7mD?p=9", routes)
     assert result.final_url == "https://www.bilibili.com/video/BV1xx411c7mD"
 
 
@@ -153,9 +148,8 @@ async def test_bilibili_part_number_out_of_range_reads_the_first_part() -> None:
 )
 async def test_bilibili_without_subtitles_says_why(dm_view: httpx.Response, listed: list, note: str) -> None:
     view = {**BILI_VIEW, "data": {**BILI_VIEW["data"], "subtitle": {"list": listed}}}
-    async with _bili_routes(dm_view, view).client() as client:
-        result = await bilibili.video(client, httpx.URL("https://www.bilibili.com/video/BV1xx411c7mD"))
-    assert isinstance(result, Extracted)
+    routes = _bili_routes(dm_view, view)
+    result = await read(bilibili.video, "https://www.bilibili.com/video/BV1xx411c7mD", routes)
     assert result.text.endswith(f"（{note}，只有标题和简介，无法得知视频里具体说了什么）")
 
 
@@ -259,9 +253,7 @@ ARTICLE: dict[str, Any] = {
 
 async def test_bilibili_article_from_the_article_api() -> None:
     routes = Routes({ARTICLE_API: httpx.Response(200, json=ARTICLE)})
-    async with routes.client() as client:
-        result = await bilibili.page(client, httpx.URL("https://www.bilibili.com/read/cv123?from=search"))
-    assert isinstance(result, Extracted)
+    result = await read(bilibili.page, "https://www.bilibili.com/read/cv123?from=search", routes)
     assert (result.final_url, result.title, result.via) == (
         "https://www.bilibili.com/read/cv123",
         "折纸入门",
@@ -328,15 +320,6 @@ async def test_bilibili_page_matches_articles_posts_and_dynamics_only() -> None:
     assert routes.seen == []
 
 
-async def test_bilibili_page_still_reads_videos() -> None:
-    routes = _bili_routes(httpx.Response(200, json={"code": 0, "data": {"subtitle": {"subtitles": []}}}))
-    async with routes.client() as client:
-        result = await bilibili.page(client, httpx.URL("https://www.bilibili.com/video/BV1xx411c7mD"))
-    assert isinstance(result, Extracted)
-    assert result.final_url == "https://www.bilibili.com/video/BV1xx411c7mD"
-    assert routes.seen[0].url.params["bvid"] == "BV1xx411c7mD"
-
-
 @pytest.mark.parametrize(
     ("link", "answers", "error"),
     [
@@ -372,9 +355,8 @@ async def test_bilibili_page_still_reads_videos() -> None:
     ],
 )
 async def test_bilibili_missing_article_or_post_raises(link: str, answers: dict, error: str) -> None:
-    async with Routes(answers).client() as client:
-        with pytest.raises(ToolError, match=error):
-            await bilibili.page(client, httpx.URL(link))
+    with pytest.raises(ToolError, match=error):
+        await ask(bilibili.page, link, Routes(answers))
 
 
 async def test_bilibili_rate_limited_article_is_read_from_its_opus_page() -> None:
@@ -386,9 +368,7 @@ async def test_bilibili_rate_limited_article_is_read_from_its_opus_page() -> Non
             opus_page: httpx.Response(200, html=page_html({"id": POST_ID, "detail": opus_item([para(word("正文"))])})),
         }
     )
-    async with routes.client(follow_redirects=True) as client:
-        result = await bilibili.page(client, httpx.URL("https://www.bilibili.com/read/cv123"))
-    assert isinstance(result, Extracted)
+    result = await read(bilibili.page, "https://www.bilibili.com/read/cv123", routes)
     assert (result.final_url, result.title) == ("https://www.bilibili.com/read/cv123", "周末折纸记录")
     assert result.text.endswith("\n\n正文")
     assert [str(r.url.copy_with(query=None)) for r in routes.seen] == [
@@ -430,9 +410,7 @@ DRAW_DYNAMIC: dict[str, Any] = {
 
 async def test_bilibili_post_reads_the_dynamic_api_when_the_opus_api_is_risk_controlled() -> None:
     routes = Routes({OPUS_API: risk_control(-352), DYNAMIC_API: dynamic_answer(DRAW_DYNAMIC)})
-    async with routes.client() as client:
-        result = await bilibili.page(client, httpx.URL(f"https://www.bilibili.com/opus/{POST_ID}"))
-    assert isinstance(result, Extracted)
+    result = await read(bilibili.page, f"https://www.bilibili.com/opus/{POST_ID}", routes)
     assert [str(r.url.copy_with(query=None)) for r in routes.seen] == [OPUS_API, DYNAMIC_API]
     assert all(r.headers["user-agent"] == API_USER_AGENT for r in routes.seen)
     assert (result.final_url, result.title) == (f"https://t.bilibili.com/{POST_ID}", "纸鹤工坊的动态")
@@ -448,14 +426,12 @@ async def test_bilibili_post_falls_back_to_its_page_then_to_the_generic_reader()
     routes = Routes(
         {OPUS_API: blocked, DYNAMIC_API: risk_control(-352), opus_page: httpx.Response(200, html=page_html(state))}
     )
-    async with routes.client() as client:
-        result = await bilibili.page(client, httpx.URL(f"https://t.bilibili.com/{POST_ID}"))
-        assert isinstance(result, Extracted)
-        assert result.final_url == opus_page
-        assert result.text.endswith("\n\n正文")
-        assert [str(r.url.copy_with(query=None)) for r in routes.seen] == [OPUS_API, DYNAMIC_API, opus_page]
-        routes.answers[opus_page] = httpx.Response(200, html="<title>验证码_哔哩哔哩</title>")
-        assert await bilibili.page(client, httpx.URL(f"https://t.bilibili.com/{POST_ID}")) is None
+    result = await read(bilibili.page, f"https://t.bilibili.com/{POST_ID}", routes)
+    assert result.final_url == opus_page
+    assert result.text.endswith("\n\n正文")
+    assert [str(r.url.copy_with(query=None)) for r in routes.seen] == [OPUS_API, DYNAMIC_API, opus_page]
+    routes.answers[opus_page] = httpx.Response(200, html="<title>验证码_哔哩哔哩</title>")
+    assert await ask(bilibili.page, f"https://t.bilibili.com/{POST_ID}", routes) is None
 
 
 async def test_bilibili_repost_shows_the_original_and_its_video() -> None:
@@ -500,9 +476,7 @@ async def test_bilibili_repost_shows_the_original_and_its_video() -> None:
     routes = Routes(
         {OPUS_API: opus_answer(None, {"type": 1, "id": "1100000000000000002"}), DYNAMIC_API: dynamic_answer(repost)}
     )
-    async with routes.client() as client:
-        result = await bilibili.page(client, httpx.URL("https://t.bilibili.com/1100000000000000002"))
-    assert isinstance(result, Extracted)
+    result = await read(bilibili.page, "https://t.bilibili.com/1100000000000000002", routes)
     assert result.title == "路过的读者转发的动态"
     assert result.text.split("\n\n", 1)[1] == (
         "推荐一下 [网页链接](https://example.com/n)\n"
@@ -526,9 +500,7 @@ async def test_bilibili_article_dynamic_is_read_from_the_article_api() -> None:
             ARTICLE_API: httpx.Response(200, json=ARTICLE),
         }
     )
-    async with routes.client() as client:
-        result = await bilibili.page(client, httpx.URL(f"https://t.bilibili.com/{POST_ID}"))
-    assert isinstance(result, Extracted)
+    result = await read(bilibili.page, f"https://t.bilibili.com/{POST_ID}", routes)
     assert result.final_url == "https://www.bilibili.com/read/cv123"
     assert routes.seen[-1].url.params["id"] == "123"
 

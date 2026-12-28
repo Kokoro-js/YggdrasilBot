@@ -1,16 +1,33 @@
 """Shared provider probe and capability refresh helpers (used by ``admin.providers`` and ``cli``)."""
 
 import time
+from collections.abc import Sequence
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.crypto import decrypt
-from yggdrasil.db.models import Provider
-from yggdrasil.llm.catalog import Catalog, upstream_caps
+from yggdrasil.db.models import Provider, SettingsDoc
+from yggdrasil.llm.catalog import DEFAULT_TWINS, MANUAL_PREFIX, Catalog, ManualCaps, upstream_caps
 from yggdrasil.llm.protocols import gemini_root, is_gemini_host
+
+# ``settings`` row holding the console's twin list: ``{"twins": [[part of a model id, its stand-in], ...]}``.
+TWINS_KEY = "llm.twins"
+
+
+def _origin(url: str) -> tuple[str, str]:
+    parsed = urlsplit(url.strip())
+    return parsed.scheme.lower(), parsed.netloc.lower()
+
+
+def other_host(old_url: str, new_url: str) -> bool:
+    """Whether an address change moves to another host or scheme. A stored key must not follow it there: whoever
+    changes the address could not read the key, and the new host would."""
+    return _origin(old_url) != _origin(new_url)
 
 
 class ProviderProbe(BaseModel):
@@ -121,12 +138,24 @@ async def fetch_models(p: Provider) -> tuple[ProviderProbe, list[str], dict[str,
     return probe, ids, upstream
 
 
-def apply_caps(p: Provider, catalog: Catalog | None) -> None:
-    """Recompute ``model_caps`` from aliases, the stored upstream caps and models.dev."""
+async def load_twins(session: AsyncSession) -> tuple[tuple[str, str], ...]:
+    """The twin list saved in the console, or the built-in one while none was saved."""
+    doc = await session.get(SettingsDoc, TWINS_KEY)
+    if doc is None:
+        return DEFAULT_TWINS
+    return tuple((str(name), str(twin)) for name, twin in doc.value["twins"])
+
+
+def apply_caps(p: Provider, catalog: Catalog | None, twins: Sequence[tuple[str, str]]) -> None:
+    """Recompute ``model_caps``: what was typed in by hand, else the alias, the stored upstream caps and models.dev."""
     aliases = {str(k): str(v) for k, v in (p.model_aliases or {}).items()}
     upstream = p.upstream_caps or {}
     if catalog is not None:
-        p.model_caps = catalog.resolve([str(m) for m in p.models or ()], aliases, upstream)
-    elif upstream:
-        # models.dev unreachable: still take what the provider reports, keep the rest from last time.
-        p.model_caps = {**(p.model_caps or {}), **{k: v for k, v in upstream.items() if k not in aliases}}
+        caps = catalog.resolve([str(m) for m in p.models or ()], aliases, upstream, twins)
+    else:
+        # models.dev unreachable: still take what the provider reports, keep the rest from last time. A hand-typed
+        # entry is not kept that way: it may have just been removed.
+        kept = {k: v for k, v in (p.model_caps or {}).items() if not str(v["catalog_id"]).startswith(MANUAL_PREFIX)}
+        caps = {**kept, **{k: v for k, v in upstream.items() if k not in aliases}}
+    manual = {str(m): ManualCaps.model_validate(c).caps(str(m)).model_dump() for m, c in (p.manual_caps or {}).items()}
+    p.model_caps = {**caps, **manual}

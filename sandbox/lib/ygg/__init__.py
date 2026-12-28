@@ -99,10 +99,14 @@ def _note(text: str) -> None:
 
 
 def _sniff(data: bytes) -> str | None:
+    """The extension of a picture that goes to the bot as it is. A GIF among them: converting it would keep only
+    its first frame."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
     if data.startswith(b"\xff\xd8\xff"):
         return "jpg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
     return None
 
 
@@ -132,19 +136,19 @@ def _image_bytes(obj: Any) -> tuple[bytes, str]:
     kind = _sniff(data)
     if kind is not None:
         return data, kind
-    try:  # GIF / WebP / BMP …: convert when Pillow can read it
+    try:  # WebP / BMP …: convert when Pillow can read it
         from PIL import Image
 
         with Image.open(io.BytesIO(data)) as image:
             image.load()
             return _png_from_pil(image), "png"
     except Exception:
-        raise ValueError("show() 只支持 PNG / JPEG 图片（或 Pillow 能读的格式）") from None
+        raise ValueError("show() 只支持 PNG / JPEG / GIF 图片（或 Pillow 能读的格式）") from None
 
 
 def show(obj: Any, caption: str = "") -> None:
     """Hand a picture to the bot after this cell (it becomes an img#N handle the reply may embed): a file path,
-    matplotlib Figure, PIL Image or image bytes."""
+    matplotlib Figure, PIL Image or image bytes. A GIF file (or its bytes) stays the animation it is."""
     cell = _cell_dir("show")
     data, ext = _image_bytes(obj)
     k = 1 + sum(1 for name in os.listdir(cell) if name.startswith("show-"))

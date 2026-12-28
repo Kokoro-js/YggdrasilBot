@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.kv import redis_client
 from yggdrasil.llm.registry import display_name
-from yggdrasil.runtime import ProviderInfo, Snapshot, snapshot
+from yggdrasil.runtime import ProviderInfo, snapshot
 
 _PREFIX = "ygg:relay"
 _USAGE_KEEP_S = 7 * 86400
@@ -147,14 +147,14 @@ def relay_url() -> str | None:
 _SUPPORTED_FORMATS = frozenset({"anthropic", "openai"})
 
 
-def route_targets(snap: Snapshot | None = None) -> dict[str, list[Target]]:
+def route_targets() -> dict[str, list[Target]]:
     """Relay model id → same-format upstreams to try in order.
 
     The ``agent`` route's primary and fallback for enabled Anthropic or OpenAI format providers. A
     request for the primary falls through to the fallback when both speak the same wire protocol;
     the fallback model can also be requested directly.
     """
-    snap = snap or snapshot()
+    snap = snapshot()
     r = snap.routes.get(ROUTE_TASK)
     if r is None:
         return {}

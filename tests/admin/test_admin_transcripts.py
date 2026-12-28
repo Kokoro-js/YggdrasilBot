@@ -5,7 +5,6 @@ fall back to their request."""
 import json
 import os
 import uuid
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -14,11 +13,11 @@ import pytest
 from pydantic_ai import Agent, PromptedOutput, RunContext
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from sqlalchemy import delete
 
 from tests.support.groups import fresh_group
+from yggdrasil import __version__
 from yggdrasil.agent.repair import ReplyRepair
-from yggdrasil.db.models import Invocation, Message, ModerationResult, TranscriptBlob, UserAlias
+from yggdrasil.db.models import Invocation, Message, ModerationResult, UserAlias
 from yggdrasil.db.session import get_session
 from yggdrasil.schema import BotReply
 from yggdrasil.transcript import store
@@ -39,7 +38,7 @@ class Seeded:
 
 
 @pytest.fixture
-async def seeded() -> AsyncIterator[Seeded]:
+async def seeded() -> Seeded:
     image = b"\x89PNG\r\n\x1a\n" + os.urandom(16)
     segment = {
         "ref": f"{uuid.uuid4().hex}.png",
@@ -79,13 +78,7 @@ async def seeded() -> AsyncIterator[Seeded]:
                 created_at=now - timedelta(seconds=1),
             )
         )
-        seeded = Seeded(inv.id, msg.id, image, segment)
-    yield seeded
-    async with get_session() as s:
-        await s.execute(delete(Invocation).where(Invocation.id == seeded.invocation))
-        await s.execute(delete(Message).where(Message.id == seeded.message))
-        await s.execute(delete(UserAlias).where(UserAlias.group_id == GROUP))
-        await s.execute(delete(TranscriptBlob).where(TranscriptBlob.sha256 == blob_id(image)))
+        return Seeded(inv.id, msg.id, image, segment)
 
 
 async def _record(seeded: Seeded) -> None:
@@ -123,7 +116,7 @@ async def test_transcript_renders_the_messages_tools_read(client: httpx.AsyncCli
     assert entries[0]["text"].startswith("输入审核：Safe")
     assert entries[-1]["text"] == "已发出合并转发"
     assert entries[2]["tool_count"] == len(entries[2]["tools"]) > 0
-    assert body["app"]["version"] == "dev"  # which build wrote the record
+    assert body["app"]["version"] == __version__  # which build wrote the record
     assert entries[4]["display"] == {"kind": "qq_messages", "message_ids": [seeded.message]}
     assert entries[5]["parts"] == [{"type": "text", "text": "是一只鹈鹕。", "chars": 6}]  # a plain answer stays text
     # The message as it was stored, its image served from the bytes the run loaded (the QQ link has expired),
@@ -141,33 +134,17 @@ async def test_transcript_renders_the_messages_tools_read(client: httpx.AsyncCli
     assert (await client.get("/api/transcripts/blobs/" + "0" * 64)).status_code == 404
 
 
-async def test_an_answer_written_as_text_reads_as_the_answer(client: httpx.AsyncClient, seeded: Seeded) -> None:
-    # Some providers return the structured output as the response text (prompted / native output mode) instead of
-    # calling final_result; the console must still get the reply, not a JSON blob.
-    reply = {"mode": "forward", "title": "鹈鹕", "sections": [{"content": "是一只鹈鹕。"}], "sources": []}
-    recorder = TranscriptRecorder()
-    agent = Agent(
-        FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart(json.dumps(reply, ensure_ascii=False))])),
-        output_type=PromptedOutput(BotReply),
-        deps_type=TraceNotes,
-        capabilities=[recorder],
-    )
-    await agent.run("那张图是什么", deps=TraceNotes())
-    await store.save_invocation(seeded.invocation, recorder, TraceNotes(), GROUP)
-
-    body = (await client.get(f"/api/invocations/{seeded.invocation}/transcript")).json()
-    answer = [e for e in body["entries"] if e["kind"] == "assistant"][-1]
-    assert [p["type"] for p in answer["parts"]] == ["output"]
-    assert answer["parts"][0]["value"] == reply
-
-
-async def test_text_before_a_text_answer_stays_in_sight_next_to_the_answer(
-    client: httpx.AsyncClient, seeded: Seeded
+@pytest.mark.parametrize(("before", "shown"), [("", ["output"]), ("\ufffdok", ["text", "output"])])
+async def test_an_answer_written_as_text_reads_as_the_answer(
+    client: httpx.AsyncClient, seeded: Seeded, before: str, shown: list[str]
 ) -> None:
-    reply = {"mode": "plain", "sections": [{"content": "是一只鹈鹕。"}]}
+    # Some providers return the structured output as the response text (prompted / native output mode) instead of
+    # calling final_result; the console must still get the reply, not a JSON blob, and what stood in front of it.
+    reply = {"mode": "forward", "title": "鹈鹕", "sections": [{"content": "是一只鹈鹕。"}], "sources": []}
+    written = f"{before} {json.dumps(reply, ensure_ascii=False)}"
     recorder = TranscriptRecorder()
     agent = Agent(
-        FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("\ufffdok " + json.dumps(reply))])),
+        FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart(written)])),
         output_type=PromptedOutput(BotReply),
         deps_type=TraceNotes,
         capabilities=[recorder, ReplyRepair()],
@@ -176,10 +153,10 @@ async def test_text_before_a_text_answer_stays_in_sight_next_to_the_answer(
     await store.save_invocation(seeded.invocation, recorder, TraceNotes(), GROUP)
 
     body = (await client.get(f"/api/invocations/{seeded.invocation}/transcript")).json()
-    answer = [e for e in body["entries"] if e["kind"] == "assistant"][-1]
-    assert [p["type"] for p in answer["parts"]] == ["text", "output"]
-    assert answer["parts"][0]["text"] == "\ufffdok"
-    assert answer["parts"][1]["value"] == reply
+    parts = [e for e in body["entries"] if e["kind"] == "assistant"][-1]["parts"]
+    assert [p["type"] for p in parts] == shown
+    assert parts[0].get("text", "") == before
+    assert parts[-1]["value"] == reply
 
 
 async def test_an_older_invocation_falls_back_to_its_request(client: httpx.AsyncClient, seeded: Seeded) -> None:

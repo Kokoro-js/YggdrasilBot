@@ -19,7 +19,7 @@ import {
   Field,
   FormDialog,
   Hint,
-  JsonEditor,
+  JsonObjectEditor,
   Meta,
   NumberInput,
   OptionSelect,
@@ -32,18 +32,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { fmtTime, isPlainObject } from "@/lib/format";
+import { fmtTime } from "@/lib/format";
 
 const TASK_LABELS: Record<string, string> = {
   chat: "对话",
   tldr: "TL;DR",
+  translate: "X 帖子翻译",
   quick_ack: "快速响应",
   ops: "管理操作",
   agent: "后台 agent",
   vision: "看图",
   sticker: "表情包打标",
-  moderation: "审核",
+  moderation: "风险打分审核",
   embedding: "向量",
+  image_embedding: "图片向量",
   rerank: "重排",
   memory_topic: "话题分段",
   memory_glossary: "黑话词典",
@@ -267,11 +269,11 @@ function RouteDialog({
               : "temperature、max_tokens、top_p、timeout、seed、extra_body…"
         }
       >
-        <JsonEditor
+        <JsonObjectEditor
           rows={5}
           value={form.params}
           onValidityChange={setParamsValid}
-          onChange={(v) => isPlainObject(v) && setForm({ ...form, params: v })}
+          onChange={(v) => setForm({ ...form, params: v })}
         />
       </Field>
       <div className={direct ? "hidden" : "grid grid-cols-3 gap-3"}>

@@ -1,4 +1,4 @@
-"""Client for the render service (Mermaid / Markdown / HTML → PNG pages).
+"""Client for the render service (Mermaid / Markdown / HTML / our own cards → PNG pages).
 
 The service owns the browser, bundled assets and request sandboxing.
 """
@@ -10,8 +10,10 @@ import httpx
 
 from yggdrasil.tools.errors import ToolError
 
-Kind = Literal["markdown", "mermaid", "html"]
+# ``card``: HTML from one of the bot's own templates, with its <style> and pictures as data: URIs.
+Kind = Literal["markdown", "mermaid", "html", "card"]
 MAX_SOURCE_CHARS = 20000
+MAX_CARD_CHARS = 12_000_000
 TIMEOUT_S = 30  # service renders within 15 s plus queueing
 _UNAVAILABLE = "渲染服务暂时不可用，稍后再试或者直接用文字回答"
 
@@ -33,8 +35,9 @@ async def render(
     """
     if not source.strip():
         raise ToolError("要渲染的内容是空的")
-    if len(source) > max_source_chars:
-        raise ToolError(f"内容太长（超过 {max_source_chars} 字符）")
+    limit = MAX_CARD_CHARS if kind == "card" else max_source_chars
+    if len(source) > limit:
+        raise ToolError(f"内容太长（超过 {limit} 字符）")
     body = {"kind": kind, "source": source, "max_images": max_images}
     url = base_url.rstrip("/") + "/render"
     try:

@@ -122,8 +122,7 @@ _TOUCH_PENDING = (
 _SET_CLAIM = (
     "if redis.call('HGET', KEYS[1], 'claim') ~= '' then return 0 end "
     "redis.call('DEL', KEYS[2], KEYS[3]) redis.call('HSET', KEYS[1], unpack(ARGV, 3)) "
-    "if ARGV[1] ~= '' then "
-    "redis.call('ZADD', KEYS[3], ARGV[2], ARGV[1]) redis.call('HSET', KEYS[1], 'active', '1') end "
+    "redis.call('ZADD', KEYS[3], ARGV[2], ARGV[1]) redis.call('HSET', KEYS[1], 'active', '1') "
     "redis.call('PERSIST', KEYS[1]) return 1"
 )
 # Push max_until (ARGV[2]) out while the record names claim ARGV[1]; returns the resulting value or nil.
@@ -327,7 +326,7 @@ class Records:
         key = ws_key(group_id, name)
         return bool(int(cast(int, await self._r().eval(_TOUCH_PENDING, 1, key, str(_PENDING_TTL), repr(now)))))  # pyright: ignore[reportGeneralTypeIssues]
 
-    async def set_claim(self, m: Mapping, *, lease_id: str = "", ttl_s: float = LEASE_TTL_S) -> bool:
+    async def set_claim(self, m: Mapping, *, lease_id: str, ttl_s: float = LEASE_TTL_S) -> bool:
         """Give the pending record its new pod (every field of ``m`` but name and description), clearing the keep
         hash and registering ``lease_id`` atomically; False when the record was removed or claimed meanwhile."""
         data = m.to_hash()

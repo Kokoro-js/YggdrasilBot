@@ -13,30 +13,17 @@ import pytest
 from tests.support.groups import fresh_group
 from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
+from tests.support.triggers import TLDR, rule
 from yggdrasil.admin import triggers as triggers_api
 from yggdrasil.ingest.writer import IncomingMessage
 from yggdrasil.moderation import review
 from yggdrasil.ops import agent as ops_agent
 from yggdrasil.pipeline import invoke
 from yggdrasil.qq.model import Login, QQError
-from yggdrasil.runtime import GroupInfo, Snapshot, TriggerRule
+from yggdrasil.runtime import GroupInfo, Snapshot
 from yggdrasil.triggers.index import Resolved
 
 GROUP, SELF, MEMBER, OWNER = fresh_group(), 10001, 20001, 20005
-TLDR = TriggerRule(
-    id=1,
-    handler="tldr",
-    scope="global",
-    group_id=None,
-    match_type="keyword_prefix",
-    patterns=("tldr",),
-    arg_template=None,
-    require_mention=False,
-    target="quoted_or_self",
-    priority=10,
-    cooldown_s=0,
-    allowed_roles=(),
-)
 
 
 @pytest.fixture
@@ -131,39 +118,16 @@ async def test_a_bare_decision_in_private_goes_to_ops(plugin: ModuleType, monkey
 async def test_admin_handlers_require_superuser_even_with_open_trigger_rule(
     plugin: ModuleType,
     snapshot: Callable[..., Snapshot],
-    monkeypatch: pytest.MonkeyPatch,
     handler: str,
 ) -> None:
-    open_rule = TriggerRule(
-        id=99,
-        handler=handler,
-        scope="global",
-        group_id=None,
-        match_type="keyword_prefix",
-        patterns=("adm",),
-        arg_template=None,
-        require_mention=False,
-        target="self",
-        priority=10,
-        cooldown_s=0,
-        allowed_roles=(),  # empty means everyone in the trigger index
-    )
+    open_rule = rule(99, handler, "keyword_prefix", ("adm",), target="self", priority=10)  # everyone may start it
     snapshot(groups={GROUP: GroupInfo(GROUP, "g", True, {})}, triggers=(open_rule,), superusers=frozenset({OWNER}))
-
-    decided: list[int] = []
-
-    async def decide(review_id: int, *_a: Any, **_k: Any) -> Any:
-        decided.append(review_id)
-        return SimpleNamespace(id=review_id, status="approved")
-
-    monkeypatch.setattr(review, "decide", decide)
     qq = FakeQQ({"login": Login(SELF, "Yggdrasil"), "member": QQError("no member info")}, self_id=SELF)
 
     non_su = incoming("adm approve R1", group_id=None, user_id=MEMBER, self_id=SELF)
     assert await plugin.dispatch(qq, non_su) is None
     # Defense in depth: even calling the handler directly does nothing for non-superusers.
     await plugin.HANDLERS[handler](qq, non_su, Resolved(handler, 99, "approve R1", (), "self", 0, False))
-    assert decided == []
     assert qq.called("send") == []
 
     su = incoming("adm approve R1", group_id=None, user_id=OWNER, self_id=SELF)

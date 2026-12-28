@@ -24,7 +24,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, SystemPromptPart
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, true
 
 from yggdrasil.agent.deps import Handles
 from yggdrasil.core.log import LOGGER
@@ -105,8 +105,9 @@ async def save(
         LOGGER.exception("saving the session of {} failed", invocation_id)
 
 
-async def load(group_id: int, answer_qq_id: int, max_age: timedelta) -> Session | None:
-    """The kept run of the delivered answer ``answer_qq_id`` from the last ``max_age``, if any."""
+async def load(group_id: int, answer_qq_id: int, max_age: timedelta, since: datetime | None = None) -> Session | None:
+    """The kept run of the delivered answer ``answer_qq_id`` from the last ``max_age``, if any; none that began before
+    ``since``: it was given the chat that has been cut off since."""
     async with get_session() as s:
         row = await s.scalar(
             select(InvocationSession)
@@ -116,6 +117,7 @@ async def load(group_id: int, answer_qq_id: int, max_age: timedelta) -> Session 
                 Invocation.reply_qq_message_id == answer_qq_id,
                 Invocation.status == "ok",
                 InvocationSession.created_at > datetime.now(UTC) - max_age,
+                Invocation.created_at >= since if since is not None else true(),
             )
             .order_by(InvocationSession.created_at.desc())
             .limit(1)

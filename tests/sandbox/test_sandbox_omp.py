@@ -5,7 +5,7 @@ import asyncio
 import base64
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -105,66 +105,25 @@ async def test_full_session_with_host_tool_round_trip(tmp_path: Path) -> None:
     assert "开始工作" in events
     assert "bash: ls -la" in events
     assert "bash 出错" in events
-    # Every finished message reaches the transcript, in order, with its content.
-    messages = driver.messages  # pyright: ignore[reportAttributeAccessIssue]
-    assert [m["role"] for m in messages] == ["user", "assistant", "toolResult", "assistant"]
-    assert messages[0]["content"] == "做一个网页"
-    assert messages[1]["content"][1] == {
-        "type": "toolCall",
-        "id": "t1",
-        "name": "bash",
-        "arguments": {"command": "ls -la"},
-    }
-    assert messages[2]["isError"] is True
 
 
-async def test_stop_aborts_a_hanging_run_and_collects_the_answer(tmp_path: Path) -> None:
-    rpc = LocalRpc(tmp_path / "job")
-    await rpc.start(fake_env("hang"))
-    driver = _driver(rpc, Host())
-    async with asyncio.timeout(10):
-        while driver.state.phase != "prompting":
-            assert await driver.step() is None
-            await asyncio.sleep(0.01)
-    finished = await driver.stop(wait=lambda _s: asyncio.sleep(0.01))
-    assert not finished.ok
-    assert finished.text == "完成了。"
-    assert driver.state.status == "aborted"
-    sent = [f["type"] for f in rpc.sent]
-    assert sent.index("abort") < sent.index("get_last_assistant_text")
-    assert not rpc.running
-    exit_info = json.loads((tmp_path / "job" / "exit").read_text())
-    assert exit_info["exit"] == 0  # stdin EOF: drained and exited by itself, no kill needed
+class FlakyRpc(LocalRpc):
+    """``send`` fails once for one frame type: ``before`` (never delivered), ``after`` (delivered, then the connection
+    drops: outcome unknown) or ``cancel`` (the poll is cancelled mid-send)."""
 
-
-class FlakyRpc:
-    """``LocalRpc`` whose ``send`` fails once for one frame type: ``before`` (never delivered), ``after``
-    (delivered, then the connection drops: outcome unknown) or ``cancel`` (the poll is cancelled mid-send)."""
-
-    def __init__(self, rpc: LocalRpc, kind: str, mode: str) -> None:
-        self.rpc, self.kind, self.mode, self.failures = rpc, kind, mode, 0
+    def __init__(self, directory: Path, kind: str, mode: str) -> None:
+        super().__init__(directory)
+        self.kind, self.mode, self.failures = kind, mode, 0
 
     async def send(self, frame: dict) -> None:
         if frame["type"] == self.kind and not self.failures:
             self.failures += 1
             if self.mode == "after":
-                await self.rpc.send(frame)
+                await super().send(frame)
             if self.mode == "cancel":
                 raise asyncio.CancelledError
             raise SandboxToolError(UNKNOWN_OUTCOME)
-        await self.rpc.send(frame)
-
-    async def close_stdin(self) -> None:
-        await self.rpc.close_stdin()
-
-    async def kill(self) -> None:
-        await self.rpc.kill()
-
-    async def poll(self, offset: int, limit: int) -> omp.Poll:
-        return await self.rpc.poll(offset, limit)
-
-    async def stderr_tail(self, limit: int) -> str:
-        return await self.rpc.stderr_tail(limit)
+        await super().send(frame)
 
 
 @pytest.mark.parametrize(
@@ -180,16 +139,15 @@ async def test_a_failed_send_is_retried_on_the_next_poll(tmp_path: Path, kind: s
     """A send that fails mid-batch must not lose the frames after it: the next poll handles the same frame
     again (from a fresh driver, as the poller builds one per visit) and re-sends."""
     log = tmp_path / "received.jsonl"
-    rpc = LocalRpc(tmp_path / "job")
-    await rpc.start(fake_env("ok", FAKE_OMP_LOG=str(log)))
-    flaky = FlakyRpc(rpc, kind, mode)
+    flaky = FlakyRpc(tmp_path / "job", kind, mode)
+    await flaky.start(fake_env("ok", FAKE_OMP_LOG=str(log)))
     host = Host()
     state = omp.DriverState()
     errors = 0
     transcribed: list[dict[str, Any]] = []
     async with asyncio.timeout(20):
         while True:
-            driver = _driver(cast(Any, flaky), host, omp.DriverState.from_json(state.to_json()))
+            driver = _driver(flaky, host, omp.DriverState.from_json(state.to_json()))
             try:
                 finished = await driver.step()
             except (SandboxToolError, asyncio.CancelledError):

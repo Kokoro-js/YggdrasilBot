@@ -3,7 +3,7 @@ challenges."""
 
 from yggdrasil.tools.web.model import Extracted, Unreadable
 
-# Walls are short pages; keyword hits in long articles are ignored.
+# Walls are short pages; keyword hits in long articles, their titles included, are ignored.
 _WALL_MAX_CHARS = 2000
 # Cookie-consent interstitials that replace the whole page: Google's EU wall (YouTube channel pages etc.) and IAB TCF
 # dialogs such as MSN's. The browser shares our IP and gets them too.
@@ -75,25 +75,21 @@ JS_CHALLENGES = frozenset(
 
 def detect_wall(title: str, text: str) -> str | None:
     """Return the matched keyword if the page looks like a captcha / verification / login wall."""
-    return _match_short_page(_WALL_KEYWORDS, title, text)
+    return _match(_WALL_KEYWORDS, title, text)
 
 
 def detect_block(title: str, text: str) -> str | None:
     """Return the matched keyword if the page looks like an anti-bot block or error page."""
-    return _match_short_page(_BLOCK_KEYWORDS, title, text)
+    return _match(_BLOCK_KEYWORDS, title, text)
 
 
-def _match_short_page(keywords: tuple[str, ...], title: str, text: str) -> str | None:
-    lowered_title = title.lower()
-    for keyword in keywords:
-        if keyword in lowered_title:
-            return keyword
-    if len(text) <= _WALL_MAX_CHARS:
-        lowered = text.lower()
-        for keyword in keywords:
-            if keyword in lowered:
-                return keyword
-    return None
+def _match(keywords: tuple[str, ...], title: str, text: str) -> str | None:
+    title = title.lower()
+    if len(text) > _WALL_MAX_CHARS:
+        # Consent pages can be long, and nothing else is titled like them.
+        return next((k for k in keywords if k in _CONSENT_KEYWORDS and k in title), None)
+    text = text.lower()
+    return next((k for k in keywords if k in title), None) or next((k for k in keywords if k in text), None)
 
 
 def raise_if_wall(extracted: Extracted) -> None:

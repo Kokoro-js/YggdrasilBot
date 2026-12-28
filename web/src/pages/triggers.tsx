@@ -252,7 +252,11 @@ function TriggerDialog({ trigger, meta, onClose }: { trigger: TriggerOut | null;
             className="col-span-2"
             hint={form.match_type === "regex" ? "忽略大小写；可以带捕获组" : "忽略大小写"}
           >
-            <TagInput value={form.patterns ?? []} onChange={(patterns) => setForm({ ...form, patterns })} />
+            <TagInput
+              value={form.patterns ?? []}
+              onChange={(patterns) => setForm({ ...form, patterns })}
+              regex={form.match_type === "regex"}
+            />
           </Field>
         )}
         <Field label="参数模板" className="col-span-2" hint="把命中结果改写成 handler 参数：{0}、{1} 是捕获组，{rest} 是剩余文本">

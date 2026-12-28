@@ -16,7 +16,7 @@ import {
   ConfirmButton,
   Empty,
   Field,
-  JsonEditor,
+  JsonObjectEditor,
   NumberInput,
   PageHeader,
   PendingButton,
@@ -47,7 +47,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { fmtTime, isPlainObject, stableJson } from "@/lib/format";
+import { fmtTime, stableJson } from "@/lib/format";
 
 export function GroupsPage() {
   const groups = useQuery(listGroupsOptions());
@@ -300,12 +300,12 @@ function GroupOverrideEditor({ groupId }: { groupId: number }) {
           </TabsContent>
           <TabsContent value="json">
             <Field label="覆盖文档（JSON）">
-              <JsonEditor
+              <JsonObjectEditor
                 value={doc}
                 rows={12}
                 resetKey={jsonReset}
                 onValidityChange={setJsonValid}
-                onChange={(v) => isPlainObject(v) && setDoc(v)}
+                onChange={setDoc}
               />
             </Field>
           </TabsContent>

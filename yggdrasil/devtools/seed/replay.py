@@ -122,8 +122,10 @@ def _as_of(when: datetime) -> Generator[None]:
     """``build_context`` reads "recent" chat relative to now; the seed replays past triggers, so answer as of then."""
     real = search.recent_messages
 
-    async def recent(group_id: int, *, limit: int = 40, minutes: int = 0) -> list[MessageView]:
-        earlier = [m for m in await real(group_id, limit=300, minutes=24 * 60) if m.sent_at <= when]
+    async def recent(
+        group_id: int, *, limit: int = 40, minutes: int = 0, since: datetime | None = None
+    ) -> list[MessageView]:
+        earlier = [m for m in await real(group_id, limit=300, minutes=24 * 60, since=since) if m.sent_at <= when]
         cutoff = when - timedelta(minutes=minutes)
         in_window = next((i for i, m in enumerate(earlier) if m.sent_at >= cutoff), len(earlier))
         return earlier[min(max(0, len(earlier) - limit), in_window) :]

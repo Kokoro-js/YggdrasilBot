@@ -260,8 +260,7 @@ class JobRunner:
 
     async def _save(self, job: Job, *fields: str) -> None:
         data = job.to_hash()
-        keys = fields or tuple(k for k in data if k != "cancel")
-        await self._r().hset(job_key(job.id), mapping={k: data[k] for k in keys})  # pyright: ignore[reportGeneralTypeIssues]
+        await self._r().hset(job_key(job.id), mapping={k: data[k] for k in fields})  # pyright: ignore[reportGeneralTypeIssues]
 
     async def for_group(self, group_id: int, *, limit: int = 10) -> list[Job]:
         """The group's jobs, newest first (running and recently finished)."""
@@ -559,9 +558,6 @@ class JobRunner:
             await asyncio.sleep(0.5)
 
     # --- polling --------------------------------------------------------------------------------------
-
-    def wake(self) -> None:
-        self._wake.set()
 
     async def run_forever(self) -> None:
         try:

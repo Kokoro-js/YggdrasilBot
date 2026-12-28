@@ -9,7 +9,7 @@ from sqlalchemy import select
 from yggdrasil.audit import Invalid, audited_write, not_found
 from yggdrasil.db.models import Provider, TaskRoute
 from yggdrasil.db.session import get_session
-from yggdrasil.llm.catalog import UPSTREAM_PREFIX
+from yggdrasil.llm.catalog import MANUAL_PREFIX, UPSTREAM_PREFIX
 from yggdrasil.llm.registry import TASK_NEEDS, TASKS
 from yggdrasil.schema import ModelCaps
 
@@ -81,7 +81,12 @@ def _missing_caps(task: str, p: Provider, model: str, extra: tuple[str, ...] = (
     missing = [_NEED_LABELS[n] for n in (*TASK_NEEDS.get(task, ()), *extra) if not getattr(caps, n)]
     if not missing:
         return None
-    source = "上游 /models" if caps.catalog_id.startswith(UPSTREAM_PREFIX) else f"models.dev: {caps.catalog_id}"
+    if caps.catalog_id.startswith(MANUAL_PREFIX):
+        source = "手动填写"
+    elif caps.catalog_id.startswith(UPSTREAM_PREFIX):
+        source = "上游 /models"
+    else:
+        source = f"models.dev: {caps.catalog_id}"
     return f"{p.name}/{model}（{source}）不支持{'、'.join(missing)}，不能用于 {task}"
 
 

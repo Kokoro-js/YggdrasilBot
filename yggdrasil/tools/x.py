@@ -23,7 +23,6 @@ from yggdrasil.tools.net import outbound_client
 from yggdrasil.tools.search import reserve_quota
 
 KIND = "x"
-DEFAULT_BASE_URL = "https://api.x.com"
 FX_API = "https://api.fxtwitter.com"
 # FxTwitter sits behind Cloudflare, which challenges httpx's default UA but serves a bot that names itself.
 USER_AGENT = "yggdrasil-bot/0.1 (+https://github.com/FYWinds/YggdrasilBot)"
@@ -80,6 +79,8 @@ class Media:
     """The photo, or the video's preview image."""
     alt: str = ""
     duration_s: float | None = None
+    video: str = ""
+    """The mp4 of a gif (FxTwitter only)."""
 
 
 @dataclass(slots=True)
@@ -99,6 +100,8 @@ class Post:
     quote_gone: str = ""
     """Why the quoted post can't be shown (deleted, private, ...), when it can't."""
     replying_to: str = ""
+    avatar: str = ""
+    """The author's picture (FxTwitter only)."""
     poll: list[tuple[str, int]] = field(default_factory=list)
     community_note: str = ""
     article_title: str = ""
@@ -240,6 +243,7 @@ def _fx_post(s: dict[str, Any], *, depth: int) -> Post | None:
         replies=_int(s.get("replies")),
         views=_int(s.get("views")),
         media=_fx_media(s.get("media")),
+        avatar=str(author.get("avatar_url") or ""),
     )
     if isinstance(reply := s.get("replying_to"), dict):
         post.replying_to = str(reply.get("screen_name") or "")
@@ -282,6 +286,7 @@ def _fx_media(media: object) -> list[Media]:
                     "gif" if kind == "gif" else "video",
                     thumb,
                     duration_s=float(duration) if isinstance(duration, int | float) else None,
+                    video=str(m.get("url") or "") if kind == "gif" else "",
                 )
             )
     return out
@@ -498,8 +503,8 @@ def format_post(post: Post) -> str:
     if post.thread:
         lines += ["", f"同一对话里的其他帖子（共 {len(post.thread)} 条，按时间）："]
     for k, p in enumerate(post.thread, 1):
-        when = f" {p.created_at.astimezone(_CN_TZ):%m-%d %H:%M}（北京时间）" if p.created_at else ""
-        lines += ["", f"【第 {k} 条】{who(p)}{when}", *_body_lines(p, image_no=image_no)]
+        at = f" {p.created_at.astimezone(_CN_TZ):%m-%d %H:%M}（北京时间）" if p.created_at else ""
+        lines += ["", f"【第 {k} 条】{who(p)}{at}", *_body_lines(p, image_no=image_no)]
         image_no += len(p.media) + (len(p.quote.media) if p.quote else 0)
     return "\n".join(lines)
 
@@ -507,9 +512,9 @@ def format_post(post: Post) -> str:
 def _post_lines(post: Post, *, image_no: int) -> list[str]:
     lines = [f"作者：{who(post)}"]
     if post.created_at:
-        lines.append(f"发布时间：{post.created_at.astimezone(_CN_TZ):%Y-%m-%d %H:%M}（北京时间）")
-    if stats := _stats(post):
-        lines.append(f"数据：{stats}")
+        lines.append(f"发布时间：{when(post)}（北京时间）")
+    if shown := stats(post):
+        lines.append(f"数据：{shown}")
     if post.replying_to:
         lines.append(f"回复给：@{post.replying_to}")
     return [*lines, "", *_body_lines(post, image_no=image_no)]
@@ -523,12 +528,12 @@ def _body_lines(post: Post, *, image_no: int) -> list[str]:
         lines += ["", f"文章《{post.article_title}》：" if post.article_title else "文章：", post.article_text]
     if post.poll:
         total = sum(votes for _, votes in post.poll)
-        lines += ["", f"投票（共 {_count(total)} 票）："]
-        lines += [f"- {label}：{_count(votes)}" for label, votes in post.poll]
+        lines += ["", f"投票（共 {count(total)} 票）："]
+        lines += [f"- {label}：{count(votes)}" for label, votes in post.poll]
     if post.media:
         lines += ["", "附件："]
         for i, m in enumerate(post.media, image_no):
-            lines.append(f"- 图 {i}：{_media_label(m)}")
+            lines.append(f"- 图 {i}：{media_label(m)}")
     if post.community_note:
         lines += ["", f"社区笔记：{post.community_note}"]
     if post.quote:
@@ -565,8 +570,8 @@ def format_posts(posts: Sequence[Post]) -> str:
         head = f"{i}. {who(p)}"
         if p.created_at:
             head += f" {p.created_at.astimezone(_CN_TZ):%m-%d %H:%M}（北京时间）"
-        if stats := _stats(p):
-            head += f" · {stats}"
+        if shown := stats(p):
+            head += f" · {shown}"
         blocks.append(f"{head}\n{p.text}\n{p.url}")
     return "\n\n".join(blocks)
 
@@ -578,7 +583,12 @@ def who(post: Post) -> str:
     return f"@{post.handle}" if post.handle else post.author or "未知作者"
 
 
-def _stats(post: Post) -> str:
+def when(post: Post) -> str:
+    """When it was posted, in Beijing time; "" when unknown."""
+    return f"{post.created_at.astimezone(_CN_TZ):%Y-%m-%d %H:%M}" if post.created_at else ""
+
+
+def stats(post: Post) -> str:
     counters = (
         ("赞", post.likes),
         ("转发", post.reposts),
@@ -586,10 +596,10 @@ def _stats(post: Post) -> str:
         ("回复", post.replies),
         ("浏览", post.views),
     )
-    return " · ".join(f"{label} {_count(v)}" for label, v in counters if v is not None)
+    return " · ".join(f"{label} {count(v)}" for label, v in counters if v is not None)
 
 
-def _count(value: int) -> str:
+def count(value: int) -> str:
     if value >= 100_000_000:
         return f"{value / 100_000_000:.1f}亿"
     if value >= 10_000:
@@ -597,7 +607,7 @@ def _count(value: int) -> str:
     return str(value)
 
 
-def _media_label(m: Media) -> str:
+def media_label(m: Media) -> str:
     if m.kind == "photo":
         return f"图片（{m.alt}）" if m.alt else "图片"
     label = "GIF 动图的封面" if m.kind == "gif" else "视频封面"

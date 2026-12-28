@@ -1,5 +1,4 @@
 import pytest
-from sqlalchemy import delete
 
 from tests.support.groups import fresh_group
 from yggdrasil.agent.permissions import may_recall
@@ -39,12 +38,8 @@ async def test_only_the_asker_or_group_staff_may_recall_a_bot_answer() -> None:
     bot_msg = 5001
     async with get_session() as s:
         s.add(Invocation(group_id=group_id, user_id=asker, handler="chat", reply_qq_message_id=bot_msg, status="ok"))
-    try:
-        assert await may_recall("member", asker, group_id, bot_msg)
-        assert not await may_recall("member", other, group_id, bot_msg)
-        assert not await may_recall("member", asker, group_id, bot_msg + 1)  # not an answer we know of
-        assert await may_recall("admin", other, group_id, bot_msg)
-        assert await may_recall("superuser", other, group_id, bot_msg + 1)
-    finally:
-        async with get_session() as s:
-            await s.execute(delete(Invocation).where(Invocation.group_id == group_id))
+    assert await may_recall("member", asker, group_id, bot_msg)
+    assert not await may_recall("member", other, group_id, bot_msg)
+    assert not await may_recall("member", asker, group_id, bot_msg + 1)  # not an answer we know of
+    assert await may_recall("admin", other, group_id, bot_msg)
+    assert await may_recall("superuser", other, group_id, bot_msg + 1)

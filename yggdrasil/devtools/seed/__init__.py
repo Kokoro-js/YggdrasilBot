@@ -21,6 +21,7 @@ from sqlalchemy import delete, or_, select
 
 from yggdrasil.db.models import (
     BotEvent,
+    ChatImage,
     DailyDigest,
     Feedback,
     GlossaryCandidate,
@@ -64,6 +65,7 @@ from yggdrasil.devtools.seed.tables import (
     add_base,
     add_events,
     add_feedback,
+    add_images,
     add_memory,
     add_reviews,
     add_sticker_drops,
@@ -94,6 +96,7 @@ async def reset() -> None:
             await s.execute(delete(model).where(model.group_id.in_(groups)))
         refs = [m.sha1 for m in MEDIA.values()] + [broken_ref(), f"230001:{mface_segment()['data']['emoji_id']}"]
         await s.execute(delete(Sticker).where(Sticker.ref.in_(refs)))  # blobs and usage cascade
+        await s.execute(delete(ChatImage).where(ChatImage.sha1.in_(refs)))  # its copy and sightings cascade
         await s.execute(delete(StickerUsage).where(StickerUsage.group_id.in_(groups)))
         await s.execute(delete(StickerDrop).where(StickerDrop.group_id.in_(groups)))
         shas = [blob_id(m.data) for m in MEDIA.values()]
@@ -120,6 +123,7 @@ async def seed() -> None:
     await add_base()
     chats = {TECH: await insert_chat(TECH, TECH_CHAT, 5_000_000), GAME: await insert_chat(GAME, GAME_CHAT, 6_000_000)}
     await add_stickers()
+    await add_images()
     await add_sticker_drops(chats)
     await add_memory(chats)
     await add_events()

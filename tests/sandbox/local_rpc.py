@@ -4,6 +4,7 @@
 
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -23,9 +24,10 @@ class LocalRpc:
         self._pumps: list[asyncio.Task[None]] = []
         self._reaper: asyncio.Task[None] | None = None
 
-    async def start(self, env: dict[str, str], argv: list[str] | None = None) -> int:
+    async def start(self, env: dict[str, str]) -> int:
         self.proc = await asyncio.create_subprocess_exec(
-            *(argv or [sys.executable, str(FAKE_OMP)]),
+            sys.executable,
+            str(FAKE_OMP),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -80,8 +82,6 @@ class LocalRpc:
             self.proc.kill()
 
     async def poll(self, offset: int, limit: int) -> omp.Poll:
-        if not self.dir.is_dir():
-            return omp.Poll(gone=True, exit=None, data=b"")
         exit_path = self.dir / "exit"
         info = parse_exit(exit_path.read_bytes()) if exit_path.exists() else None
         events = self.dir / "events.jsonl"
@@ -98,6 +98,4 @@ class LocalRpc:
 
 
 def fake_env(mode: str = "ok", **extra: str) -> dict[str, str]:
-    import os
-
     return {**os.environ, "FAKE_OMP_MODE": mode, "PYTHONIOENCODING": "utf-8", **extra}

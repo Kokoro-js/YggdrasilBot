@@ -5,19 +5,21 @@ new). Bearer tokens; errors are ``{"error": "<message>"}``:
 - ``POST /v1/tools/{name}`` with the arguments as a JSON object → ``{"text": "<result>"}`` (tool failures are result
   text, as the model sees them); 401 bad token, 403 tool not allowed, 404 unknown tool, 422 invalid arguments,
   429 call limit reached;
-- ``POST /v1/media`` with ``{"ref": "img#3"}`` → the bytes, ``Content-Type`` and ``X-Ygg-File-Name`` (percent-encoded
-  UTF-8); 400 not an image or file, 404 unknown ref, 413 too big, 429 call limit reached.
+- ``POST /v1/media`` with ``{"ref": "img#3"}``, or ``"chat?days=7"`` for the group's stored chat → the bytes,
+  ``Content-Type`` and ``X-Ygg-File-Name`` (percent-encoded UTF-8); 400 not an image or file, 403 chat not allowed,
+  404 unknown ref, 413 too big, 422 bad chat conditions, 429 call limit reached.
 
 What a token may do and how a call runs is :mod:`yggdrasil.agent.bridge`.
 """
 
 import json
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 from urllib.parse import quote
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from yggdrasil.core.log import LOGGER
@@ -39,31 +41,32 @@ class Refused(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Media:
-    data: bytes
+    data: bytes | AsyncIterator[bytes]  # an iterator is sent as it comes: it may be more than fits in memory
     name: str  # a plain file name
     content_type: str
 
 
-class ToolBridgeHandler(Protocol):
-    """Bot-side tool bridge implementation, registered at startup by ``yggdrasil.agent.bridge``."""
+@dataclass(frozen=True, slots=True)
+class ToolBridge:
+    """The bot's side of the bridge, registered at startup by ``yggdrasil.agent.bridge``."""
 
-    def tool_specs(self, grant: Grant) -> list[dict[str, Any]]: ...
-    async def call_tool(self, grant: Grant, name: str, args: object) -> str: ...
-    async def fetch_media(self, grant: Grant, ref: object) -> Media: ...
-
-
-_handler: ToolBridgeHandler | None = None
+    tool_specs: Callable[[Grant], list[dict[str, Any]]]
+    call_tool: Callable[[Grant, str, object], Awaitable[str]]
+    fetch_media: Callable[[Grant, object], Awaitable[Media]]
 
 
-def register(handler: ToolBridgeHandler) -> None:
-    global _handler
-    _handler = handler
+_registered: ToolBridge | None = None
 
 
-def _bridge() -> ToolBridgeHandler:
-    if _handler is None:
+def register(bridge: ToolBridge) -> None:
+    global _registered
+    _registered = bridge
+
+
+def _bridge() -> ToolBridge:
+    if _registered is None:
         raise Refused(503, "工具桥接未就绪")
-    return _handler
+    return _registered
 
 
 class BodyTooLarge(Exception):
@@ -145,7 +148,10 @@ async def media(request: Request) -> Response:
         media = await _bridge().fetch_media(grant, body.get("ref") if isinstance(body, dict) else None)
     except Exception as e:
         return _failed(e)
-    return Response(media.data, media_type=media.content_type, headers={NAME_HEADER: quote(media.name, safe="")})
+    headers = {NAME_HEADER: quote(media.name, safe="")}
+    if isinstance(media.data, bytes):
+        return Response(media.data, media_type=media.content_type, headers=headers)
+    return StreamingResponse(media.data, media_type=media.content_type, headers=headers)
 
 
 def routes() -> list[Route]:

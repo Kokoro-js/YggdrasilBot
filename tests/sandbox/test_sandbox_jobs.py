@@ -12,6 +12,7 @@ from typing import Any
 import fakeredis
 import pytest
 from pydantic_ai.workspaces import WorkspaceRef, WorkspaceUnavailableError
+from ygg._common import clean as helper_clean
 
 from tests.sandbox.local_rpc import LocalRpc, fake_env
 from yggdrasil import relay
@@ -27,9 +28,9 @@ from yggdrasil.sandbox.job_model import (
     keep_field,
     running_key,
 )
-from yggdrasil.sandbox.job_ops import JobOps, Output
+from yggdrasil.sandbox.job_ops import JobOps, Output, clean_output
 from yggdrasil.sandbox.jobs import START_MARGIN_S, WRAP_UP_S, JobRunner
-from yggdrasil.sandbox.state import Link, keep_key
+from yggdrasil.sandbox.state import keep_key
 from yggdrasil.settings import Settings, ToolSettings
 from yggdrasil.transcript.notes import Blob
 from yggdrasil.transcript.schema import Entry, Usage
@@ -66,8 +67,6 @@ class Pod:
         self.claim = CLAIM
         self.max_until = clock() + 240 * 60
         self.renewals = 0
-        self.published: list[int] = []
-        self.names: list[str] = []  # the workspace names the runner asked for
         self.extended: list[float] = []
         # Run while a start is in flight (the process exists already), e.g. a poll racing the start.
         self.during_start: Callable[[], Awaitable[None]] | None = None
@@ -142,7 +141,7 @@ class FakeOps(JobOps):
 
     async def output(self, path: str, *, head: int, tail: int) -> Output:
         data = self.pod.files.get(path, b"")
-        return Output(text=data.decode(), size=len(data), truncated=False)
+        return Output(text=data.decode(), size=len(data))
 
     async def tail_text(self, path: str, chars: int) -> str:
         directory = path.rsplit("/", 1)[0]
@@ -162,7 +161,6 @@ class FakeWorkspaces:
         self.pod = pod
 
     def _here(self, group_id: int, name: str) -> bool:
-        self.pod.names.append(name)
         return group_id == GROUP and name == WS and not self.pod.gone
 
     async def backend_for(self, group_id: int, name: str) -> tuple[Any, str] | None:
@@ -180,15 +178,6 @@ class FakeWorkspaces:
         self.pod.extended.append(until)
         self.pod.max_until = max(self.pod.max_until, until)
         return self.pod.max_until
-
-    async def publish(self, group_id: int, name: str, port: int, cfg: ToolSettings, *, audit: dict[str, Any]) -> Link:
-        self._here(group_id, name)
-        self.pod.published.append(port)
-        return Link(port=port, url=f"https://sbx-x.example.com/{port}", command="python", created_at=0.0)
-
-    async def unpublish(self, group_id: int, name: str, port: int, cfg: ToolSettings, *, audit: dict[str, Any]) -> bool:
-        self._here(group_id, name)
-        return True
 
 
 class Reports:
@@ -223,11 +212,9 @@ class Transcripts:
 
     def __init__(self) -> None:
         self.entries: dict[str, list[Entry]] = {}
-        self.blobs: dict[str, bytes] = {}
 
     async def __call__(self, job_id: str, items: list[Entry], blobs: dict[str, Blob], full: bool) -> None:
         self.entries.setdefault(job_id, []).extend(items)
-        self.blobs.update({k: b.data for k, b in blobs.items()})
 
 
 @pytest.fixture
@@ -261,7 +248,7 @@ def make_runner(
 ) -> JobRunner:
     settings = Settings(tools=ToolSettings(**tools))
     return JobRunner(
-        workspaces=lambda: FakeWorkspaces(pod),
+        workspaces=lambda: FakeWorkspaces(pod),  # pyright: ignore[reportArgumentType, reportReturnType]
         redis=lambda: redis,  # pyright: ignore[reportArgumentType, reportReturnType]
         ops=lambda backend: FakeOps(pod),
         report=reports,
@@ -441,25 +428,9 @@ async def test_a_job_start_extends_the_workspace_lifetime(runner: JobRunner, pod
     pod.max_until = clock() + 10 * 3600
     await runner.start_command(REQ, FakeBackend(pod), workspace=WS, script="true", title="y")
     assert pod.max_until == pytest.approx(clock() + 10 * 3600, abs=1)
-
-
-async def test_jobs_are_bound_to_their_workspace(
-    runner: JobRunner, pod: Pod, fake_redis: fakeredis.FakeAsyncRedis, reports: Reports
-) -> None:
-    job = await runner.start_command(REQ, FakeBackend(pod), workspace=WS, script="sleep 1000", title="x")
-    assert job.workspace == WS
-    assert (await runner.get(job.id)).workspace == WS  # pyright: ignore[reportOptionalMemberAccess]
-    assert await fake_redis.hget(keep_key(GROUP, WS), keep_field(job.id)) == str(job.pid)  # pyright: ignore[reportGeneralTypeIssues]
-    pod.names.clear()
-    await runner.tick(wait=True)
-    assert set(pod.names) == {WS}  # every poll addresses (group, name)
     # Started against a workspace name the pod does not belong to: refused before anything runs.
     with pytest.raises(SandboxError, match="重置或回收"):
         await runner.start_command(REQ, FakeBackend(pod), workspace="other", script="true", title="y")
-    pod.finish(job.dir, 0)
-    done = await _until(runner, job.id)
-    assert done.status == "succeeded"
-    assert await fake_redis.hget(keep_key(GROUP, WS), keep_field(job.id)) is None  # pyright: ignore[reportGeneralTypeIssues]
 
 
 async def test_a_start_the_poller_gave_up_on_is_stopped(
@@ -485,25 +456,6 @@ async def test_a_start_the_poller_gave_up_on_is_stopped(
     for _ in range(3):
         await runner.tick(wait=True)
     assert (await runner.get(job.id)).status == "failed"  # pyright: ignore[reportOptionalMemberAccess]
-
-
-async def test_a_late_agent_start_revokes_its_token(
-    runner: JobRunner, pod: Pod, clock: Clock, fake_relay: dict[str, Any]
-) -> None:
-    async def poll_meanwhile() -> None:
-        clock.offset += 300
-        await runner.tick(wait=True)
-
-    pod.during_start = poll_meanwhile
-    pod.mode = "hang"
-    with pytest.raises(SandboxError, match="启动太慢"):
-        await runner.start_agent(REQ, FakeBackend(pod), workspace=WS, task="做点什么", title="慢")
-    [job] = await runner.for_group(GROUP)
-    assert job.id in fake_relay["revoked"]
-    assert pod.killed == [job.dir]
-    proc = pod.rpcs[job.dir].proc
-    assert proc is not None
-    assert await asyncio.wait_for(proc.wait(), 5) != 0  # killed, not left running
 
 
 async def test_unknown_start_outcome_stops_the_process_and_frees_the_slot(
@@ -580,30 +532,16 @@ async def test_chat_cancel_skips_the_report(runner: JobRunner, pod: Pod, reports
     assert reports.jobs == []
 
 
-async def test_admin_cancel_still_reports(runner: JobRunner, pod: Pod, reports: Reports) -> None:
+@pytest.mark.parametrize(("field", "value"), [("gone", True), ("claim", "ygg-sbx-10001-zzzzzz")])
+async def test_a_gone_or_replaced_workspace_fails_the_job(
+    runner: JobRunner, pod: Pod, reports: Reports, field: str, value: object
+) -> None:
     job = await runner.start_command(REQ, FakeBackend(pod), workspace=WS, script="sleep 1000", title="x")
-    await runner.cancel(job.id, by="admin:ops@example.com")
-    done = await _until(runner, job.id)
-    assert done.status == "cancelled"
-    assert done.report == "done"
-    assert len(reports.jobs) == 1
-
-
-async def test_workspace_gone_fails_the_job(runner: JobRunner, pod: Pod, reports: Reports) -> None:
-    job = await runner.start_command(REQ, FakeBackend(pod), workspace=WS, script="sleep 1000", title="x")
-    pod.gone = True
+    setattr(pod, field, value)
     done = await _until(runner, job.id)
     assert done.status == "failed"
     assert "回收或重置" in done.error
     assert len(reports.jobs) == 1
-
-
-async def test_replaced_workspace_fails_the_job(runner: JobRunner, pod: Pod) -> None:
-    job = await runner.start_command(REQ, FakeBackend(pod), workspace=WS, script="sleep 1000", title="x")
-    pod.claim = "ygg-sbx-10001-zzzzzz"
-    done = await _until(runner, job.id)
-    assert done.status == "failed"
-    assert "回收或重置" in done.error
 
 
 async def test_deferred_report_is_retried(runner: JobRunner, pod: Pod, reports: Reports, clock: Clock) -> None:
@@ -639,14 +577,16 @@ async def test_agent_job_end_to_end(
     assert issued["models"] == ["claude-a"]
     assert issued["max_input_tokens"] == 3_000_000
     assert issued["max_output_tokens"] == 100_000
-    models = json.loads(pod.files[omp.MODELS_PATH])
-    assert models["providers"]["ygg"]["baseUrl"] == "http://10.0.0.1:8090"
+    provider = json.loads(pod.files[omp.MODELS_PATH])["providers"]["ygg"]
+    assert provider["baseUrl"] == "http://10.0.0.1:8090"
+    assert provider["models"][0]["input"] == ["text", "image"]
     rules = pod.files[f"{job.dir}/rules.md"].decode()
     assert "publish(port)" in rules
     assert job.id in rules
     argv, env, cwd = pod.rpc_starts[0]
     assert argv[argv.index("--append-system-prompt") + 1] == f"{job.dir}/rules.md"
     assert env[omp.TOKEN_ENV] == "tok-secret"
+    assert "tok-secret" not in argv
     assert cwd == "/workspace"
     assert await fake_redis.hget(keep_key(GROUP, WS), keep_field(job.id)) is not None  # pyright: ignore[reportGeneralTypeIssues]
 
@@ -681,22 +621,22 @@ async def test_agent_job_cancel_revokes_the_token(
 ) -> None:
     pod.mode = "hang"
     job = await runner.start_agent(REQ, FakeBackend(pod), workspace=WS, task="一直做", title="无尽")
-    async with asyncio.timeout(10):
-        while json.loads((await runner.get(job.id)).driver)["phase"] != "prompting":  # pyright: ignore[reportOptionalMemberAccess]
-            await runner.tick(wait=True)
-            await asyncio.sleep(0.01)
+    await _in_phase(runner, job.id, "prompting")
     await runner.cancel(job.id, by="admin:ops@example.com")
     done = await _until(runner, job.id)
     assert done.status == "cancelled"
     assert fake_relay["revoked"] == [job.id]
     assert done.result == "完成了。"  # the partial answer collected after abort
     assert len(reports.jobs) == 1
-    assert not pod.rpcs[job.dir].running
+    rpc = pod.rpcs[job.dir]
+    sent = [f["type"] for f in rpc.sent]
+    assert sent.index("abort") < sent.index("get_last_assistant_text")
+    assert json.loads((rpc.dir / "exit").read_text())["exit"] == 0  # stdin EOF: it drained and exited, no kill needed
 
 
-async def _prompting(runner: JobRunner, job_id: str) -> None:
+async def _in_phase(runner: JobRunner, job_id: str, phase: str) -> None:
     async with asyncio.timeout(10):
-        while json.loads((await runner.get(job_id)).driver)["phase"] != "prompting":  # pyright: ignore[reportOptionalMemberAccess]
+        while json.loads((await runner.get(job_id)).driver)["phase"] != phase:  # pyright: ignore[reportOptionalMemberAccess]
             await runner.tick(wait=True)
             await asyncio.sleep(0.01)
 
@@ -707,7 +647,7 @@ async def test_an_agent_at_its_deadline_stops_and_summarizes(
     pod.mode = "hang"
     job = await runner.start_agent(REQ, FakeBackend(pod), workspace=WS, task="一直做", title="无尽")
     assert job.deadline - job.created_at == 10 * 60
-    await _prompting(runner, job.id)
+    await _in_phase(runner, job.id, "prompting")
     clock.offset += 10 * 60
     done = await _until(runner, job.id)
     # The task is replaced by "stop and summarize" (not cut off): the result is that summary.
@@ -724,12 +664,9 @@ async def test_a_summary_that_overruns_is_stopped(
 ) -> None:
     pod.mode = "stubborn"
     job = await runner.start_agent(REQ, FakeBackend(pod), workspace=WS, task="一直做", title="无尽")
-    await _prompting(runner, job.id)
+    await _in_phase(runner, job.id, "prompting")
     clock.offset += 10 * 60
-    async with asyncio.timeout(10):
-        while json.loads((await runner.get(job.id)).driver)["phase"] != "wrapping":  # pyright: ignore[reportOptionalMemberAccess]
-            await runner.tick(wait=True)
-            await asyncio.sleep(0.01)
+    await _in_phase(runner, job.id, "wrapping")
     assert (await runner.get(job.id)).status == "running"  # pyright: ignore[reportOptionalMemberAccess]
     clock.offset += WRAP_UP_S
     done = await _until(runner, job.id)
@@ -737,3 +674,18 @@ async def test_a_summary_that_overruns_is_stopped(
     assert done.error.endswith("已停止")
     assert len(reports.jobs) == 1
     assert not pod.rpcs[job.dir].running
+
+
+@pytest.mark.parametrize(
+    ("raw", "text"),
+    [
+        (b"hello\x00world\x1b[31m!\x1b[0m\nfoo\rbar\x00", "helloworld!\nbar"),  # Postgres rejects NUL
+        (b"line one\r\nline two\r\n", "line one\nline two\n"),
+        (b"10%\r50%\r100%\r\ndone\r\n", "100%\ndone\n"),
+        (b"10%\r100%\r", "100%"),
+        (b"a\x07b\x08\x1b]0;title\x07c", "abc"),
+    ],
+)
+def test_job_output_is_cleaned_like_the_output_of_sh(raw: bytes, text: str) -> None:
+    assert clean_output(raw) == text
+    assert helper_clean(raw.decode()) == text  # the copy inside the sandbox

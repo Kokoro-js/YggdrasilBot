@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TypeIs
+from typing import Literal, TypeIs
 
 import httpx
 
@@ -43,8 +43,9 @@ DEFAULT_ENGINE_HINTS: dict[str, str] = {
     "gemini": "Google 全网实时检索：突发新闻、冷门长尾网页与多语种精确事实核查（延迟偏高）",
     "searxng": "多引擎聚合网页搜索：通用精确关键词检索",
 }
+type TimeRange = Literal["day", "week", "month", "year"]  # pages published within the last ...
 TIME_RANGES = frozenset({"day", "week", "month", "year"})
-_TIME_RANGE_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}
+_TIME_RANGE_DAYS: dict[TimeRange, int] = {"day": 1, "week": 7, "month": 31, "year": 366}
 _SNIPPET_CHARS = 300
 # Exa highlights, DeepSeek summaries and Gemini grounding segments are written for models: worth more room.
 _LONG_SNIPPET_CHARS = 600
@@ -110,7 +111,7 @@ async def web_search_with_provider(
     providers: Sequence[SearchProviderInfo],
     *,
     n: int = 6,
-    time_range: str | None = None,
+    time_range: TimeRange | None = None,
     engine: str | None = None,
     client: httpx.AsyncClient | None = None,
     reserve: Reserve | None = None,
@@ -153,7 +154,7 @@ async def web_search(
     providers: Sequence[SearchProviderInfo],
     *,
     n: int = 6,
-    time_range: str | None = None,
+    time_range: TimeRange | None = None,
     engine: str | None = None,
     client: httpx.AsyncClient | None = None,
     reserve: Reserve | None = None,
@@ -175,7 +176,7 @@ async def search_with(
     query: str,
     *,
     n: int,
-    time_range: str | None = None,
+    time_range: TimeRange | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> list[SearchHit]:
     """Query a single provider (no quota bookkeeping). An ``x`` provider answers with X News stories, a ``grok``
@@ -277,7 +278,7 @@ async def monthly_usage(provider_id: int) -> int:
 # --- SearXNG -----------------------------------------------------------------
 
 
-def _searxng_request(p: SearchProviderInfo, query: str, time_range: str | None) -> httpx.Request:
+def _searxng_request(p: SearchProviderInfo, query: str, time_range: TimeRange | None) -> httpx.Request:
     params = {"q": query, "format": "json", "language": str(p.params.get("language") or "zh-CN"), "pageno": "1"}
     if time_range:
         params["time_range"] = time_range
@@ -314,7 +315,7 @@ def parse_searxng(payload: object, n: int) -> list[SearchHit]:
 # --- Exa ---------------------------------------------------------------------
 
 
-def _exa_request(p: SearchProviderInfo, query: str, n: int, time_range: str | None) -> httpx.Request:
+def _exa_request(p: SearchProviderInfo, query: str, n: int, time_range: TimeRange | None) -> httpx.Request:
     body: dict[str, object] = {
         "query": query,
         "type": str(p.params.get("type") or "auto"),
@@ -360,7 +361,7 @@ def parse_exa(payload: object, n: int) -> list[SearchHit]:
 # --- DeepSeek ----------------------------------------------------------------
 
 
-def _deepseek_request(p: SearchProviderInfo, query: str, n: int, time_range: str | None) -> httpx.Request:
+def _deepseek_request(p: SearchProviderInfo, query: str, n: int, time_range: TimeRange | None) -> httpx.Request:
     suffix = ""
     if time_range:
         start = datetime.now(UTC) - timedelta(days=_TIME_RANGE_DAYS[time_range])
@@ -410,7 +411,7 @@ def _gemini_root(base_url: str) -> str:
     return root
 
 
-def _gemini_request(p: SearchProviderInfo, query: str, time_range: str | None) -> httpx.Request:
+def _gemini_request(p: SearchProviderInfo, query: str, time_range: TimeRange | None) -> httpx.Request:
     model = str(p.params.get("model") or _GEMINI_DEFAULT_MODEL).strip().removeprefix("models/")
     google_search: dict[str, object] = {}
     if time_range:
@@ -557,7 +558,7 @@ async def _gemini_hits(
     p: SearchProviderInfo,
     query: str,
     n: int,
-    time_range: str | None,
+    time_range: TimeRange | None,
     client: httpx.AsyncClient | None,
 ) -> list[SearchHit]:
     request = _gemini_request(p, query, time_range)

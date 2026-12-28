@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import pypi
 
 
@@ -47,9 +47,7 @@ PROJECT = {"info": INFO, "releases": RELEASES, "urls": _files("2026-06-28")}
 
 async def test_pypi_project_gives_facts_dependencies_and_history_by_upload_time() -> None:
     routes = Routes({"https://pypi.org/pypi/tickle/json": httpx.Response(200, json=PROJECT)})
-    async with routes.client() as client:
-        result = await pypi.project(client, httpx.URL("https://pypi.org/project/tickle/"))
-    assert isinstance(result, Extracted)
+    result = await read(pypi.project, "https://pypi.org/project/tickle/", routes)
     assert (result.final_url, result.title, result.via) == (
         "https://pypi.org/project/Tickle/",
         "Tickle 10.0 · PyPI",
@@ -88,9 +86,7 @@ async def test_pypi_version_page_reads_that_version_and_flags_a_yank() -> None:
             )
         }
     )
-    async with routes.client() as client:
-        result = await pypi.project(client, httpx.URL("https://pypi.org/project/tickle/9.0/"))
-    assert isinstance(result, Extracted)
+    result = await read(pypi.project, "https://pypi.org/project/tickle/9.0/", routes)
     assert result.final_url == "https://pypi.org/project/Tickle/9.0/"
     lines = result.text.splitlines()
     assert lines[:3] == ["Tickle 9.0", "Schedules tickles.", "注意：此版本已被撤回（yanked）：Breaks on Windows"]
@@ -122,22 +118,21 @@ async def test_pypi_missing_project_is_an_error_and_other_pages_fall_back() -> N
             "https://pypi.org/pypi/tickle/json": httpx.Response(503, text="maintenance"),
         }
     )
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match="PyPI 上没有 no-such-thing 这个项目"):
-            await pypi.project(client, httpx.URL("https://pypi.org/project/no-such-thing/"))
-        with pytest.raises(ToolError, match=r"PyPI 上没有 tickle 的 0\.0\.1 版本"):
-            await pypi.project(client, httpx.URL("https://pypi.org/project/tickle/0.0.1/"))
-        assert await pypi.project(client, httpx.URL("https://pypi.org/project/tickle/")) is None
-        seen = len(routes.seen)
-        for other in (
-            "https://pypi.org/",
-            "https://pypi.org/search/?q=tickle",
-            "https://pypi.org/user/ada/",
-            "https://pypi.org/project/tickle/9.0/extra/",
-            "https://pypi.org/project/%2e/requests/",
-            "https://pypi.org/project/%2e%2e/",
-            "https://pypi.org/project/tickle/%2e%2e/",
-            "https://pypi.org/project/" + "t" * 101 + "/",
-        ):
-            assert await pypi.project(client, httpx.URL(other)) is None, other
+    with pytest.raises(ToolError, match="PyPI 上没有 no-such-thing 这个项目"):
+        await ask(pypi.project, "https://pypi.org/project/no-such-thing/", routes)
+    with pytest.raises(ToolError, match=r"PyPI 上没有 tickle 的 0\.0\.1 版本"):
+        await ask(pypi.project, "https://pypi.org/project/tickle/0.0.1/", routes)
+    assert await ask(pypi.project, "https://pypi.org/project/tickle/", routes) is None
+    seen = len(routes.seen)
+    for other in (
+        "https://pypi.org/",
+        "https://pypi.org/search/?q=tickle",
+        "https://pypi.org/user/ada/",
+        "https://pypi.org/project/tickle/9.0/extra/",
+        "https://pypi.org/project/%2e/requests/",
+        "https://pypi.org/project/%2e%2e/",
+        "https://pypi.org/project/tickle/%2e%2e/",
+        "https://pypi.org/project/" + "t" * 101 + "/",
+    ):
+        assert await ask(pypi.project, other, routes) is None, other
     assert len(routes.seen) == seen

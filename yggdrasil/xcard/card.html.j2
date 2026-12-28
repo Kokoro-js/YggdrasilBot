@@ -1,0 +1,138 @@
+<style>
+.xc { width: 600px; box-sizing: border-box; padding: 20px; background: #e9eef3; color: #0f1419; font-size: 17px; line-height: 1.55; }
+.xc * { box-sizing: border-box; }
+.xc .card { background: #fff; border-radius: 18px; padding: 22px 24px 16px; box-shadow: 0 2px 10px rgba(15, 20, 25, .08); }
+.xc .post { position: relative; }
+.xc .above { padding: 0 0 18px 58px; font-size: 15.5px; }
+.xc .above::before { content: ""; position: absolute; left: 21px; top: 50px; bottom: 4px; width: 2px; background: #cfd9de; }
+.xc .above > .head .avatar { position: absolute; left: 0; top: 0; }
+.xc .head { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+.xc .avatar { width: 44px; height: 44px; border-radius: 50%; flex: none; object-fit: cover; background: #cfd9de; color: #fff; font-weight: 700; font-size: 20px; line-height: 44px; text-align: center; }
+.xc .names { min-width: 0; line-height: 1.3; }
+.xc .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xc .handle, .xc .meta, .xc .more { color: #536471; font-size: 14px; }
+.xc .x { margin-left: auto; flex: none; width: 24px; height: 24px; }
+.xc .text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 10px; }
+.xc .title { font-weight: 700; font-size: 1.15em; }
+.xc .main > .text.zh { font-size: 19px; }
+.xc .original { color: #536471; font-size: 14.5px; margin-top: 8px; padding-left: 10px; border-left: 3px solid #dfe5e9; font-weight: 400; font-variant-east-asian: proportional-width; }
+.xc .link { color: #1d9bf0; }
+.xc .withheld { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #fff4e5; border: 1px solid #ffd8a8; color: #8a4b08; font-size: 15.5px; }
+.xc .photos { display: grid; gap: 3px; margin-top: 12px; border-radius: 14px; overflow: hidden; border: 1px solid #e1e8ed; }
+.xc .photos.n2, .xc .photos.n3, .xc .photos.n4 { grid-template-columns: 1fr 1fr; }
+.xc .photo { position: relative; background: #f1f4f6; min-height: 60px; }
+.xc .photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.xc .n1 .photo img { height: auto; max-height: 900px; object-fit: contain; }
+.xc .n2 .photo, .xc .n3 .photo, .xc .n4 .photo { height: 230px; }
+.xc .n2 .photo { height: 320px; }
+.xc .n3 .photo:first-child { grid-row: span 2; height: 463px; }
+.xc .badge { position: absolute; left: 10px; bottom: 10px; padding: 1px 8px; border-radius: 6px; background: rgba(0, 0, 0, .72); color: #fff; font-size: 13px; font-weight: 700; }
+.xc .rest { position: absolute; right: 10px; bottom: 10px; padding: 2px 12px; border-radius: 14px; background: rgba(0, 0, 0, .72); color: #fff; font-size: 17px; font-weight: 700; }
+.xc .play { position: absolute; left: 50%; top: 50%; width: 60px; height: 60px; margin: -30px 0 0 -30px; border-radius: 50%; background: rgba(29, 155, 240, .92); border: 3px solid #fff; }
+.xc .play::after { content: ""; position: absolute; left: 21px; top: 15px; border: solid transparent; border-width: 12px 0 12px 19px; border-left-color: #fff; }
+.xc .missing { padding: 20px; color: #536471; font-size: 14px; text-align: center; }
+.xc .option { position: relative; margin-top: 8px; padding: 6px 12px; border-radius: 8px; overflow: hidden; background: #f1f4f6; font-size: 15.5px; display: flex; gap: 12px; }
+.xc .option .bar { position: absolute; left: 0; top: 0; bottom: 0; background: #cfe8fc; }
+.xc .option .label { position: relative; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.xc .option .label small { color: #536471; display: block; font-size: 13.5px; }
+.xc .option .share { position: relative; }
+.xc .note { margin-top: 12px; padding: 10px 14px; border: 1px solid #cfd9de; border-radius: 12px; font-size: 15px; }
+.xc .note b { font-size: 14px; }
+.xc .note .text { margin-top: 4px; }
+.xc .quote { margin-top: 12px; padding: 12px 14px; border: 1px solid #cfd9de; border-radius: 14px; font-size: 15.5px; }
+.xc .quote .head { min-height: 28px; gap: 8px; }
+.xc .quote .avatar { width: 28px; height: 28px; line-height: 28px; font-size: 14px; }
+.xc .quote .names { display: flex; gap: 6px; align-items: baseline; }
+.xc .main > .meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 20px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #eff3f4; }
+.xc .counts { display: flex; gap: 18px; }
+.xc .count { display: flex; align-items: center; gap: 5px; }
+.xc .count svg { width: 17px; height: 17px; fill: currentColor; }
+.xc .more { margin-top: 6px; }
+.xc .above-more { padding: 0 0 12px 58px; }
+.xc .mark { margin-top: 12px; text-align: center; color: #7b8a96; font-size: 13px; }
+</style>
+{% set icons = {
+  "replies": "M1.751 10c0-4.42 3.584-8 8.005-8h4.366c4.49 0 8.129 3.64 8.129 8.13 0 2.96-1.607 5.68-4.196 7.11l-8.054 4.46v-3.69h-.067c-4.49.1-8.183-3.51-8.183-8.01zm8.005-6c-3.317 0-6.005 2.69-6.005 6 0 3.37 2.77 6.08 6.138 6.01l.351-.01h1.761v2.3l5.087-2.81c1.951-1.08 3.163-3.13 3.163-5.36 0-3.39-2.744-6.13-6.129-6.13H9.756z",
+  "reposts": "M4.5 3.88l4.432 4.14-1.364 1.46L5.5 7.55V16c0 1.1.896 2 2 2H13v2H7.5c-2.209 0-4-1.79-4-4V7.55L1.432 9.48.068 8.02 4.5 3.88zM16.5 6H11V4h5.5c2.209 0 4 1.79 4 4v8.45l2.068-1.93 1.364 1.46-4.432 4.14-4.432-4.14 1.364-1.46 2.068 1.93V8c0-1.1-.896-2-2-2z",
+  "quotes": "M6 17h3l2-4V7H5v6h3zm8 0h3l2-4V7h-6v6h3z",
+  "likes": "M16.697 5.5c-1.222-.06-2.679.51-3.89 2.16l-.805 1.09-.806-1.09C9.984 6.01 8.526 5.44 7.304 5.5c-1.243.07-2.349.78-2.91 1.91-.552 1.12-.633 2.78.479 4.82 1.074 1.97 3.257 4.27 7.129 6.61 3.87-2.34 6.052-4.64 7.126-6.61 1.111-2.04 1.03-3.7.477-4.82-.561-1.13-1.666-1.84-2.908-1.91zm4.187 7.69c-1.351 2.48-4.001 5.12-8.379 7.67l-.503.3-.504-.3c-4.379-2.55-7.029-5.19-8.382-7.67-1.36-2.5-1.41-4.86-.514-6.67.887-1.79 2.647-2.91 4.601-3.01 1.651-.09 3.368.56 4.798 2.01 1.429-1.45 3.146-2.1 4.796-2.01 1.954.1 3.714 1.22 4.601 3.01.896 1.81.846 4.17-.514 6.67z",
+  "views": "M8.75 21V3h2v18h-2zM18 21V8.5h2V21h-2zM4 21l.004-10h2L6 21H4zm9.248 0v-7h2v7h-2z",
+} %}
+{% macro words(part, class="") %}
+{% if part.translation %}
+<div class="text zh {{ class }}">{{ part.translation | marked }}</div>
+<div class="text original">{{ part.text | marked }}</div>
+{% else %}
+<div class="text zh {{ class }}">{{ part.text | marked }}</div>
+{% endif %}
+{% if part.left_out %}
+<div class="more">后面还有 {{ part.left_out }} 字，全文见原帖</div>
+{% endif %}
+{% endmacro %}
+{% macro photos(entry) %}
+{% set shown = pictures(entry).photos %}
+{% if shown %}
+<div class="photos n{{ shown | length }}">
+{% for media in entry.photos %}
+<div class="photo">
+{% if shown[loop.index0] %}<img src="{{ shown[loop.index0] | src }}">{% else %}<div class="missing">图片没有加载出来</div>{% endif %}
+{% if media.kind == "video" %}<div class="play"></div>{% endif %}
+{% if media.kind == "gif" %}<div class="badge">GIF</div>{% elif media.duration_s %}<div class="badge">{{ media.duration_s | clock }}</div>{% endif %}
+{% if loop.last and entry.more_photos %}<div class="rest">+{{ entry.more_photos }}</div>{% endif %}
+</div>
+{% endfor %}
+</div>
+{% endif %}
+{% endmacro %}
+{% macro post(entry, class, logo=False) %}
+{% set p = entry.post %}
+<div class="post {{ class }}">
+<div class="head">
+{% if pictures(entry).avatar %}<img class="avatar" src="{{ pictures(entry).avatar | src }}">{% else %}<div class="avatar">{{ (p.author or p.handle or "?")[0] }}</div>{% endif %}
+<div class="names"><div class="name">{{ p.author or p.handle }}</div><div class="handle">@{{ p.handle }}{% if class != "main" and p.created_at %} · {{ p | when }}{% endif %}</div></div>
+{% if logo %}<svg class="x" viewBox="0 0 24 24"><path fill="#0f1419" d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>{% endif %}
+</div>
+{% if entry.withheld %}
+<div class="withheld">{{ entry.withheld }}。原文和图片不显示。</div>
+{% else %}
+{% set votes = entry.parts | selectattr("kind", "equalto", "option") | sum(attribute="votes") %}
+{% for part in entry.parts %}
+{% if part.kind == "option" %}
+{% set share = (100 * part.votes / votes) | round | int if votes else 0 %}
+<div class="option"><div class="bar" style="width: {{ share }}%"></div><div class="label">{{ part.translation or part.text }}{% if part.translation %}<small>{{ part.text }}</small>{% endif %}</div><div class="share">{{ share }}%</div></div>
+{% elif part.kind == "note" %}
+<div class="note"><b>社区笔记</b>{{ words(part) }}</div>
+{% else %}
+{{ words(part, part.kind) }}
+{% endif %}
+{% endfor %}
+{{ photos(entry) }}
+{% if entry.quote %}
+{{ post(entry.quote, "quote") }}
+{% elif p.quote_gone %}
+<div class="quote more">引用的帖子：{{ p.quote_gone }}</div>
+{% endif %}
+{% endif %}
+{% if class == "main" %}
+<div class="meta">
+<div>{{ p | when }}</div>
+<div class="counts">
+{% for name, path in icons.items() if p[name] is not none %}
+<div class="count"><svg viewBox="0 0 24 24"><path d="{{ path }}"/></svg>{{ p[name] | count }}</div>
+{% endfor %}
+</div>
+</div>
+{% if card.more_below %}<div class="more">作者后面还接着发了 {{ card.more_below }} 条</div>{% endif %}
+{% endif %}
+</div>
+{% endmacro %}
+<div class="xc">
+<div class="card">
+{% if card.skipped_above %}<div class="more above-more">更早还有 {{ card.skipped_above }} 条</div>{% endif %}
+{% for entry in card.above %}
+{{ post(entry, "above", loop.first) }}
+{% endfor %}
+{{ post(card.main, "main", not card.above) }}
+</div>
+<div class="mark">由 {{ bot_name }} 渲染</div>
+</div>

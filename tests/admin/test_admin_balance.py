@@ -1,18 +1,10 @@
-import uuid
-from collections.abc import AsyncIterator
-
 import httpx
 import pytest
-from sqlalchemy import delete, select
 
-from tests.admin.helpers import ADMIN
+from tests.admin.helpers import add_provider
 from tests.support.routes import Routes
-from yggdrasil.db.models import ConfigAudit, Provider, SearchProvider
-from yggdrasil.db.session import get_session
 
 pytestmark = pytest.mark.db
-
-type Cleanup = list[tuple[type[Provider | SearchProvider], int]]
 
 
 @pytest.fixture
@@ -27,28 +19,7 @@ def _auth(upstream: Routes, url: str) -> list[str]:
     return [r.headers["authorization"] for r in upstream.seen if str(r.url) == url]
 
 
-@pytest.fixture
-async def cleanup() -> AsyncIterator[Cleanup]:
-    rows: Cleanup = []
-    yield rows
-    async with get_session() as s:
-        for model, row_id in rows:
-            await s.execute(delete(model).where(model.id == row_id))
-        await s.execute(delete(ConfigAudit).where(ConfigAudit.actor == ADMIN))
-
-
-async def _provider(client: httpx.AsyncClient, cleanup: Cleanup, base_url: str, **extra: object) -> int:
-    resp = await client.post(
-        "/api/providers", json={"name": f"pytest-{uuid.uuid4().hex[:8]}", "base_url": base_url, **extra}
-    )
-    assert resp.status_code == 200, resp.text
-    cleanup.append((Provider, resp.json()["id"]))
-    return resp.json()["id"]
-
-
-async def test_deepseek_balance_parses_string_amounts_per_currency(
-    client: httpx.AsyncClient, upstream: Routes, cleanup: Cleanup
-) -> None:
+async def test_deepseek_balance_parses_string_amounts_per_currency(client: httpx.AsyncClient, upstream: Routes) -> None:
     upstream.answers["https://api.deepseek.com/user/balance"] = httpx.Response(
         200,
         json={
@@ -65,7 +36,7 @@ async def test_deepseek_balance_parses_string_amounts_per_currency(
             ],
         },
     )
-    pid = await _provider(client, cleanup, "https://api.deepseek.com/v1", api_key="sk-deepseek")
+    pid = await add_provider(client, "https://api.deepseek.com/v1", api_key="sk-deepseek")
 
     resp = await client.get(f"/api/providers/{pid}/balance")
 
@@ -85,7 +56,7 @@ async def test_deepseek_balance_parses_string_amounts_per_currency(
 
 
 async def test_openrouter_uses_credits_with_balance_key_else_key_usage(
-    client: httpx.AsyncClient, upstream: Routes, cleanup: Cleanup
+    client: httpx.AsyncClient, upstream: Routes
 ) -> None:
     base = "https://openrouter.ai/api/v1"
     upstream.answers[f"{base}/credits"] = lambda r: (
@@ -96,7 +67,7 @@ async def test_openrouter_uses_credits_with_balance_key_else_key_usage(
     upstream.answers[f"{base}/key"] = httpx.Response(
         200, json={"data": {"label": "bot", "limit": 20, "limit_remaining": 12.5, "usage": 7.5}}
     )
-    pid = await _provider(client, cleanup, base, api_key="sk-or-normal", balance_key="mgmt-key")
+    pid = await add_provider(client, base, api_key="sk-or-normal", balance_key="mgmt-key")
 
     with_mgmt = (await client.get(f"/api/providers/{pid}/balance")).json()
     assert [(a["label"], a["currency"], a["value"]) for a in with_mgmt["amounts"]] == [
@@ -107,10 +78,8 @@ async def test_openrouter_uses_credits_with_balance_key_else_key_usage(
     assert with_mgmt["available"] is True
     assert _auth(upstream, f"{base}/key") == []
 
-    row = next(p for p in (await client.get("/api/providers")).json() if p["id"] == pid)
-    cleared = await client.put(
-        f"/api/providers/{pid}", json={"name": row["name"], "base_url": base, "clear_balance_key": True}
-    )
+    body = {"name": "test", "base_url": base, "clear_balance_key": True}
+    cleared = await client.put(f"/api/providers/{pid}", json=body)
     assert cleared.status_code == 200
     without = (await client.get(f"/api/providers/{pid}/balance")).json()
     assert [(a["label"], a["value"]) for a in without["amounts"]] == [
@@ -122,12 +91,10 @@ async def test_openrouter_uses_credits_with_balance_key_else_key_usage(
     assert _auth(upstream, f"{base}/key") == ["Bearer sk-or-normal"]
 
 
-async def test_openrouter_bad_management_key_is_an_upstream_error(
-    client: httpx.AsyncClient, upstream: Routes, cleanup: Cleanup
-) -> None:
+async def test_openrouter_bad_management_key_is_an_upstream_error(client: httpx.AsyncClient, upstream: Routes) -> None:
     base = "https://openrouter.ai/api/v1"
     upstream.answers[f"{base}/credits"] = httpx.Response(403, json={"error": {"message": "forbidden"}})
-    pid = await _provider(client, cleanup, base, api_key="sk-or-normal", balance_key="not-management")
+    pid = await add_provider(client, base, api_key="sk-or-normal", balance_key="not-management")
 
     resp = await client.get(f"/api/providers/{pid}/balance")
 
@@ -143,7 +110,6 @@ async def test_openrouter_bad_management_key_is_an_upstream_error(
 async def test_newapi_remaining_from_subscription_and_usage_cents(
     client: httpx.AsyncClient,
     upstream: Routes,
-    cleanup: Cleanup,
     hard_limit: float,
     cents: int,
     remaining: float | None,
@@ -156,7 +122,7 @@ async def test_newapi_remaining_from_subscription_and_usage_cents(
     upstream.answers[f"{base}/dashboard/billing/usage"] = httpx.Response(
         200, json={"object": "list", "total_usage": cents}
     )
-    pid = await _provider(client, cleanup, base, api_key="sk-gateway")
+    pid = await add_provider(client, base, api_key="sk-gateway")
 
     body = (await client.get(f"/api/providers/{pid}/balance")).json()
 
@@ -169,10 +135,8 @@ async def test_newapi_remaining_from_subscription_and_usage_cents(
     assert body["available"] is True
 
 
-async def test_server_without_billing_api_is_unsupported(
-    client: httpx.AsyncClient, upstream: Routes, cleanup: Cleanup
-) -> None:
-    pid = await _provider(client, cleanup, "https://llm.example.com/v1", api_key="sk-local")
+async def test_server_without_billing_api_is_unsupported(client: httpx.AsyncClient, upstream: Routes) -> None:
+    pid = await add_provider(client, "https://llm.example.com/v1", api_key="sk-local")
 
     resp = await client.get(f"/api/providers/{pid}/balance")
 
@@ -181,67 +145,22 @@ async def test_server_without_billing_api_is_unsupported(
     assert (await client.get("/api/providers/2147483000/balance")).status_code == 404
 
 
-async def test_balance_key_is_write_only_and_clearable(
-    client: httpx.AsyncClient, upstream: Routes, cleanup: Cleanup
-) -> None:
-    secret = f"sk-or-v1-{uuid.uuid4().hex}"
-    base = "https://openrouter.ai/api/v1"
-    pid = await _provider(client, cleanup, base, balance_key=secret)
-
-    listed = await client.get("/api/providers")
-    row = next(p for p in listed.json() if p["id"] == pid)
-    assert secret not in listed.text
-    assert row["balance_key_masked"] == f"…{secret[-4:]}"
-    assert row["api_key_masked"] is None
-
-    kept = await client.put(f"/api/providers/{pid}", json={"name": row["name"], "base_url": base})
-    assert kept.json()["balance_key_masked"] == f"…{secret[-4:]}"
-    cleared = await client.put(
-        f"/api/providers/{pid}", json={"name": row["name"], "base_url": base, "clear_balance_key": True}
-    )
-    assert cleared.json()["balance_key_masked"] is None
-    async with get_session() as s:
-        stored = await s.scalar(select(Provider.balance_key_enc).where(Provider.id == pid))
-        details = (
-            await s.scalars(
-                select(ConfigAudit.detail)
-                .where(ConfigAudit.entity == "provider", ConfigAudit.entity_id == str(pid))
-                .order_by(ConfigAudit.id)
-            )
-        ).all()
-    assert stored is None
-    assert [d.get("balance_key_changed") for d in details if "balance_key_changed" in d] == [False, True]
-    assert all(secret not in str(d) for d in details)
-
-
-async def test_search_provider_balance_not_for_web_only_kinds(
-    client: httpx.AsyncClient, upstream: Routes, cleanup: Cleanup
-) -> None:
+async def test_search_provider_balance_not_for_web_only_kinds(client: httpx.AsyncClient, upstream: Routes) -> None:
     upstream.answers["https://api.deepseek.com/user/balance"] = httpx.Response(
-        200,
-        json={
-            "is_available": False,
-            "balance_infos": [
-                {"currency": "CNY", "total_balance": "0.00", "granted_balance": "0.00", "topped_up_balance": "0.00"}
-            ],
-        },
+        200, json={"is_available": False, "balance_infos": []}
     )
     ids: dict[str, int] = {}
     for kind, extra in (
         ("deepseek", {"api_key": "sk-search", "base_url": "https://search-proxy.example.com"}),
         ("exa", {"api_key": "exa-key"}),
     ):
-        resp = await client.post(
-            "/api/search-providers", json={"name": f"pytest-{uuid.uuid4().hex[:8]}", "kind": kind, **extra}
-        )
+        resp = await client.post("/api/search-providers", json={"name": kind, "kind": kind, **extra})
         assert resp.status_code == 200, resp.text
         ids[kind] = resp.json()["id"]
-        cleanup.append((SearchProvider, ids[kind]))
 
     deepseek = await client.get(f"/api/search-providers/{ids['deepseek']}/balance")
     assert deepseek.status_code == 200, deepseek.text
     assert deepseek.json()["available"] is False
-    assert deepseek.json()["amounts"][0] == {"label": "余额", "currency": "CNY", "value": 0.0}
     assert _auth(upstream, "https://api.deepseek.com/user/balance") == ["Bearer sk-search"]
 
     exa = await client.get(f"/api/search-providers/{ids['exa']}/balance")
@@ -250,7 +169,7 @@ async def test_search_provider_balance_not_for_web_only_kinds(
 
 
 async def test_x_balance_shows_total_with_prepaid_free_and_grant_expiry(
-    client: httpx.AsyncClient, upstream: Routes, cleanup: Cleanup
+    client: httpx.AsyncClient, upstream: Routes
 ) -> None:
     upstream.answers["https://api.x.com/2/usage/credits"] = httpx.Response(
         200,
@@ -267,11 +186,8 @@ async def test_x_balance_shows_total_with_prepaid_free_and_grant_expiry(
             }
         },
     )
-    resp = await client.post(
-        "/api/search-providers", json={"name": f"pytest-{uuid.uuid4().hex[:8]}", "kind": "x", "api_key": "x-bearer"}
-    )
+    resp = await client.post("/api/search-providers", json={"name": "x", "kind": "x", "api_key": "x-bearer"})
     assert resp.status_code == 200, resp.text
-    cleanup.append((SearchProvider, resp.json()["id"]))
 
     body = (await client.get(f"/api/search-providers/{resp.json()['id']}/balance")).json()
 

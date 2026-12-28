@@ -5,68 +5,59 @@ attached whatever the reply names."""
 import base64
 import io
 import json
-from collections.abc import AsyncIterator, Callable
-from types import SimpleNamespace
-from typing import Any
 
 import httpx
 import pytest
 from PIL import Image
 from pydantic_ai import ModelRetry
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, RetryFeedbackPart, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.messages import ModelRequest, RetryFeedbackPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.workspaces import WorkspaceError
 
 from tests.support.agent import run_ctx
 from tests.support.files import color_of, colors, png
 from tests.support.groups import fresh_group
-from tests.support.qq import FakeQQ, incoming
+from tests.support.jobs import job
+from tests.support.qq import FakeQQ
 from tests.support.routes import Routes
-from yggdrasil import media
+from tests.support.run import Script, quiet_ports, resolved_model
+from tests.support.run import answer as one_section
 from yggdrasil.agent.deps import Deps, Handles
 from yggdrasil.agent.tools import images as image_tools
 from yggdrasil.agent.tools import tools_for
 from yggdrasil.agent.tools.attachments import view_image
 from yggdrasil.agent.tools.images import check_reply_images
 from yggdrasil.config import APP_CONFIG
-from yggdrasil.delivery import send
+from yggdrasil.execution.runner import RunExecutor
 from yggdrasil.ingest.writer import IncomingMessage
-from yggdrasil.llm.registry import ResolvedModel
-from yggdrasil.moderation.guard import Verdict
 from yggdrasil.moderation.image import ImageVerdict
-from yggdrasil.pipeline import invoke, report
+from yggdrasil.pipeline import report
+from yggdrasil.pipeline.reply import run_reply
 from yggdrasil.qq.model import Login, Node, Sent
-from yggdrasil.sandbox.job_model import Job
 from yggdrasil.schema import BotReply, Section
 from yggdrasil.settings import Settings
 from yggdrasil.transcript.capture import entries
-from yggdrasil.triggers.index import Resolved
 
 pytestmark = pytest.mark.usefixtures("kept_pictures")
 
 GROUP, SELF, ALICE = fresh_group(), 10001, 20001
-CHAT = Resolved("chat", 2, "", (), "quoted_or_self", 0, False)
 RENDER = "http://render.example.com:8080/render"
 CAT, GORE = "https://example.com/cat.png", "https://example.com/gore.png"
 UNMODERATED = Settings.model_validate({"moderation": {"enabled": False}})
 MODERATED = Settings.model_validate({"moderation": {"enabled": True, "check_output": True}})
 
-type Turn = Callable[[AgentInfo], tuple[str, dict[str, Any]]]  # the tool the model calls and its arguments
+
+def _render(code: str, caption: str) -> ToolCallPart:
+    return ToolCallPart("render_mermaid", {"code": code, "caption": caption})
 
 
-def _render(code: str, caption: str) -> Turn:
-    return lambda _info: ("render_mermaid", {"code": code, "caption": caption})
-
-
-def _answer(*sections: tuple[str, list[str]]) -> Turn:
+def _answer(*sections: tuple[str, list[str]]) -> ToolCallPart:
     body = {"mode": "forward", "title": "图", "sections": [{"content": c, "images": i} for c, i in sections]}
-    return lambda info: (info.output_tools[0].name, body)
+    return ToolCallPart("final_result", body)
 
 
 @pytest.fixture(autouse=True)
 def _world(monkeypatch: pytest.MonkeyPatch, recorded: list[IncomingMessage]) -> Routes:
-    """The render service draws a page in the color its source names; the web has a cat and a gore picture; text
-    moderation passes everything and reactions go nowhere."""
+    """The render service draws a page in the color its source names; the web has a cat and a gore picture."""
 
     def draw(request: httpx.Request) -> httpx.Response:
         page = base64.b64encode(png(json.loads(request.content)["source"])).decode()
@@ -76,47 +67,31 @@ def _world(monkeypatch: pytest.MonkeyPatch, recorded: list[IncomingMessage]) -> 
     routes = Routes({RENDER: draw, **pictures})
     routes.install(monkeypatch)
     monkeypatch.setattr(APP_CONFIG, "render_url", "http://render.example.com:8080/")
-
-    async def moderate(stage: str, *_a: Any, **_k: Any) -> Verdict:
-        return Verdict(stage, "Skipped", 0.0)
-
-    async def react(*_a: Any, **_k: Any) -> None:
-        return None
-
-    monkeypatch.setattr(invoke, "moderate", moderate)
-    monkeypatch.setattr(invoke, "react", react)
     return routes
 
 
 class Run:
-    """A chat run in a group whose model plays ``turns`` in order and sees every request."""
+    """A run in a group that can render, whose model plays ``turns`` in order."""
 
-    def __init__(self, turns: list[Turn], settings: Settings = UNMODERATED) -> None:
+    def __init__(self, *turns: ToolCallPart, settings: Settings = UNMODERATED, handler: str = "chat") -> None:
         self.qq = FakeQQ({"login": Login(SELF, "Yggdrasil"), "send_forward": Sent(41, "res")}, self_id=SELF)
         self.settings = settings
-        self.turns = iter(turns)
-        self.requests: list[list[ModelMessage]] = []
-
-    async def _stream(self, messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[DeltaToolCalls]:
-        self.requests.append(messages)
-        name, args = next(self.turns)(info)
-        yield {0: DeltaToolCall(name=name, json_args=json.dumps(args, ensure_ascii=False))}
-
-    def _never(self, _messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-        raise AssertionError("runs stream")
-
-    async def execute(self, inv: invoke.Invocator | report.ReportInvocator, deps: Deps) -> str:
-        model = FunctionModel(self._never, stream_function=self._stream)
-        resolved = ResolvedModel("chat", model, {}, UsageLimits(), "test")
-        agent = inv._agent(  # pyright: ignore[reportPrivateUsage]
-            resolved, tools=tools_for(["render_mermaid"]), capabilities=[], instructions=""
+        self.script = Script(*turns)
+        self.exec = RunExecutor(
+            self.qq, handler, settings, GROUP, user_id=ALICE, trigger_message_id=7, ports=quiet_ports()
         )
-        return await inv._execute(agent, "画图", deps, resolved, "画图")  # pyright: ignore[reportPrivateUsage]
 
-    async def chat(self, handles: Handles | None = None) -> str:
-        m = incoming("画图", group_id=GROUP, user_id=ALICE, self_id=SELF, message_id=7, to_me=True)
-        inv = invoke.Invocator(self.qq, m, CHAT, "chat", "", self.settings, GROUP)
-        return await self.execute(inv, self.deps(handles))
+    async def go(self, handles: Handles | None = None, *, deps: Deps | None = None) -> str:
+        return await run_reply(
+            self.exec,
+            model=resolved_model(self.script),
+            tools=tools_for(["render_mermaid"]),
+            capabilities=[],
+            instructions="",
+            prompt="画图",
+            deps=deps or self.deps(handles),
+            mod_text="画图",
+        )
 
     def deps(self, handles: Handles | None = None) -> Deps:
         return Deps(self.qq, GROUP, ALICE, self.settings, handles or Handles(), "chat", self_id=SELF)
@@ -129,7 +104,7 @@ class Run:
     def retries(self) -> list[str]:
         return [
             str(p.content)
-            for m in self.requests[-1]
+            for m in self.script.seen[-1]
             if isinstance(m, ModelRequest)
             for p in m.parts
             if isinstance(p, RetryFeedbackPart) or (isinstance(p, ToolReturnPart) and p.outcome == "retried")
@@ -149,14 +124,12 @@ async def test_only_named_renders_go_out_each_right_after_its_section(
     recorded: list[IncomingMessage], kept_pictures: dict[str, bytes]
 ) -> None:
     run = Run(
-        [
-            _render("red", "红"),
-            _render("blue", "草稿"),  # rendered by mistake: never named, never sent
-            _render("green", "绿"),
-            _answer(("第一节", ["img#3", "img#1"]), ("第二节", [])),
-        ]
+        _render("red", "红"),
+        _render("blue", "草稿"),  # rendered by mistake: never named, never sent
+        _render("green", "绿"),
+        _answer(("第一节", ["img#3", "img#1"]), ("第二节", [])),
     )
-    assert await run.chat() == "ok"
+    assert await run.go() == "ok"
     nodes = run.nodes()
     assert nodes[:4] == ["第一节", "绿:green", "红:red", "第二节"]
     assert len(nodes) == 5  # and the metadata
@@ -184,8 +157,8 @@ async def test_chat_pictures_can_be_embedded_and_are_moderated(monkeypatch: pyte
     handles = Handles()
     handles.add("image", {"url": CAT, "summary": "[图片]"})
     handles.add("image", {"url": GORE, "summary": "[图片]"})
-    run = Run([_answer(("就是这只猫", ["img#1", "img#2"]))], settings=MODERATED)
-    assert await run.chat(handles) == "ok"  # the refused picture is left out, the reply still goes
+    run = Run(_answer(("就是这只猫", ["img#1", "img#2"])), settings=MODERATED)
+    assert await run.go(handles) == "ok"  # the refused picture is left out, the reply still goes
     assert sorted(checked) == sorted([png("orange"), png("black")])
     assert run.nodes()[:2] == ["就是这只猫", ":orange"]
     assert len(run.nodes()) == 3
@@ -201,8 +174,8 @@ async def test_renders_are_not_screened_when_the_group_moderates_output(monkeypa
     monkeypatch.setattr(image_tools, "check_image", no_vision_route)
     handles = Handles()
     handles.add("image", {"url": CAT, "summary": "[图片]"})
-    run = Run([_render("red", "流程"), _answer(("流程如图", ["img#2", "img#1"]))], settings=MODERATED)
-    assert await run.chat(handles) == "ok"
+    run = Run(_render("red", "流程"), _answer(("流程如图", ["img#2", "img#1"])), settings=MODERATED)
+    assert await run.go(handles) == "ok"
     assert checked == [png("orange")]  # only the chat picture was screened (and refused)
     assert run.nodes()[:2] == ["流程如图", "流程:red"]
     assert len(run.nodes()) == 3
@@ -213,8 +186,8 @@ async def test_unknown_handles_and_too_many_pictures_are_sent_back_to_the_model(
     for i in range(5):
         handles.add("image", {"url": f"https://example.com/{i}.png"})
     five = [f"img#{i}" for i in range(1, 6)]
-    run = Run([_answer(("看图", ["img#9"])), _answer(("看图", five)), _answer(("看图", []))])
-    assert await run.chat(handles) == "ok"
+    run = Run(_answer(("看图", ["img#9"])), _answer(("看图", five)), _answer(("看图", [])))
+    assert await run.go(handles) == "ok"
     first, second = run.retries()
     assert "img#9" in first
     assert "只能写工具结果或聊天记录里出现过的 img#N" in first
@@ -222,26 +195,19 @@ async def test_unknown_handles_and_too_many_pictures_are_sent_back_to_the_model(
     assert run.nodes()[0] == "看图"
 
 
-def _plain(text: str, images: list[str] | None = None) -> Turn:
-    body = {"mode": "plain", "sections": [{"content": text, "images": images or []}]}
-    return lambda info: (info.output_tools[0].name, body)
+def _plain(text: str, images: list[str] | None = None) -> ToolCallPart:
+    return one_section("plain", text, images)
 
 
 async def test_a_plain_answer_is_one_ordinary_message_with_its_pictures(
-    monkeypatch: pytest.MonkeyPatch, recorded: list[IncomingMessage]
+    recorded: list[IncomingMessage], kept_pictures: dict[str, bytes]
 ) -> None:
-    kept: list[dict[str, Any]] = []
-
-    async def store_blobs(blobs: dict[str, Any]) -> None:
-        kept.append(blobs)
-
-    monkeypatch.setattr(send, "store_blobs", store_blobs)
     handles = Handles()
     handles.add("image", {"url": CAT, "summary": "[图片]"})
-    run = Run([_plain("**就是**这只猫", ["img#1"])])
+    settings = Settings.model_validate({"moderation": {"enabled": False}, "interaction": {"quote_reply": "always"}})
+    run = Run(_plain("**就是**这只猫", ["img#1"]), settings=settings)
     run.qq.answers["send"] = 42
-    run.settings = Settings.model_validate({"moderation": {"enabled": False}, "interaction": {"quote_reply": "always"}})
-    assert await run.chat(handles) == "ok"
+    assert await run.go(handles) == "ok"
     assert run.qq.called("send_forward") == []
     [sent] = run.qq.called("send")
     segments = sent["segments"]
@@ -250,27 +216,25 @@ async def test_a_plain_answer_is_one_ordinary_message_with_its_pictures(
     assert segments[1]["data"]["text"] == "就是这只猫"
     assert base64.b64decode(segments[2]["data"]["uri"].removeprefix("base64://")) == png("orange")
     assert [r.qq_message_id for r in recorded] == [42]
-    assert len(kept) == 1  # the picture is kept for a later reply to this message
+    assert len(kept_pictures) == 1  # the picture is kept for a later reply to this message
 
 
 async def test_a_plain_answer_over_the_limit_goes_out_as_a_forward() -> None:
     # Sent back to the model, such an answer came back a few characters over again until the run failed.
     text = "字" * 121
-    run = Run([_plain(text)])
-    m = incoming("画图", group_id=GROUP, user_id=ALICE, self_id=SELF, message_id=7, to_me=True)
-    inv = invoke.Invocator(run.qq, m, CHAT, "chat", "", run.settings, GROUP)
-    assert await run.execute(inv, run.deps()) == "ok"
-    assert len(run.requests) == 1  # the model is not asked again
+    run = Run(_plain(text))
+    assert await run.go() == "ok"
+    assert len(run.script.seen) == 1  # the model is not asked again
     assert run.qq.called("send") == []
     assert run.nodes()[0] == text
-    said = [e.text for e in entries(inv.recorder, inv.notes) if e.kind == "event"]
+    said = [e.text for e in entries(run.exec.recorder, run.exec.notes) if e.kind == "event"]
     assert said == ["mode=plain 的正文 121 字，超过 120 字：改用合并转发发出"]  # the console says why it is a forward
 
 
 async def test_a_plain_answer_at_the_limit_stays_one_message() -> None:
-    run = Run([_plain("字" * 120)])
+    run = Run(_plain("字" * 120))
     run.qq.answers["send"] = 42
-    assert await run.chat() == "ok"
+    assert await run.go() == "ok"
     assert run.qq.called("send_forward") == []
     [sent] = run.qq.called("send")
     assert sent["segments"][-1]["data"]["text"] == "字" * 120
@@ -280,17 +244,15 @@ async def test_a_plain_answer_with_too_many_pictures_goes_out_as_a_forward() -> 
     handles = Handles()
     for n in range(3):
         handles.add("image", {"url": f"{CAT}?n={n}", "summary": "[图片]"})
-    run = Run([_plain("看图", ["img#1", "img#2", "img#3"])])
-    assert await run.chat(handles) == "ok"
-    assert len(run.requests) == 1
+    run = Run(_plain("看图", ["img#1", "img#2", "img#3"]))
+    assert await run.go(handles) == "ok"
+    assert len(run.script.seen) == 1
     assert run.nodes()[:4] == ["看图", ":orange", ":orange", ":orange"]
 
 
 async def test_tldr_cannot_answer_plain() -> None:
-    run = Run([_plain("一句话"), _answer(("总结", []))])
-    m = incoming("tldr", group_id=GROUP, user_id=ALICE, self_id=SELF, message_id=7, to_me=True)
-    inv = invoke.Invocator(run.qq, m, CHAT, "tldr", "", run.settings, GROUP)
-    assert await run.execute(inv, run.deps()) == "ok"
+    run = Run(_plain("一句话"), _answer(("总结", [])), handler="tldr")
+    assert await run.go() == "ok"
     assert run.retries() == ["这里不能用 mode=plain，用 forward"]
     assert run.nodes()[0] == "总结"
 
@@ -309,15 +271,10 @@ def test_only_images_each_once_may_be_named() -> None:
 
 
 async def test_a_picture_made_by_an_earlier_answer_is_read_back_or_reported_missing(
-    monkeypatch: pytest.MonkeyPatch,
+    kept_pictures: dict[str, bytes],
 ) -> None:
     """A reply that continues an answer gets its handles back, but not the bytes of the images it made."""
-    kept: dict[str, bytes] = {"sha-kept": png("green")}
-
-    async def stored(sha: str) -> Any:
-        return SimpleNamespace(data=kept[sha]) if sha in kept else None
-
-    monkeypatch.setattr(media, "stored_blob", stored)
+    kept_pictures["sha-kept"] = png("green")
     ctx = run_ctx(settings=UNMODERATED)
     ctx.deps.handles.add("image", {"blob": "sha-kept", "caption": "旧图", "made": "render"})
     ctx.deps.handles.add("image", {"blob": "sha-gone", "caption": "", "made": "show"})
@@ -352,6 +309,8 @@ async def test_a_tall_screenshot_goes_out_at_its_own_size_and_is_moderated_at_th
 async def test_a_finished_jobs_pictures_are_attached_after_the_sections(monkeypatch: pytest.MonkeyPatch) -> None:
     class Workspace:
         async def read_bytes(self, path: str) -> bytes:
+            if path == "/workspace/lost.png":
+                raise WorkspaceError("sandboxd went away")  # what the backend raises when the transfer breaks
             return {"/workspace/shot.png": png("blue")}[path]
 
         async def aclose(self) -> None:
@@ -361,29 +320,14 @@ async def test_a_finished_jobs_pictures_are_attached_after_the_sections(monkeypa
         configured = True
 
         async def backend_for(self, _group_id: int, _name: str) -> tuple[Workspace, str]:
-            return Workspace(), "claim-1"
+            return Workspace(), "c"
 
     monkeypatch.setattr(report, "manager", Manager)
-    job = Job(
-        id="j1",
-        kind="agent",
-        group_id=GROUP,
-        user_id=ALICE,
-        trigger_message_id=7,
-        invocation_id=None,
-        request_text="做个网页",
-        title="网页",
-        spec="做个网页",
-        workspace="site",
-        claim="claim-1",
-        created_at=0.0,
-        deadline=0.0,
-        status="succeeded",
-        images=[{"path": "/workspace/shot.png", "caption": "效果"}],
-    )
-    run = Run([_answer(("做好了", []))])
-    inv = report.ReportInvocator(run.qq, job, UNMODERATED)
+    pictures = [{"path": "/workspace/lost.png"}, {"path": "/workspace/shot.png", "caption": "效果"}]
+    finished = job(GROUP, status="succeeded", images=pictures)
+    run = Run(_answer(("做好了", [])))
     deps = run.deps()
-    assert await inv._attach_images(deps) == []  # pyright: ignore[reportPrivateUsage]
-    assert await run.execute(inv, deps) == "ok"
+    notes = await report.attach_job_images(finished, deps)
+    assert notes == ["/workspace/lost.png 读不出来（sandboxd went away）"]  # one lost picture, not the whole report
+    assert await run.go(deps=deps) == "ok"
     assert run.nodes()[:2] == ["做好了", "效果:blue"]

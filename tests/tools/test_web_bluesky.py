@@ -5,8 +5,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import bluesky
 
 THREAD_API = "https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread"
@@ -56,34 +56,17 @@ def images_view(*alts: str) -> dict:
     }
 
 
-def with_record(p: dict, **record: object) -> dict:
-    return {**p, "record": {**p["record"], **record}}
-
-
-# The main post: a reply whose text links to a page after Chinese text; the link's visible text is shortened.
-LINK = "https://example.org/articles/2026/a-long-article-path"
-MAIN_TEXT = "新版本发布了！详情：example.org/articles/20... 欢迎试用"
-MAIN = with_record(
-    post(
-        ALICE,
-        "3maina",
-        MAIN_TEXT,
-        likeCount=1200,
-        replyCount=3,
-        quoteCount=2,
-        embed=images_view("A chart of downloads", ""),
-    ),
-    facets=[
-        {
-            "index": {
-                "byteStart": len("新版本发布了！详情：".encode()),
-                "byteEnd": len(MAIN_TEXT.split(" ")[0].encode()),
-            },
-            "features": [{"$type": "app.bsky.richtext.facet#link", "uri": LINK}],
-        }
-    ],
-    reply={"root": {"uri": "at://root"}, "parent": {"uri": "at://parent"}},
+# The main post is itself a reply.
+MAIN = post(
+    ALICE,
+    "3maina",
+    "新版本发布了！",
+    likeCount=1200,
+    replyCount=3,
+    quoteCount=2,
+    embed=images_view("A chart of downloads", ""),
 )
+MAIN["record"]["reply"] = {"root": {"uri": "at://root"}, "parent": {"uri": "at://parent"}}
 ROOT = post(CAROL, "3roota", "Has anyone tried the new release?", "2026-11-19T10:00:00Z")
 PARENT = post(BOB, "3parnt", "Not yet, waiting for the notes.", "2026-11-19T11:00:00Z")
 THREAD = node(
@@ -102,9 +85,7 @@ THREAD = node(
 
 async def test_bluesky_post_reads_parents_post_and_reply_tree() -> None:
     routes = Routes({THREAD_API: httpx.Response(200, json={"thread": THREAD})})
-    async with routes.client() as client:
-        result = await bluesky.page(client, httpx.URL("https://bsky.app/profile/alice.example.com/post/3maina"))
-    assert isinstance(result, Extracted)
+    result = await read(bluesky.page, "https://bsky.app/profile/alice.example.com/post/3maina", routes)
     assert [r.url.params["uri"] for r in routes.seen] == ["at://alice.example.com/app.bsky.feed.post/3maina"]
     assert result.final_url == "https://bsky.app/profile/alice.example.com/post/3maina"
     assert (result.title, result.via) == ("Alice Example（@alice.example.com）在 Bluesky 上的帖子", "bluesky")
@@ -116,7 +97,7 @@ async def test_bluesky_post_reads_parents_post_and_reply_tree() -> None:
     assert "- @carol.example.com · 2026-11-19 18:00（北京时间）：Has anyone tried" in context
     assert main.startswith(
         "作者 Alice Example（@alice.example.com） · 2026-11-20 10:00（北京时间） · 1200 赞 · 1 转发 · 2 引用 · 3 回复\n"
-        f"\n新版本发布了！详情：{LINK} 欢迎试用\n"
+        "\n新版本发布了！\n"
         "\n图片（2 张）：\n- 图 1：A chart of downloads\n- 图 2：（无说明文字）\n"
     )
     assert (
@@ -155,9 +136,7 @@ async def test_bluesky_matches_post_and_profile_urls_only() -> None:
 async def test_bluesky_did_links_come_back_with_the_handle() -> None:
     lone = node(post(BOB, "3lonely", "Just this."))
     routes = Routes({THREAD_API: httpx.Response(200, json={"thread": lone})})
-    async with routes.client() as client:
-        result = await bluesky.page(client, httpx.URL(f"https://bsky.app/profile/{BOB['did']}/post/3lonely/"))
-    assert isinstance(result, Extracted)
+    result = await read(bluesky.page, f"https://bsky.app/profile/{BOB['did']}/post/3lonely/", routes)
     assert routes.seen[0].url.params["uri"] == f"at://{BOB['did']}/app.bsky.feed.post/3lonely"
     assert result.final_url == "https://bsky.app/profile/bob.example.com/post/3lonely"
     assert result.title == "Bob（@bob.example.com）在 Bluesky 上的帖子"
@@ -238,9 +217,7 @@ async def test_bluesky_images_include_those_beside_a_quote() -> None:
         "record": {"record": {"$type": "app.bsky.embed.record#viewNotFound"}},
     }
     routes = Routes({THREAD_API: httpx.Response(200, json={"thread": node(post(ALICE, "3m", "x", embed=embed))})})
-    async with routes.client() as client:
-        result = await bluesky.page(client, httpx.URL("https://bsky.app/profile/alice.example.com/post/3m"))
-    assert isinstance(result, Extracted)
+    result = await read(bluesky.page, "https://bsky.app/profile/alice.example.com/post/3m", routes)
     assert result.images == [f"{CDN}/x/{n}" for n in range(4)]
 
 
@@ -259,7 +236,8 @@ async def test_bluesky_link_facets_show_the_full_url_where_shortened() -> None:
         facet("这里", "https://example.com/here"),
         {"index": {"byteStart": 5, "byteEnd": 10**6}, "features": []},  # out of range: ignored
     ]
-    p = with_record(post(ALICE, "3f", text), facets=facets)
+    p = post(ALICE, "3f", text)
+    p["record"]["facets"] = facets
     assert "看这个 example.org 和 https://example.net/very/long/path 还有 这里（https://example.com/here）" in (
         bluesky.format_thread(node(p))
     )
@@ -267,17 +245,15 @@ async def test_bluesky_link_facets_show_the_full_url_where_shortened() -> None:
 
 async def test_bluesky_missing_post() -> None:
     gone = {"error": "NotFound", "message": "Post not found: at://alice.example.com/app.bsky.feed.post/3none"}
-    url = httpx.URL("https://bsky.app/profile/alice.example.com/post/3none")
+    link = "https://bsky.app/profile/alice.example.com/post/3none"
     for answer in (
         httpx.Response(400, json=gone),
         httpx.Response(200, json={"thread": {"$type": "app.bsky.feed.defs#notFoundPost", "notFound": True}}),
     ):
-        async with Routes({THREAD_API: answer}).client() as client:
-            with pytest.raises(ToolError, match="没有这条帖子"):
-                await bluesky.page(client, url)
+        with pytest.raises(ToolError, match="没有这条帖子"):
+            await ask(bluesky.page, link, Routes({THREAD_API: answer}))
     for answer in (httpx.Response(502, text="bad gateway"), httpx.Response(400, json={"error": "InvalidRequest"})):
-        async with Routes({THREAD_API: answer}).client() as client:
-            assert await bluesky.page(client, url) is None
+        assert await ask(bluesky.page, link, Routes({THREAD_API: answer})) is None
 
 
 PROFILE = {
@@ -302,9 +278,7 @@ FEED = {
 
 async def test_bluesky_profile_with_latest_posts() -> None:
     routes = Routes({PROFILE_API: httpx.Response(200, json=PROFILE), FEED_API: httpx.Response(200, json=FEED)})
-    async with routes.client() as client:
-        result = await bluesky.page(client, httpx.URL("https://bsky.app/profile/alice.example.com"))
-    assert isinstance(result, Extracted)
+    result = await read(bluesky.page, "https://bsky.app/profile/alice.example.com", routes)
     assert sorted(str(r.url.copy_with(query=None)) for r in routes.seen) == [PROFILE_API, FEED_API]
     assert all(r.url.params["actor"] == "alice.example.com" for r in routes.seen)
     assert result.final_url == "https://bsky.app/profile/alice.example.com"
@@ -323,19 +297,17 @@ async def test_bluesky_profile_with_latest_posts() -> None:
 
 async def test_bluesky_profile_survives_a_failing_feed() -> None:
     routes = Routes({PROFILE_API: httpx.Response(200, json=PROFILE), FEED_API: httpx.Response(500, text="oops")})
-    async with routes.client() as client:
-        result = await bluesky.page(client, httpx.URL("https://bsky.app/profile/alice.example.com/"))
-    assert isinstance(result, Extracted)
+    result = await read(bluesky.page, "https://bsky.app/profile/alice.example.com/", routes)
     assert result.text.endswith("（最新帖子没能读到）")
 
 
 async def test_bluesky_missing_profile() -> None:
     missing = httpx.Response(400, json={"error": "InvalidRequest", "message": "Profile not found"})
-    async with Routes({PROFILE_API: missing, FEED_API: missing}).client() as client:
-        with pytest.raises(ToolError, match=r"Bluesky 上没有 @nobody\.example\.com 这个用户"):
-            await bluesky.page(client, httpx.URL("https://bsky.app/profile/nobody.example.com"))
-    async with Routes({PROFILE_API: httpx.Response(503, text="down")}).client() as client:
-        assert await bluesky.page(client, httpx.URL("https://bsky.app/profile/alice.example.com")) is None
+    gone = Routes({PROFILE_API: missing, FEED_API: missing})
+    with pytest.raises(ToolError, match=r"Bluesky 上没有 @nobody\.example\.com 这个用户"):
+        await ask(bluesky.page, "https://bsky.app/profile/nobody.example.com", gone)
+    down = Routes({PROFILE_API: httpx.Response(503, text="down")})
+    assert await ask(bluesky.page, "https://bsky.app/profile/alice.example.com", down) is None
 
 
 async def test_bluesky_survives_odd_fields() -> None:
@@ -364,5 +336,4 @@ async def test_bluesky_respects_accounts_hidden_from_logged_out_viewers() -> Non
     assert "- Bob（@bob.example.com） · 3 赞：[作者设置为仅对登录用户可见]" in text
     assert "Private words." not in text
     routes = Routes({THREAD_API: httpx.Response(200, json={"thread": node(post(shy, "3shy", "Private words."))})})
-    async with routes.client() as client:
-        assert await bluesky.page(client, httpx.URL("https://bsky.app/profile/bob.example.com/post/3shy")) is None
+    assert await ask(bluesky.page, "https://bsky.app/profile/bob.example.com/post/3shy", routes) is None

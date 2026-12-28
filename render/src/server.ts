@@ -15,9 +15,10 @@ const RENDER_TIMEOUT_MS = Number(process.env.RENDER_TIMEOUT_MS ?? 15_000);
 const LOG_REQUESTS = process.env.RENDER_LOG_REQUESTS === "1";
 
 const MAX_SOURCE_CHARS = 20_000;
-const MAX_BODY_BYTES = 1 << 20;
+const MAX_CARD_CHARS = 12_000_000; // a card brings its pictures along as data: URIs
+const MAX_BODY_BYTES = 16 << 20;
 const MAX_IMAGES = 4;
-const KINDS: Record<Kind, true> = { markdown: true, mermaid: true, html: true };
+const KINDS: Record<Kind, true> = { markdown: true, mermaid: true, html: true, card: true };
 
 // The render page is served from this (unresolvable) origin through a route that fulfills from disk.
 const ORIGIN = "http://ygg-render.invalid/";
@@ -274,15 +275,16 @@ function parseRequest(raw: string): { kind: Kind; source: string; maxImages: num
   if (typeof body !== "object" || body === null) throw new ClientError(400, "body must be a JSON object");
   const { kind, source, max_images: maxImages = MAX_IMAGES } = body as Record<string, unknown>;
   if (typeof kind !== "string" || !Object.hasOwn(KINDS, kind)) {
-    throw new ClientError(400, "kind must be one of markdown, mermaid, html");
+    throw new ClientError(400, "kind must be one of markdown, mermaid, html, card");
   }
   if (typeof source !== "string") throw new ClientError(400, "source must be a string");
   if (typeof maxImages !== "number" || !Number.isInteger(maxImages) || maxImages < 1 || maxImages > MAX_IMAGES) {
     throw new ClientError(400, `max_images must be an integer in 1..${MAX_IMAGES}`);
   }
   if (!source.trim()) throw new ClientError(422, "内容为空，没有可渲染的东西。");
-  if (source.length > MAX_SOURCE_CHARS) {
-    throw new ClientError(422, `内容太长（${source.length} 字符），上限 ${MAX_SOURCE_CHARS} 字符，请精简后重试。`);
+  const limit = kind === "card" ? MAX_CARD_CHARS : MAX_SOURCE_CHARS;
+  if (source.length > limit) {
+    throw new ClientError(422, `内容太长（${source.length} 字符），上限 ${limit} 字符，请精简后重试。`);
   }
   return { kind: kind as Kind, source, maxImages };
 }

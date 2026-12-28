@@ -1,12 +1,13 @@
 """Pure tests for :mod:`yggdrasil.pipeline.plan` (run shape and session continuation checks)."""
 
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
+import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart
 
 from yggdrasil.agent.deps import Handles
-from yggdrasil.agent.skills import draw
 from yggdrasil.agent.tools import tool_names
 from yggdrasil.pipeline import plan
 from yggdrasil.pipeline.session import SWITCH_MARK, Session, Setup
@@ -42,58 +43,23 @@ def _session(
     )
 
 
-def test_fresh_chat_shape_splits_drawing_tools_and_adds_ops_for_superuser() -> None:
-    settings = Settings()
-    s = plan.shape(
-        "chat",
-        settings,
-        GROUP,
-        superuser=True,
-        session=None,
-        suite=lambda _: False,
-        pins=lambda _: True,
-    )
-    assert s.route == "chat"
-    assert s.session is None
-    assert not s.switch
-    assert not s.turning
-    assert "ops" in s.skills
-    assert set(s.drawing) == set(draw.skill_tools("chat", s.tools))
-    assert set(s.upfront).isdisjoint(s.drawing)
-    assert set(s.upfront) | set(s.drawing) == set(s.tools)
+NO_SEARCH = Settings.model_validate({"tools": {"enabled": [t for t in Settings().tools.enabled if t != "web_search"]}})
 
 
-def test_disabling_a_tool_breaks_session_continuation_m2() -> None:
-    """M2: a tool turned off in ``tools.enabled`` must not stay callable on follow-up replies."""
-    settings = Settings()
-    enabled = list(settings.tools.enabled)
-    assert "web_search" in enabled
-    kept = _session("chat", tools=tool_names(enabled, "chat"))
-
-    assert plan.continuable(kept, "chat", settings, GROUP, superuser=False, suite=lambda _: False, pins=lambda _: True)
-
-    settings.tools = settings.tools.model_copy(update={"enabled": [t for t in enabled if t != "web_search"]})
-    assert not plan.continuable(
-        kept, "chat", settings, GROUP, superuser=False, suite=lambda _: False, pins=lambda _: True
-    )
-
-
-def test_non_superuser_cannot_continue_session_with_ops_skill() -> None:
-    settings = Settings()
-    kept = _session("chat", skills=["ops"])
-    assert plan.continuable(kept, "chat", settings, GROUP, superuser=True, suite=lambda _: False, pins=lambda _: True)
-    assert not plan.continuable(
-        kept, "chat", settings, GROUP, superuser=False, suite=lambda _: False, pins=lambda _: True
-    )
-
-
-def test_sandbox_turned_off_breaks_continuation() -> None:
-    settings = Settings()
-    kept = _session("chat", sandbox=True)
-    assert plan.continuable(kept, "chat", settings, GROUP, superuser=False, suite=lambda _: True, pins=lambda _: True)
-    assert not plan.continuable(
-        kept, "chat", settings, GROUP, superuser=False, suite=lambda _: False, pins=lambda _: True
-    )
+@pytest.mark.parametrize(
+    ("kept", "before", "after"),
+    [
+        (_session("chat"), {}, {"settings": NO_SEARCH}),
+        (_session("chat", skills=["ops"]), {"superuser": True}, {}),
+        (_session("chat", sandbox=True), {"suite": lambda _: True}, {}),
+        (_session("tldr", switched=True), {}, {"pins": lambda _: False}),
+    ],
+    ids=["tool switched off", "not the superuser", "workspace switched off", "model changed"],
+)
+def test_a_conversation_ends_once_it_could_do_more_than_a_new_run(kept: Session, before: Any, after: Any) -> None:
+    now = {"settings": Settings(), "superuser": False, "suite": lambda _: False, "pins": lambda _: True}
+    assert plan.continuable(kept, "chat", group_id=GROUP, **now | before)
+    assert not plan.continuable(kept, "chat", group_id=GROUP, **now | after)
 
 
 def test_replying_to_tldr_switches_to_chat_when_route_pins() -> None:

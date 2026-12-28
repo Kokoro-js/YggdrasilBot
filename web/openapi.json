@@ -388,6 +388,120 @@
         }
       }
     },
+    "/providers/{provider_id}/manual-caps": {
+      "put": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Set Provider Manual Caps",
+        "description": "One model's capabilities typed in by hand: they win over its alias, the provider's own list and models.dev.",
+        "operationId": "set_provider_manual_caps",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Provider Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualCapsIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapsResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/model-catalog/twins": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Get Model Twins",
+        "operationId": "get_model_twins",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwinsDoc"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Set Model Twins",
+        "description": "Replace the list and recompute every provider's capabilities with it.",
+        "operationId": "set_model_twins",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TwinsDoc"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwinsResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/search-providers": {
       "get": {
         "tags": [
@@ -1181,6 +1295,7 @@
                 "search_history",
                 "get_messages_around",
                 "recent_chat",
+                "search_images",
                 "lookup_glossary",
                 "get_profile",
                 "render_mermaid",
@@ -1635,7 +1750,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/yggdrasil__admin__groups__GroupIn"
+                "$ref": "#/components/schemas/GroupIn"
               }
             }
           }
@@ -2481,6 +2596,7 @@
                 {
                   "enum": [
                     "pending",
+                    "sending",
                     "approved",
                     "rejected",
                     "expired"
@@ -3334,7 +3450,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/yggdrasil__admin__memory__GroupIn"
+                "$ref": "#/components/schemas/GroupRef"
               }
             }
           },
@@ -3377,7 +3493,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/yggdrasil__admin__memory__GroupIn"
+                "$ref": "#/components/schemas/GroupRef"
               }
             }
           },
@@ -4291,6 +4407,50 @@
         }
       }
     },
+    "/invocations/{invocation_id}/stop": {
+      "post": {
+        "tags": [
+          "invocations"
+        ],
+        "summary": "Stop Invocation",
+        "description": "Stop a running invocation: what it is doing (a model request, a tool) is cancelled, no answer goes out and\nthe asker is told an admin stopped it. An answer that is already on its way still arrives.",
+        "operationId": "stop_invocation",
+        "parameters": [
+          {
+            "name": "invocation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Invocation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/invocations/{invocation_id}/transcript": {
       "get": {
         "tags": [
@@ -4633,12 +4793,15 @@
             "schema": {
               "enum": [
                 "seen",
-                "recent"
+                "recent",
+                "similar"
               ],
               "type": "string",
+              "description": "similar: by how close the picture is to q, instead of matching q against the tags",
               "default": "seen",
               "title": "Order"
-            }
+            },
+            "description": "similar: by how close the picture is to q, instead of matching q against the tags"
           },
           {
             "name": "limit",
@@ -4894,6 +5057,227 @@
                   "$ref": "#/components/schemas/StickerOut"
                 }
               }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Search Images",
+        "operationId": "search_images",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "what the picture shows; without it (and like) the newest come first",
+              "title": "Q"
+            },
+            "description": "what the picture shows; without it (and like) the newest come first"
+          },
+          {
+            "name": "like",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "id of a picture to find similar ones of",
+              "title": "Like"
+            },
+            "description": "id of a picture to find similar ones of"
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "photo",
+                    "sticker"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Days"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 60,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ImageOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/stats": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Image Stats",
+        "operationId": "image_stats",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageStats"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/{image_id}/image": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Chat Image",
+        "description": "The picture: our copy, else through a fresh QQ link for as long as QQ has it.",
+        "operationId": "chat_image",
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Image Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/*": {}
             }
           },
           "422": {
@@ -5985,6 +6369,29 @@
         "type": "object",
         "title": "BuiltinSkillPatchIn"
       },
+      "CapsResult": {
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/ProviderOut"
+          },
+          "catalog_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "title": "CapsResult"
+      },
       "CloseOpenOut": {
         "properties": {
           "closed": {
@@ -6504,6 +6911,17 @@
               }
             ],
             "title": "Finish"
+          },
+          "partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partial"
           },
           "error": {
             "anyOf": [
@@ -7280,6 +7698,35 @@
         ],
         "title": "GroupCount"
       },
+      "GroupIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": ""
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings",
+            "description": "省略则保留原有覆盖"
+          }
+        },
+        "type": "object",
+        "title": "GroupIn"
+      },
       "GroupOut": {
         "properties": {
           "group_id": {
@@ -7333,6 +7780,19 @@
           "updated_at"
         ],
         "title": "GroupOut"
+      },
+      "GroupRef": {
+        "properties": {
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_id"
+        ],
+        "title": "GroupRef"
       },
       "HTTPValidationError": {
         "properties": {
@@ -7435,6 +7895,90 @@
         "type": "object",
         "title": "HitsDisplay"
       },
+      "ImageOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ImageStatus"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frames"
+          },
+          "times": {
+            "type": "integer",
+            "title": "Times"
+          },
+          "first_sent": {
+            "type": "string",
+            "format": "date-time",
+            "title": "First Sent"
+          },
+          "similarity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Similarity"
+          },
+          "sent": {
+            "items": {
+              "$ref": "#/components/schemas/ImageSentOut"
+            },
+            "type": "array",
+            "title": "Sent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "width",
+          "height",
+          "frames",
+          "times",
+          "first_sent",
+          "similarity",
+          "sent"
+        ],
+        "title": "ImageOut"
+      },
       "ImagePart": {
         "properties": {
           "type": {
@@ -7478,6 +8022,93 @@
         },
         "type": "object",
         "title": "ImagePart"
+      },
+      "ImageSentOut": {
+        "properties": {
+          "message_id": {
+            "type": "integer",
+            "title": "Message Id"
+          },
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "sender_name": {
+            "type": "string",
+            "title": "Sender Name"
+          },
+          "sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Sent At"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message_id",
+          "group_id",
+          "user_id",
+          "sender_name",
+          "sent_at",
+          "text"
+        ],
+        "title": "ImageSentOut"
+      },
+      "ImageStats": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "indexed": {
+            "type": "integer",
+            "title": "Indexed"
+          },
+          "pending": {
+            "type": "integer",
+            "title": "Pending"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "cached": {
+            "type": "integer",
+            "title": "Cached"
+          },
+          "cached_bytes": {
+            "type": "integer",
+            "title": "Cached Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "indexed",
+          "pending",
+          "failed",
+          "cached",
+          "cached_bytes"
+        ],
+        "title": "ImageStats"
+      },
+      "ImageStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "cached",
+          "evicted",
+          "failed",
+          "sticker"
+        ]
       },
       "ImagesDisplay": {
         "properties": {
@@ -8243,6 +8874,89 @@
         ],
         "title": "LockIn"
       },
+      "ManualCaps": {
+        "properties": {
+          "vision": {
+            "type": "boolean",
+            "title": "Vision"
+          },
+          "pdf": {
+            "type": "boolean",
+            "title": "Pdf"
+          },
+          "tools": {
+            "type": "boolean",
+            "title": "Tools"
+          },
+          "reasoning": {
+            "type": "boolean",
+            "title": "Reasoning"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
+          "image_output": {
+            "type": "boolean",
+            "title": "Image Output",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "vision",
+          "pdf",
+          "tools",
+          "reasoning"
+        ],
+        "title": "ManualCaps",
+        "description": "One model's capabilities as typed in the console; they stand in for whatever the catalogs say about it."
+      },
+      "ManualCapsIn": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "pattern": "\\S",
+            "title": "Model"
+          },
+          "caps": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManualCaps"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "caps"
+        ],
+        "title": "ManualCapsIn"
+      },
       "Me": {
         "properties": {
           "email": {
@@ -8694,6 +9408,27 @@
           "total"
         ],
         "title": "Page[GlossaryOut]"
+      },
+      "Page_ImageOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ImageOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "Page[ImageOut]"
       },
       "Page_InvocationSummary_": {
         "properties": {
@@ -9514,6 +10249,13 @@
             "type": "object",
             "title": "Model Caps"
           },
+          "manual_caps": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ManualCaps"
+            },
+            "type": "object",
+            "title": "Manual Caps"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -9539,6 +10281,7 @@
           "models_fetched_at",
           "model_aliases",
           "model_caps",
+          "manual_caps",
           "created_at",
           "updated_at"
         ],
@@ -11389,6 +12132,7 @@
               "search_history",
               "get_messages_around",
               "recent_chat",
+              "search_images",
               "lookup_glossary",
               "get_profile",
               "render_mermaid",
@@ -12180,6 +12924,67 @@
         ],
         "title": "TriggerTestOut"
       },
+      "Twin": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "same_as": {
+            "type": "string",
+            "title": "Same As"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "same_as"
+        ],
+        "title": "Twin"
+      },
+      "TwinsDoc": {
+        "properties": {
+          "twins": {
+            "items": {
+              "$ref": "#/components/schemas/Twin"
+            },
+            "type": "array",
+            "title": "Twins"
+          }
+        },
+        "type": "object",
+        "required": [
+          "twins"
+        ],
+        "title": "TwinsDoc"
+      },
+      "TwinsResult": {
+        "properties": {
+          "twins": {
+            "items": {
+              "$ref": "#/components/schemas/Twin"
+            },
+            "type": "array",
+            "title": "Twins"
+          },
+          "catalog_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "twins"
+        ],
+        "title": "TwinsResult"
+      },
       "Usage": {
         "properties": {
           "input": {
@@ -12413,48 +13218,6 @@
           "jobs"
         ],
         "title": "WorkspaceOut"
-      },
-      "yggdrasil__admin__groups__GroupIn": {
-        "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name",
-            "default": ""
-          },
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled",
-            "default": false
-          },
-          "settings": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Settings",
-            "description": "省略则保留原有覆盖"
-          }
-        },
-        "type": "object",
-        "title": "GroupIn"
-      },
-      "yggdrasil__admin__memory__GroupIn": {
-        "properties": {
-          "group_id": {
-            "type": "integer",
-            "title": "Group Id"
-          }
-        },
-        "type": "object",
-        "required": [
-          "group_id"
-        ],
-        "title": "GroupIn"
       }
     }
   }

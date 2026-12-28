@@ -11,8 +11,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pgvector.sqlalchemy import HALFVEC
-from sqlalchemy import Row, bindparam, func, or_, select, text, tuple_
+from sqlalchemy import Row, and_, bindparam, func, or_, select, text, tuple_
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from yggdrasil.core.log import LOGGER
 from yggdrasil.db.base import EMBED_DIM
@@ -131,15 +133,19 @@ def _visible(group_id: int) -> tuple[Any, ...]:
 # --- raw messages -----------------------------------------------------------------------------
 
 
-async def recent_messages(group_id: int, *, limit: int = 40, minutes: int = 0) -> list[MessageView]:
+async def recent_messages(
+    group_id: int, *, limit: int = 40, minutes: int = 0, since: datetime | None = None
+) -> list[MessageView]:
     """The last ``limit`` messages, extended to everything from the last ``minutes`` minutes
-    (capped at 300). Chronological."""
+    (capped at 300), none sent before ``since``. Chronological."""
     newest_first = select(*CHAT_COLUMNS).where(*_visible(group_id)).order_by(Message.sent_at.desc(), Message.id.desc())
+    if since is not None:
+        newest_first = newest_first.where(Message.sent_at >= since)
     async with get_session() as session:
         rows = list((await session.execute(newest_first.limit(limit))).all()) if limit > 0 else []
         if minutes > 0:
-            since = datetime.now(UTC) - timedelta(minutes=minutes)
-            windowed = await session.execute(newest_first.where(Message.sent_at >= since).limit(RECENT_CAP))
+            window = datetime.now(UTC) - timedelta(minutes=minutes)
+            windowed = await session.execute(newest_first.where(Message.sent_at >= window).limit(RECENT_CAP))
             seen = {r[0] for r in rows}
             rows.extend(r for r in windowed.all() if r[0] not in seen)
     views = sorted((_view(r) for r in rows), key=lambda v: (v.sent_at, v.id))
@@ -220,6 +226,33 @@ async def message_segments(group_id: int, ids: Sequence[int]) -> dict[int, list[
     return {r[0]: r[1] for r in rows}
 
 
+async def replied_to(group_id: int, ids: Sequence[int]) -> dict[int, MessageView]:
+    """The message each of these messages replies to, keyed by the replying message's id. QQ ids repeat over time,
+    so it is the newest message with that QQ id in the 7 days before the reply; recalled ones are left out."""
+    if not ids:
+        return {}
+    target = aliased(Message)
+    stmt = (
+        select(Message.id, *(getattr(target, c.key) for c in VIEW_COLUMNS))
+        .join(
+            target,
+            and_(
+                target.group_id == group_id,
+                target.recalled.is_(False),
+                target.qq_message_id == Message.reply_to_qq_id,
+                target.sent_at.between(Message.sent_at - QQ_ID_LOOKBACK, Message.sent_at),
+                target.id != Message.id,
+            ),
+        )
+        .where(*_visible(group_id), Message.id.in_(list(ids)))
+        .ext(distinct_on(Message.id))
+        .order_by(Message.id, target.sent_at.desc())
+    )
+    async with get_session() as session:
+        rows = await session.execute(stmt)
+    return {r[0]: _view(r[1:]) for r in rows}
+
+
 # --- hybrid history search --------------------------------------------------------------------
 
 
@@ -244,18 +277,38 @@ _MEDIA_PATH = (
     '$[*] ? (@.type == "image" || @.type == "file" || @.type == "forward" || @.type == "light_app"'
     ' || @.type == "video" || @.type == "record")'
 )
+_MENTION_PATH = '$[*] ? (@.type == "mention" && @.data.user_id == $u)'
 
 
-async def _bm25(
+def _involves(m: str) -> str:
+    """SQL condition: message ``m`` was said by ``:u``, mentions them, or replies to a message of theirs in group
+    ``:g`` (a message with the replied-to QQ id in the 7 days before the reply, as in :func:`replied_to`)."""
+    return (
+        f"({m}.user_id = :u"
+        f" OR jsonb_path_exists({m}.segments, '{_MENTION_PATH}', jsonb_build_object('u', CAST(:u AS bigint)))"
+        " OR EXISTS (SELECT 1 FROM messages r WHERE r.group_id = :g AND NOT r.recalled AND r.user_id = :u"
+        f" AND r.qq_message_id = {m}.reply_to_qq_id AND r.id <> {m}.id"
+        f" AND r.sent_at BETWEEN {m}.sent_at - INTERVAL '{QQ_ID_LOOKBACK.days} days' AND {m}.sent_at))"
+    )
+
+
+async def _messages(
     session: AsyncSession,
     group_id: int,
-    query: str,
+    query: str | None,
     since: datetime | None,
     until: datetime | None,
     user_id: int | None,
+    limit: int,
 ) -> list[HistoryHit]:
-    conds = ["plain_text ||| :q", "group_id = :g", "recalled = false"]
-    params: dict[str, Any] = {"q": query, "g": group_id, "lim": BM25_TOP}
+    """Message hits: the best BM25 matches of ``query``, or without a query the newest messages."""
+    conds = ["group_id = :g", "recalled = false"]
+    params: dict[str, Any] = {"g": group_id, "lim": limit}
+    score, order = "0", "sent_at DESC, id DESC"
+    if query is not None:
+        conds.append("plain_text ||| :q")
+        params["q"] = query
+        score, order = "pdb.score(id)", "score DESC, id DESC"
     if since is not None:
         conds.append("sent_at >= :since")
         params["since"] = since
@@ -263,12 +316,12 @@ async def _bm25(
         conds.append("sent_at < :until")
         params["until"] = until
     if user_id is not None:
-        conds.append("user_id = :u")
+        conds.append(_involves("messages"))
         params["u"] = user_id
     sql = (
-        "SELECT id, sent_at, user_id, sender_name, plain_text, pdb.score(id) AS score, "
+        f"SELECT id, sent_at, user_id, sender_name, plain_text, {score} AS score, "
         f"jsonb_path_exists(segments, '{_MEDIA_PATH}') AS media FROM messages "
-        f"WHERE {' AND '.join(conds)} ORDER BY score DESC, id DESC LIMIT :lim"
+        f"WHERE {' AND '.join(conds)} ORDER BY {order} LIMIT :lim"
     )
     rows = (await session.execute(text(sql), params)).all()
     return [
@@ -320,7 +373,7 @@ async def _vector(
         params["until"] = until
     if user_id is not None:
         conds.append(
-            "((v.kind = 'chunk' AND EXISTS (SELECT 1 FROM messages m WHERE m.group_id = :g AND m.user_id = :u"
+            f"((v.kind = 'chunk' AND EXISTS (SELECT 1 FROM messages m WHERE m.group_id = :g AND {_involves('m')}"
             " AND NOT m.recalled AND m.id BETWEEN c.first_msg_id AND c.last_msg_id"
             " AND m.sent_at BETWEEN c.start_at AND c.end_at))"
             " OR (v.kind = 'topic' AND :u = ANY(t.participants)))"
@@ -483,10 +536,16 @@ async def search_history(
     """BM25 over messages + vectors over chunks/topics/digests, RRF-fused, then reranked if a rerank route exists.
 
     ``until`` excludes messages from then on and chunks running past it (pass the asking message's time).
+    ``user_id`` keeps what involves that person: messages they said, that mention them or that reply to them, the
+    chunks holding such messages and the topics they took part in. With it and no query: their newest messages.
     """
     query = query.strip()
-    if not query or top_k <= 0:
+    if top_k <= 0 or (not query and user_id is None):
         return []
+    if not query:
+        async with get_session() as session:
+            newest = await _messages(session, group_id, None, since, until, user_id, top_k)
+        return [replace(h, text=_clip(h.text, HIT_MAX_CHARS)) for h in newest]
     try:
         qv = await _query_vector(query)
     except Exception as e:
@@ -495,7 +554,7 @@ async def search_history(
     async with get_session() as session:
         words = await _query_words(session, query)
         # BM25 gets the content words only: "XX 是谁" must not match every line that asks who someone is.
-        lexical = await _bm25(session, group_id, " ".join(words) or query, since, until, user_id)
+        lexical = await _messages(session, group_id, " ".join(words) or query, since, until, user_id, BM25_TOP)
         terms = _terms(words)
         semantic = await _vector(session, group_id, *qv, since, until, user_id) if qv else []
     lexical = [replace(h, text=_around(h.text, terms, HIT_MAX_CHARS)) for h in lexical]
@@ -520,15 +579,13 @@ def _topic_view(t: Topic) -> TopicView:
     )
 
 
-async def open_topics(group_id: int, limit: int = 5) -> list[TopicView]:
-    """Open topics, most recently active first."""
+async def open_topics(group_id: int, limit: int = 5, *, since: datetime | None = None) -> list[TopicView]:
+    """Open topics, most recently active first; none that began before ``since``."""
+    query = select(Topic).where(Topic.group_id == group_id, Topic.status == "open")
+    if since is not None:
+        query = query.where(Topic.start_at >= since)
     async with get_session() as session:
-        rows = await session.scalars(
-            select(Topic)
-            .where(Topic.group_id == group_id, Topic.status == "open")
-            .order_by(Topic.end_at.desc())
-            .limit(limit)
-        )
+        rows = await session.scalars(query.order_by(Topic.end_at.desc()).limit(limit))
         return [_topic_view(t) for t in rows]
 
 

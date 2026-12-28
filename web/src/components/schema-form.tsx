@@ -15,6 +15,7 @@ export type JsonSchema = {
   default?: unknown;
   properties?: Record<string, JsonSchema>;
   additionalProperties?: JsonSchema | boolean;
+  format?: string;
   items?: JsonSchema;
   enum?: unknown[];
   const?: unknown;
@@ -29,7 +30,8 @@ export type JsonSchema = {
 export const SECTION_LABELS: Record<string, string> = {
   persona: "人设",
   interaction: "交互",
-  moderation: "审核",
+  moderation: "风险打分审核",
+  input_filter: "输入过滤",
   ratelimit: "限流与预算",
   context: "上下文",
   tools: "工具",
@@ -38,6 +40,7 @@ export const SECTION_LABELS: Record<string, string> = {
   ops: "管理助手",
   events: "事件处理",
   sticker_drop: "随机表情包",
+  gallery: "群图片",
 };
 
 /** Inline $ref / single allOf, and unwrap Optional (anyOf with null). */
@@ -179,7 +182,19 @@ export function SchemaInput({
     const items = resolveSchema(s.items, root);
     const list = Array.isArray(value) ? value.map(String) : [];
     if (items.enum) return <MultiToggle id={id} options={items.enum.map(String)} value={list} onChange={onChange} />;
-    if (typeOf(items) === "string") return <TagInput id={id} value={list} onChange={onChange} />;
+    if (typeOf(items) === "string") {
+      return <TagInput id={id} value={list} onChange={onChange} regex={items.format === "regex"} />;
+    }
+    if (typeOf(items) === "integer") {
+      return (
+        <TagInput
+          id={id}
+          value={list}
+          placeholder="输入数字后回车添加"
+          onChange={(v) => onChange(v.filter((t) => /^-?\d+$/.test(t)).map(Number))}
+        />
+      );
+    }
   }
   if (type === "object" && typeof s.additionalProperties === "object") {
     return <MapEditor schema={s.additionalProperties} root={root} value={value} onChange={onChange} />;

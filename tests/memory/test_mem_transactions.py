@@ -5,14 +5,13 @@ connection. The daily partition DDL queued for an exclusive lock between the two
 queued behind the DDL, and ingest and replies stalled for 90 minutes: a lock cycle the server can't see.
 """
 
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import select, text, update
 
-from tests.support.db import embed_space, insert_message, purge_groups, unit_vector
+from tests.support.db import embed_space, insert_message, unit_vector
 from tests.support.groups import fresh_group
 from yggdrasil.db.models import Message, MessageChunk
 from yggdrasil.db.session import get_session
@@ -41,18 +40,15 @@ async def _open_transactions() -> int:
 
 
 @pytest.fixture
-async def chat() -> AsyncIterator[list[int]]:
+async def chat() -> list[int]:
     """Two closed bursts of chat, an hour old."""
-    await purge_groups(GROUP)
     t0 = datetime.now(UTC) - timedelta(hours=3)
-    ids = [
+    return [
         await insert_message(
             GROUP, f"第{i}条消息", user_id=10001 + i % 2, sent_at=t0 + timedelta(minutes=minute), qq_message_id=500 + i
         )
         for i, minute in enumerate((0, 1, 2, 90, 91))
     ]
-    yield ids
-    await purge_groups(GROUP)
 
 
 @pytest.fixture
@@ -94,8 +90,7 @@ async def test_embedding_runs_with_no_transaction_open(chat: list[int], monkeypa
         return [unit_vector(1.0) for _ in texts]
 
     monkeypatch.setattr(registry, "embed", embed)
-    async with embed_space() as space:
-        counts = await vectors.embed_missing(space, GROUP)
+    counts = await vectors.embed_missing(await embed_space(), GROUP)
     assert counts["chunk"] == 2
     assert seen
     assert all(n == 0 for n in seen)

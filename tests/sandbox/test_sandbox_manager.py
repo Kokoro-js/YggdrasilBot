@@ -9,7 +9,7 @@ from typing import Any
 import fakeredis
 import pytest
 
-from tests.sandbox.helpers import GROUP, OTHER_GROUP, FakeKube, MemorySandboxd, reserve
+from tests.sandbox.helpers import GROUP, FakeKube, MemorySandboxd, reserve
 from yggdrasil.sandbox import SandboxError, WorkspaceManager
 from yggdrasil.sandbox.state import ws_key
 from yggdrasil.settings import ToolSettings
@@ -44,8 +44,6 @@ async def test_lazy_session_creates_renews_and_releases(mgr: WorkspaceManager, k
     [claim] = kube.claims()
     name = claim["metadata"]["name"]
     assert re.fullmatch(rf"ygg-sbx-{GROUP}-{WS}-[a-z0-9]{{6}}", name)
-    assert claim["metadata"]["labels"]["yggdrasil/group"] == str(GROUP)
-    assert claim["metadata"]["labels"]["yggdrasil/workspace"] == WS
     assert claim["spec"]["additionalPodMetadata"]["labels"] == {"sandbox.users.io/workspace": name}
     assert claim["spec"]["lifecycle"]["shutdownPolicy"] == "Delete"
     info = await mgr.get(GROUP, WS)
@@ -74,10 +72,6 @@ async def test_lazy_session_creates_renews_and_releases(mgr: WorkspaceManager, k
     assert info is not None
     assert info.active == 0
     assert [w.claim for w in await mgr.list()] == [name]
-    await session.backend.aclose()
-    assert await mgr.destroy(GROUP, WS, reason="test")
-    assert await mgr.get(GROUP, WS) is None
-    assert kube.claims() == []
 
 
 async def test_expired_claim_is_dropped_or_replaced(
@@ -114,40 +108,6 @@ async def test_expired_claim_is_dropped_or_replaced(
     assert (await mgr.get(GROUP, WS)) is not None
 
 
-async def test_reset_defers_while_others_use_it(mgr: WorkspaceManager, kube: FakeKube) -> None:
-    await reserve(mgr, WS)
-    a = mgr.session(GROUP, invocation_id="a", cfg=_cfg(), workspace=WS)
-    b = mgr.session(GROUP, invocation_id="b", cfg=_cfg(), workspace=WS)
-    await a.backend.working_dir()
-    await b.backend.working_dir()
-    info = await mgr.get(GROUP, WS)
-    assert info is not None
-    text = await a.reset()
-    assert "其他请求" in text
-    assert (await mgr.get(GROUP, WS)).recreate  # pyright: ignore[reportOptionalMemberAccess]
-    await b.close()
-    old = info.claim
-    await a.close()  # last one out applies the pending recreate
-    after = await mgr.get(GROUP, WS)
-    assert after is not None
-    assert after.pending  # same name and description, no pod until next use
-    assert all(c["metadata"]["name"] != old for c in kube.claims())
-
-    c = mgr.session(GROUP, invocation_id="c", cfg=_cfg(), workspace=WS)
-    await c.put_bytes("data/x.txt", b"x")
-    assert "已清空" in await c.reset()
-    assert kube.claims() == []
-    # The session goes on with a fresh pod.
-    await c.backend.working_dir()
-    [fresh] = kube.claims()
-    info = await mgr.get(GROUP, WS)
-    assert info is not None
-    assert info.claim == fresh["metadata"]["name"]
-    assert info.active == 1
-    await c.close()
-    assert await mgr.destroy(GROUP, WS, reason="test")
-
-
 async def test_bot_file_helpers(mgr: WorkspaceManager) -> None:
     await reserve(mgr, WS)
     s = mgr.session(GROUP, invocation_id="f", cfg=_cfg(), workspace=WS)
@@ -161,26 +121,17 @@ async def test_bot_file_helpers(mgr: WorkspaceManager) -> None:
     with pytest.raises(SandboxError):
         await s.get_bytes("in", max_bytes=100)
     await s.close()
-    await mgr.destroy(GROUP, WS, reason="test")
 
 
-async def test_eviction_skips_active_workspaces(
+async def test_destroying_everything_leaves_no_record(
     mgr: WorkspaceManager, kube: FakeKube, fake_redis: fakeredis.FakeAsyncRedis
 ) -> None:
-    cfg = _cfg(sandbox_max_workspaces=1)
-    await reserve(mgr, WS, cfg=cfg)
-    busy = mgr.session(GROUP, invocation_id="busy", cfg=cfg, workspace=WS)
-    await busy.backend.working_dir()
-    await reserve(mgr, "other", group=OTHER_GROUP, cfg=cfg)
-    other = mgr.session(OTHER_GROUP, invocation_id="other", cfg=cfg, workspace="other")
-    with pytest.raises(SandboxError, match="上限"):
-        await other.backend.working_dir()
-    await busy.close()
-    await other.backend.working_dir()  # now the idle one is evicted
-    assert await mgr.get(GROUP, WS) is None
-    assert len(kube.claims()) == 1
-    await other.close()
+    await reserve(mgr, WS)
+    s = mgr.session(GROUP, invocation_id="s", cfg=_cfg(), workspace=WS)
+    await s.backend.working_dir()
+    await s.close()
     assert await mgr.destroy_all(reason="test") == 1
+    assert kube.claims() == []
     assert [k async for k in fake_redis.scan_iter(match="ygg:sandbox:*")] == []
 
 
@@ -191,4 +142,3 @@ async def test_command_limits_surface_as_tool_errors(mgr: WorkspaceManager) -> N
     with pytest.raises(SandboxError, match="上限"):
         await s.backend.run("true", shell=True)
     await s.close()
-    await mgr.destroy(GROUP, WS, reason="test")

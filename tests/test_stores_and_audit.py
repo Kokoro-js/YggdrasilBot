@@ -1,11 +1,13 @@
-"""Phase 2 guarantees: audit/reload separation (A7), CLI validation (M30), and review expiry/audit (M23)."""
+"""Audited writes and their reload signal, ``admin add`` on the command line, and held replies that run out or are cut
+off while they are sent."""
 
 import argparse
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from tests.support.groups import fresh_group
 from yggdrasil import cli, runtime
@@ -13,7 +15,6 @@ from yggdrasil.audit import audited_write
 from yggdrasil.db.models import Admin, ConfigAudit, Invocation, ReviewItem
 from yggdrasil.db.session import get_session
 from yggdrasil.moderation import review as review_mod
-from yggdrasil.schema import BotReply, Section
 
 
 async def test_cli_admin_add_rejects_non_numeric_qq() -> None:
@@ -24,7 +25,6 @@ async def test_cli_admin_add_rejects_non_numeric_qq() -> None:
 
 @pytest.mark.db
 async def test_audited_write_separates_reload_and_tolerates_publish_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    actor = f"test:{uuid.uuid4().hex[:8]}"
     published: list[str] = []
 
     async def fail_publish(reason: str) -> None:
@@ -32,96 +32,75 @@ async def test_audited_write_separates_reload_and_tolerates_publish_failure(monk
         raise RuntimeError("redis temporarily down")
 
     monkeypatch.setattr(runtime, "publish_change", fail_publish)
-    try:
-        # reload=False writes audit without attempting a snapshot reload broadcast.
-        async with audited_write(actor, "topic", "close", "1", reload=False) as c:
-            c.detail = {"ok": True}
-        assert published == []
+    # reload=False writes audit without attempting a snapshot reload broadcast.
+    async with audited_write("test", "topic", "close", "1", reload=False) as c:
+        c.detail = {"ok": True}
+    assert published == []
 
-        # reload=True still commits even if Redis publish fails afterward.
-        async with audited_write(actor, "group", "upsert", "10001", reload=True):
-            pass
-        assert published == ["group.upsert 10001"]
+    # reload=True still commits even if Redis publish fails afterward.
+    async with audited_write("test", "group", "upsert", "10001", reload=True):
+        pass
+    assert published == ["group.upsert 10001"]
 
-        async with get_session() as s:
-            rows = (await s.scalars(select(ConfigAudit).where(ConfigAudit.actor == actor))).all()
-        assert {(r.entity, r.action) for r in rows} == {("topic", "close"), ("group", "upsert")}
-    finally:
-        async with get_session() as s:
-            await s.execute(delete(ConfigAudit).where(ConfigAudit.actor == actor))
-
-
-@pytest.mark.db
-async def test_cli_admin_add_normalizes_email_and_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
-    email = f"Test-{uuid.uuid4().hex[:8]}@Example.COM"
-    lowered = email.lower()
-
-    async def noop(_reason: str) -> None:
-        return None
-
-    monkeypatch.setattr(runtime, "publish_change", noop)
-    try:
-        await cli.admin_add(argparse.Namespace(kind="email", value=f"  {email}  "))
-        await cli.admin_add(argparse.Namespace(kind="email", value=lowered))
-        async with get_session() as s:
-            row = await s.get(Admin, ("email", lowered))
-            assert row is not None
-            assert row.value == lowered
-    finally:
-        async with get_session() as s:
-            await s.execute(delete(Admin).where(Admin.kind == "email", Admin.value == lowered))
-            await s.execute(
-                delete(ConfigAudit).where(ConfigAudit.actor == "cli", ConfigAudit.entity_id == f"email:{lowered}")
-            )
-
-
-@pytest.mark.db
-async def test_review_expiry_updates_both_review_and_invocation() -> None:
-    gid = fresh_group()
-    inv_id = uuid.uuid4()
-    reply = BotReply(mode="forward", sections=[Section(content="候选内容")])
     async with get_session() as s:
-        s.add(
-            Invocation(
-                id=inv_id,
-                group_id=gid,
-                user_id=20001,
-                handler="chat",
-                request_text="问个问题",
-                status="review",
-                models=[],
-                tokens_in=0,
-                tokens_out=0,
-                tokens_cached=0,
-                tool_calls={},
-            )
-        )
+        rows = (await s.scalars(select(ConfigAudit).order_by(ConfigAudit.id))).all()
+    assert [(r.entity, r.action) for r in rows] == [("topic", "close"), ("group", "upsert")]
+
+
+@pytest.mark.db
+async def test_cli_admin_add_normalizes_email_and_is_idempotent() -> None:
+    await cli.admin_add(argparse.Namespace(kind="email", value="  Test@Example.COM  "))
+    await cli.admin_add(argparse.Namespace(kind="email", value="test@example.com"))
+    async with get_session() as s:
+        assert [(a.kind, a.value) for a in await s.scalars(select(Admin))] == [("email", "test@example.com")]
+
+
+async def _review(**fields: Any) -> tuple[int, uuid.UUID]:
+    """A held reply with its invocation in review; returns both ids."""
+    gid, inv_id = fresh_group(), uuid.uuid4()
+    async with get_session() as s:
+        s.add(Invocation(id=inv_id, group_id=gid, user_id=20001, handler="chat", status="review"))
         await s.flush()
         item = ReviewItem(
             invocation_id=inv_id,
             group_id=gid,
             user_id=20001,
-            request_text="问个问题",
-            reply=reply.model_dump(),
-            verdict={"stage": "output", "verdict": "Controversial", "score": 0.6, "action": "review"},
-            expires_at=datetime.now(UTC) - timedelta(minutes=5),
+            reply={},
+            verdict={},
+            **{"expires_at": datetime.now(UTC) + timedelta(hours=1), **fields},
         )
         s.add(item)
         await s.flush()
-        review_id = item.id
+        return item.id, inv_id
 
-    try:
-        # Calling decide() on an expired review commits the expired state instead of rolling it back.
-        with pytest.raises(review_mod.ReviewError, match="已过期"):
-            await review_mod.decide(review_id, "reject", "qq:10001")
-        async with get_session() as s:
-            refreshed_item = await s.get(ReviewItem, review_id)
-            refreshed_inv = await s.get(Invocation, inv_id)
-            assert refreshed_item is not None
-            assert refreshed_item.status == "expired"
-            assert refreshed_inv is not None
-            assert refreshed_inv.status == "expired"
-    finally:
-        async with get_session() as s:
-            await s.execute(delete(ReviewItem).where(ReviewItem.id == review_id))
-            await s.execute(delete(Invocation).where(Invocation.id == inv_id))
+
+async def _statuses(review_id: int, inv_id: uuid.UUID) -> tuple[str, str]:
+    async with get_session() as s:
+        item, inv = await s.get(ReviewItem, review_id), await s.get(Invocation, inv_id)
+        assert item is not None
+        assert inv is not None
+        return item.status, inv.status
+
+
+@pytest.mark.db
+async def test_a_review_cut_off_while_sending_counts_as_sent() -> None:
+    now = datetime.now(UTC)
+    cut_off = await _review(status="sending", decided_by="qq:10001", decided_at=now - timedelta(hours=1))
+    under_way = await _review(status="sending", decided_by="qq:10001", decided_at=now)
+    await review_mod.settle_interrupted()
+    assert await _statuses(*cut_off) == ("approved", "ok")
+    assert await _statuses(*under_way) == ("sending", "review")
+    async with get_session() as s:
+        [audited] = await s.scalars(select(ConfigAudit))
+    assert (audited.actor, audited.entity_id) == ("qq:10001", str(cut_off[0]))
+    assert audited.detail == {"status": "approved", "interrupted": True}
+
+
+@pytest.mark.db
+async def test_review_expiry_updates_both_review_and_invocation() -> None:
+    review_id, inv_id = await _review(expires_at=datetime.now(UTC) - timedelta(minutes=5))
+
+    # Calling decide() on an expired review commits the expired state instead of rolling it back.
+    with pytest.raises(review_mod.ReviewError, match="已过期"):
+        await review_mod.decide(review_id, "reject", "qq:10001")
+    assert await _statuses(review_id, inv_id) == ("expired", "expired")

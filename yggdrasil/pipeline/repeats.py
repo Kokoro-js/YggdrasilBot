@@ -30,6 +30,11 @@ def key(incoming: Incoming, resolved: Resolved, handler: str, request_text: str)
     return f"ygg:repeat:{incoming.group_id}:{target}:{hashlib.blake2b(words.encode(), digest_size=16).hexdigest()}"
 
 
+def card_key(group_id: int | None, post_id: str) -> str | None:
+    """The key of a request for the card of an X post (``yggdrasil.xcard``); None in a private chat."""
+    return f"ygg:repeat:{group_id}:xcard:{post_id}" if group_id is not None else None
+
+
 async def first(key: str, seconds: int) -> bool:
     """True when nobody made this request in the last ``seconds`` (and records this one)."""
     if seconds <= 0:

@@ -5,8 +5,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import weibo
 
 VISITOR = "https://passport.weibo.com/visitor/genvisitor2"
@@ -76,9 +76,7 @@ def routes_for(*statuses: dict, **overrides: httpx.Response) -> Routes:
 
 async def test_weibo_post_after_the_visitor_handshake() -> None:
     routes = routes_for(STATUS)
-    async with routes.client() as client:
-        result = await weibo.post(client, httpx.URL("https://weibo.com/1000000001/Abc123XyZ?refer_flag=1001"))
-    assert isinstance(result, Extracted)
+    result = await read(weibo.post, "https://weibo.com/1000000001/Abc123XyZ?refer_flag=1001", routes)
     assert (result.final_url, result.title, result.via) == (
         "https://weibo.com/1000000001/Abc123XyZ",
         "示例用户 的微博",
@@ -108,9 +106,7 @@ async def test_weibo_long_text_is_fetched_only_when_flagged() -> None:
     routes = routes_for(
         long_post, **{LONG: httpx.Response(200, json={"ok": 1, "data": {"longTextContent": "开头，中间，结尾"}})}
     )
-    async with routes.client() as client:
-        result = await weibo.post(client, httpx.URL("https://m.weibo.cn/detail/5300000000000001"))
-    assert isinstance(result, Extracted)
+    result = await read(weibo.post, "https://m.weibo.cn/detail/5300000000000001", routes)
     assert "开头，中间，结尾" in result.text.splitlines()
     assert [r.url.params["id"] for r in routes.seen if str(r.url.copy_with(query=None)) == LONG] == ["Abc123XyZ"]
 
@@ -138,9 +134,7 @@ async def test_weibo_repost_shows_the_original_and_its_video() -> None:
     routes = routes_for(
         repost, **{LONG: httpx.Response(200, json={"ok": 1, "data": {"longTextContent": "原微博的全文"}})}
     )
-    async with routes.client() as client:
-        result = await weibo.post(client, httpx.URL("https://weibo.com/1000000001/Abc123XyZ"))
-    assert isinstance(result, Extracted)
+    result = await read(weibo.post, "https://weibo.com/1000000001/Abc123XyZ", routes)
     text = result.text
     assert text.index("转发微博") < text.index("转发的原微博：") < text.index("热门评论")
     assert "作者 原作者 · 2026-10-13 11:03（北京时间） · 来自 微博网页版 · 转发 40 · 评论 5 · 赞 300" in text
@@ -152,66 +146,58 @@ async def test_weibo_repost_shows_the_original_and_its_video() -> None:
 
 async def test_weibo_deleted_post_is_an_error() -> None:
     routes = routes_for(STATUS)
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match="不存在或已被删除"):
-            await weibo.post(client, httpx.URL("https://weibo.com/1000000001/Gone12345"))
+    with pytest.raises(ToolError, match="不存在或已被删除"):
+        await ask(weibo.post, "https://weibo.com/1000000001/Gone12345", routes)
 
 
 async def test_weibo_failed_handshake_or_status_falls_back() -> None:
     no_cookie = httpx.Response(200, text='visitor_gray_callback({"retcode":50000000});')
     routes = routes_for(STATUS, **{VISITOR: no_cookie})
-    async with routes.client() as client:
-        assert await weibo.post(client, httpx.URL("https://weibo.com/1000000001/Abc123XyZ")) is None
+    assert await ask(weibo.post, "https://weibo.com/1000000001/Abc123XyZ", routes) is None
     assert [str(r.url) for r in routes.seen] == [VISITOR]
 
     visitor_page = httpx.Response(200, html="<html><title>Sina Visitor System</title></html>")
     routes = routes_for(STATUS, **{SHOW: visitor_page})
-    async with routes.client() as client:
-        assert await weibo.post(client, httpx.URL("https://weibo.com/1000000001/Abc123XyZ")) is None
+    assert await ask(weibo.post, "https://weibo.com/1000000001/Abc123XyZ", routes) is None
 
 
 async def test_weibo_comments_failing_or_absent_keep_the_post() -> None:
     routes = routes_for(STATUS, **{COMMENTS: httpx.Response(400, text="<h2>400 Bad Request</h2>")})
-    async with routes.client() as client:
-        result = await weibo.post(client, httpx.URL("https://weibo.com/1000000001/Abc123XyZ"))
-    assert isinstance(result, Extracted)
+    result = await read(weibo.post, "https://weibo.com/1000000001/Abc123XyZ", routes)
     assert result.text.endswith("（评论没能读到）")
 
     routes = routes_for({**STATUS, "comments_count": 0})
-    async with routes.client() as client:
-        result = await weibo.post(client, httpx.URL("https://weibo.com/1000000001/Abc123XyZ"))
-    assert isinstance(result, Extracted)
+    result = await read(weibo.post, "https://weibo.com/1000000001/Abc123XyZ", routes)
     assert result.text.endswith("（还没有评论）")
     assert COMMENTS not in [str(r.url.copy_with(query=None)) for r in routes.seen]
 
 
 async def test_weibo_matches_post_urls_only() -> None:
     routes = routes_for(STATUS)
-    async with routes.client() as client:
-        for link, post_id in (
-            ("https://weibo.com/1000000001/Abc123XyZ", "Abc123XyZ"),
-            ("https://www.weibo.com/1000000001/Abc123XyZ/", "Abc123XyZ"),
-            ("https://weibo.com/detail/5300000000000001", "5300000000000001"),
-            ("https://m.weibo.cn/detail/5300000000000001", "5300000000000001"),
-            ("https://m.weibo.cn/status/Abc123XyZ", "Abc123XyZ"),
-            ("https://m.weibo.cn/1000000001/5300000000000001", "5300000000000001"),
-            ("https://weibo.cn/status/Abc123XyZ", "Abc123XyZ"),
-        ):
-            routes.seen.clear()
-            assert isinstance(await weibo.post(client, httpx.URL(link)), Extracted), link
-            assert routes.seen[1].url.params["id"] == post_id, link
+    for link, post_id in (
+        ("https://weibo.com/1000000001/Abc123XyZ", "Abc123XyZ"),
+        ("https://www.weibo.com/1000000001/Abc123XyZ/", "Abc123XyZ"),
+        ("https://weibo.com/detail/5300000000000001", "5300000000000001"),
+        ("https://m.weibo.cn/detail/5300000000000001", "5300000000000001"),
+        ("https://m.weibo.cn/status/Abc123XyZ", "Abc123XyZ"),
+        ("https://m.weibo.cn/1000000001/5300000000000001", "5300000000000001"),
+        ("https://weibo.cn/status/Abc123XyZ", "Abc123XyZ"),
+    ):
         routes.seen.clear()
-        for link in (
-            "https://weibo.com/",
-            "https://weibo.com/u/1000000001",
-            "https://weibo.com/1000000001",
-            "https://weibo.com/1000000001/profile",
-            "https://weibo.com/1000000001/myfollow",
-            "https://weibo.com/tv/show/1034:5300000000000001",
-            "https://weibo.com/ttarticle/p/show?id=2309404000000000000001",
-            "https://weibo.com/hot/search",
-            "https://m.weibo.cn/search?containerid=100103",
-            "https://weibo.com/1000000001/Abc123XyZ/edit",
-        ):
-            assert await weibo.post(client, httpx.URL(link)) is None, link
+        await read(weibo.post, link, routes)
+        assert routes.seen[1].url.params["id"] == post_id, link
+    routes.seen.clear()
+    for link in (
+        "https://weibo.com/",
+        "https://weibo.com/u/1000000001",
+        "https://weibo.com/1000000001",
+        "https://weibo.com/1000000001/profile",
+        "https://weibo.com/1000000001/myfollow",
+        "https://weibo.com/tv/show/1034:5300000000000001",
+        "https://weibo.com/ttarticle/p/show?id=2309404000000000000001",
+        "https://weibo.com/hot/search",
+        "https://m.weibo.cn/search?containerid=100103",
+        "https://weibo.com/1000000001/Abc123XyZ/edit",
+    ):
+        assert await ask(weibo.post, link, routes) is None, link
     assert routes.seen == []

@@ -263,7 +263,9 @@ async def test_primary_failure_falls_back_with_the_fallback_model(client: httpx.
     assert primary.headers["x-api-key"] == REAL_KEY
 
 
-async def test_upstream_client_errors_pass_through_unaccounted(client: httpx.AsyncClient, upstream: Routes) -> None:
+async def test_upstream_client_errors_pass_through_unaccounted(
+    client: httpx.AsyncClient, upstream: Routes, fake_redis: fakeredis.FakeAsyncRedis
+) -> None:
     err = {"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}
     upstream.answers["gw.example.com"] = lambda _r: httpx.Response(400, json=err)
     token = await _token()
@@ -271,6 +273,7 @@ async def test_upstream_client_errors_pass_through_unaccounted(client: httpx.Asy
     assert (r.status_code, r.json()) == (400, err)
     assert len(upstream.seen) == 1  # a 400 is not retried on the fallback
     assert (await relay_usage("job1")).requests == 0
+    assert await fake_redis.hgetall(pending_key("job1")) == {}  # pyright: ignore[reportGeneralTypeIssues]
 
 
 async def test_unreachable_upstreams_give_an_api_error(client: httpx.AsyncClient, upstream: Routes) -> None:
@@ -315,19 +318,6 @@ async def test_parallel_requests_cannot_overrun_the_output_budget(
     # The second request was clamped to what the first one's reservation left.
     assert sorted(json.loads(r.content)["max_tokens"] for r in upstream.seen) == [20, 80]
     assert (await relay_usage("job1")).output_tokens == 100
-    assert await fake_redis.hgetall(pending_key("job1")) == {}  # pyright: ignore[reportGeneralTypeIssues]
-
-
-async def test_failed_requests_release_their_reservation(
-    client: httpx.AsyncClient, upstream: Routes, fake_redis: fakeredis.FakeAsyncRedis
-) -> None:
-    upstream.answers["gw.example.com"] = lambda _r: httpx.Response(400, json={"type": "error"})
-    token = await _token(max_output_tokens=100)
-    for _ in range(3):
-        r = await client.post(
-            "/v1/messages", json={"model": MODEL, "max_tokens": 80, "messages": []}, headers={"x-api-key": token}
-        )
-        assert r.status_code == 400
     assert await fake_redis.hgetall(pending_key("job1")) == {}  # pyright: ignore[reportGeneralTypeIssues]
 
 

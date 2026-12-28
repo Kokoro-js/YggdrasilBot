@@ -1,38 +1,30 @@
 """The chat-history tools as the model sees them: expand_forward on the bot's own forwards, search_history,
-recent_chat (rows in the local ParadeDB are removed afterwards)."""
+recent_chat."""
 
 import re
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
 from pydantic_ai import RunContext
-from sqlalchemy import delete
 
 from tests.support.agent import run_ctx
-from tests.support.db import insert_message, purge_groups, unit_vector
-from tests.support.files import png
+from tests.support.db import insert_message, topic, unit_vector
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from tests.support.routes import Routes
-from yggdrasil import media
 from yggdrasil.agent.deps import Deps
 from yggdrasil.agent.tools.attachments import expand_forward
 from yggdrasil.agent.tools.history import lookup_glossary, recent_chat, search_history
-from yggdrasil.agent.tools.web import read_url
-from yggdrasil.db.models import GlossaryTerm, MemoryVector, MessageChunk, Topic, TranscriptBlob
+from yggdrasil.db.models import GlossaryTerm, MemoryVector, MessageChunk
 from yggdrasil.db.session import get_session
 from yggdrasil.delivery.forward import send_forward
+from yggdrasil.execution.record import Meta
 from yggdrasil.ingest.writer import IncomingMessage
-from yggdrasil.pipeline.record import Meta
 from yggdrasil.qq.model import Sent
+from yggdrasil.qq.segments import mention as mention_seg
 from yggdrasil.qq.segments import text as text_seg
 from yggdrasil.schema import BotReply, Section, SourceRef
 from yggdrasil.settings import ContextSettings, InteractionSettings, Settings
-from yggdrasil.tools.web import Extracted
-from yggdrasil.transcript.notes import blob_id
 
 pytestmark = pytest.mark.db
 
@@ -44,6 +36,11 @@ MINUTE = timedelta(minutes=1)
 
 def _ctx(*, trigger: int | None = None, settings: Settings | None = None) -> RunContext[Deps]:
     return run_ctx(group_id=GROUP, user_id=20001, settings=settings, self_id=SELF, trigger_message_id=trigger)
+
+
+def _shows(result: str, ref: str) -> bool:
+    """Whether ``result`` names ``ref`` (``#1``, ``chunk:1``) itself, not only ``#10``."""
+    return re.search(rf"{re.escape(ref)}(?!\d)", result) is not None
 
 
 # --- expand_forward on the bot's own forwards ------------------------------------------------------
@@ -84,38 +81,6 @@ async def test_the_bots_own_forward_shows_its_send_time_and_no_metadata(recorded
     assert not any(word in line for line in lines for word in ("元数据", "tokens", "trace", "some-model"))
 
 
-async def test_the_bots_own_forward_hands_its_pictures_back(recorded: list[IncomingMessage]) -> None:
-    picture = png("orange")
-    reply = BotReply(mode="forward", title="对比", sections=[Section(content="如图", images=["img#1"])])
-    try:
-        await send_forward(
-            FakeQQ({"send_forward": Sent(41, "res")}),
-            group_id=GROUP,
-            user_id=20001,
-            reply=reply,
-            meta_text=None,
-            cfg=InteractionSettings(),
-            self_id=SELF,
-            nickname="Yggdrasil",
-            images={"img#1": (picture, "对比图")},
-        )
-        [record] = recorded
-        assert "base64" not in str(record.segments)  # the message log names the picture, it doesn't hold it
-
-        ctx = _ctx()
-        lines = (await _expand(ctx, record.segments[0])).splitlines()
-
-        # A run that opens the forward later can look at the picture, draw over it or send it again.
-        assert [n.split(": ", 1)[1] for n in lines if HEADER.match(n)] == ["如图", "对比图"]
-        assert lines[-1] == "[图片] (img#1)"
-        handle = ctx.deps.handles.get("img#1")
-        assert handle is not None
-        assert await media.media_bytes(FakeQQ(), GROUP, 20001, handle, 1 << 20) == (picture, "file")
-    finally:
-        async with get_session() as s:
-            await s.execute(delete(TranscriptBlob).where(TranscriptBlob.sha256 == blob_id(picture)))
-
-
 async def test_forwards_stored_before_the_fix_show_no_empty_time_and_no_metadata() -> None:
     meta = "⚙ 元数据\n模型  some-model\ntrace  0123456789abcdef"
     nodes = [{"user_id": SELF, "name": "Yggdrasil", "time": 0, "segments": [text_seg(t)]} for t in ("答案", meta)]
@@ -132,13 +97,6 @@ async def test_forwards_stored_before_the_fix_show_no_empty_time_and_no_metadata
 
 
 # --- search_history ---------------------------------------------------------------------------------
-
-
-@pytest.fixture
-async def history() -> AsyncIterator[None]:
-    await purge_groups(GROUP)
-    yield
-    await purge_groups(GROUP)
 
 
 async def _message(text: str, *, ago: timedelta, qq: int = 1) -> int:
@@ -163,16 +121,9 @@ async def _chunk(space_id: int, text: str, cos: float, *, ago: timedelta, msgs: 
 
 
 async def _topic(space_id: int, title: str, summary: str, cos: float, *, ago: timedelta) -> int:
+    end = datetime.now(UTC) - ago
     async with get_session() as s:
-        t = Topic(
-            group_id=GROUP,
-            title=title,
-            summary=summary,
-            start_at=datetime.now(UTC) - ago - 30 * MINUTE,
-            end_at=datetime.now(UTC) - ago,
-            first_msg_id=1,
-            last_msg_id=2,
-        )
+        t = topic(GROUP, title, summary=summary, start_at=end - 30 * MINUTE, end_at=end)
         s.add(t)
         await s.flush()
         s.add(MemoryVector(kind="topic", ref_id=t.id, space_id=space_id, group_id=GROUP, embedding=unit_vector(cos)))
@@ -184,7 +135,7 @@ def _chat(i: int, text: str) -> str:
 
 
 async def test_search_history_leaves_out_the_request_and_shows_only_the_matching_part_of_chunks(
-    history: None, search_space: int
+    search_space: int,
 ) -> None:
     # The prod failures: the asking message came back as the first hit, and chunks of a whole conversation
     # (thousands of characters, the query nowhere in them) filled the rest.
@@ -201,26 +152,26 @@ async def test_search_history_leaves_out_the_request_and_shows_only_the_matching
 
     result = str(await search_history(_ctx(trigger=777), "泰山"))
 
-    assert f"#{old}" in result
-    assert f"#{trigger}" not in result
+    assert _shows(result, f"#{old}")
+    assert not _shows(result, f"#{trigger}")
     assert "泰山怎么走" not in result
-    assert f"#{later}" not in result
+    assert not _shows(result, f"#{later}")
     assert "下雨" not in result
     # The matching chunk: the line with the word and its neighbours, not the whole conversation.
-    assert f"chunk:{matching}" in result
+    assert _shows(result, f"chunk:{matching}")
     assert "泰山的日出真的很好看" in result
     assert "闲聊第19句" in result
     assert "闲聊第21句" in result
     assert "闲聊第0句" not in result
     assert "闲聊第39句" not in result
     # Without the word: only when the vectors are close.
-    assert f"chunk:{unrelated}" not in result
+    assert not _shows(result, f"chunk:{unrelated}")
     assert "中午吃什么" not in result
     assert f"topic:{close}" in result
     assert len(result) < 1500
 
 
-async def test_search_history_shows_a_match_late_in_a_long_message(history: None, search_space: int) -> None:
+async def test_search_history_shows_a_match_late_in_a_long_message(search_space: int) -> None:
     # Review finding: chunk lines were cut to 300 characters before looking for the query, so a match late in a
     # long message was missed (the chunk dropped below the similarity bar), and message hits were cut from the start.
     filler = "前面说了很多别的事情，" * 120
@@ -239,7 +190,7 @@ async def test_search_history_shows_a_match_late_in_a_long_message(history: None
     assert len(result) < 2000
 
 
-async def test_search_history_shows_a_line_once_and_ignores_asking_words(history: None, search_space: int) -> None:
+async def test_search_history_shows_a_line_once_and_ignores_asking_words(search_space: int) -> None:
     # Prod review: the same message came back as a hit and inside a chunk, and "是谁" matched every line asking who.
     said = await _message("老王是泰山脚下开民宿的", ago=240 * MINUTE)
     asking = await _message("这人是谁啊", ago=230 * MINUTE)
@@ -251,11 +202,11 @@ async def test_search_history_shows_a_line_once_and_ignores_asking_words(history
 
     assert f"chunk:{chunk}" in result
     assert result.count("老王是泰山脚下开民宿的") == 1
-    assert f"#{said}" not in result
-    assert f"#{asking}" not in result
+    assert not _shows(result, f"#{said}")
+    assert not _shows(result, f"#{asking}")
 
 
-async def test_search_history_keeps_message_hits_a_chunk_does_not_show_whole(history: None, search_space: int) -> None:
+async def test_search_history_keeps_message_hits_a_chunk_does_not_show_whole(search_space: int) -> None:
     # Review findings: a message was dropped when a chunk merely contained its text, and its image lost its handle.
     pic = await insert_message(
         GROUP,
@@ -288,10 +239,60 @@ async def test_search_history_keeps_message_hits_a_chunk_does_not_show_whole(his
     assert f"#{short}" in result
 
 
+async def test_search_history_without_a_query_lists_what_involves_a_person_newest_first() -> None:
+    # The prod case: "what was my third-last message" took three searches with made-up keywords.
+    now = datetime.now(UTC)
+    asked = await insert_message(
+        GROUP, "谁用过 nix", user_id=20003, sender_name="小李", sent_at=now - 30 * MINUTE, qq_message_id=31
+    )
+    await _message("无关的一句", ago=25 * MINUTE, qq=32)
+    answer = await insert_message(
+        GROUP,
+        "我用过",
+        user_id=20002,
+        sender_name="老王",
+        sent_at=now - 20 * MINUTE,
+        qq_message_id=33,
+        reply_to_qq_id=31,
+    )
+
+    lines = str(await search_history(_ctx(), user_id=20003)).split("\n")
+
+    assert len(lines) == 2
+    assert f"(#{answer}) 老王(20002) 回复 #{asked} 小李(20003): 我用过" in lines[0]
+    assert f"(#{asked}) 小李(20003): 谁用过 nix" in lines[1]
+    assert "至少给一个" in str(await search_history(_ctx()))
+
+
+async def test_search_history_for_a_person_keeps_only_the_chunks_with_a_message_involving_them(
+    search_space: int,
+) -> None:
+    at = await insert_message(
+        GROUP,
+        "@小李 泰山见",
+        user_id=20002,
+        sent_at=datetime.now(UTC) - 240 * MINUTE,
+        segments=[mention_seg(20003), text_seg(" 泰山见")],
+    )
+    involving = await _chunk(
+        search_space, f"{_chat(1, '@小李 泰山见')}\n{_chat(2, '泰山几点集合')}", 0.5, ago=230 * MINUTE, msgs=(at, at)
+    )
+    other = await _message("泰山门票", ago=100 * MINUTE)
+    unrelated = await _chunk(
+        search_space, f"{_chat(1, '泰山门票')}\n{_chat(2, '泰山要预约')}", 0.5, ago=90 * MINUTE, msgs=(other, other)
+    )
+
+    result = str(await search_history(_ctx(), "泰山", user_id=20003))
+
+    assert _shows(result, f"chunk:{involving}")
+    assert not _shows(result, f"chunk:{unrelated}")
+    assert "泰山门票" not in result
+
+
 # --- recent_chat ------------------------------------------------------------------------------------
 
 
-async def test_recent_chat_never_starts_inside_a_multi_line_message(history: None) -> None:
+async def test_recent_chat_never_starts_inside_a_multi_line_message() -> None:
     # The prod failure: the character budget cut a long multi-line message, so the output started with its tail,
     # a line without time, number or sender.
     long = await _message("\n".join(f"第{i}行：" + "很长的一段内容" * 3 for i in range(40)), ago=20 * MINUTE)
@@ -302,7 +303,7 @@ async def test_recent_chat_never_starts_inside_a_multi_line_message(history: Non
     result = str(await recent_chat(_ctx(settings=settings), minutes=60))
 
     assert re.match(r"^\[\d{2}-\d{2} \d{2}:\d{2}\] #\d+ ", result)
-    assert f"#{long}" not in result  # dropped whole, not cut in half
+    assert not _shows(result, f"#{long}")  # dropped whole, not cut in half
     assert "第39行" not in result
     assert "后面的第0条消息" in result
     assert "后面的第9条消息" in result
@@ -317,7 +318,7 @@ async def _term(term: str, definition: str, aliases: list[str] | None = None) ->
         s.add(GlossaryTerm(group_id=GROUP, term=term, aliases=aliases or [], definition=definition))
 
 
-async def test_lookup_glossary_lists_terms_and_matches_latin_words_whole(history: None) -> None:
+async def test_lookup_glossary_lists_terms_and_matches_latin_words_whole() -> None:
     # Prod review: an empty lookup found nothing, and "CA" matched "Calling".
     assert await lookup_glossary(_ctx(), "") == "本群词典还是空的"
     await _term("Calling", "群里说的打电话连麦")
@@ -332,27 +333,3 @@ async def test_lookup_glossary_lists_terms_and_matches_latin_words_whole(history
     assert "上班时间" in str(await lookup_glossary(_ctx(), "鱼"))  # Chinese still matches inside a term
     await _term("2333", "大笑")
     assert str(await lookup_glossary(_ctx(), "233")).startswith("2333")  # and so does number slang
-
-
-# --- read_url ---------------------------------------------------------------------------------------
-
-
-async def test_read_url_on_an_image_link_registers_an_image_handle(web_page: Routes) -> None:
-    web_page.answers["example.com"] = httpx.Response(200, content=b"\x89PNG", headers={"content-type": "image/png"})
-    ctx = _ctx()
-    result = str(await read_url(ctx, "https://example.com/cat"))
-    assert "img#1" in result
-    assert ctx.deps.handles.items["img#1"].data == {"url": "https://example.com/cat", "source": "web"}
-
-
-async def test_a_pages_picture_is_downloaded_with_the_pages_site_as_referer(
-    local_tier: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Weibo's image host answers 403 to a browser-like request that does not come from a Weibo page.
-    local_tier(Extracted("https://weibo.com/1/Abc", "帖子", "正文", "weibo", images=["https://img.example.com/a.jpg"]))
-    ctx = _ctx()
-    assert "图 1 = img#1" in str(await read_url(ctx, "https://weibo.com/1/Abc"))
-    cdn = Routes({"img.example.com": httpx.Response(200, content=b"jpg")})
-    monkeypatch.setattr(media, "guarded_client", cdn.client)
-    assert await media.media_bytes(FakeQQ({}), GROUP, 20001, ctx.deps.handles.items["img#1"], 1024) == (b"jpg", "file")
-    assert [r.headers.get("referer") for r in cdn.seen] == ["https://weibo.com/"]

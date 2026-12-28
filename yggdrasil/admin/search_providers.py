@@ -17,6 +17,7 @@ from yggdrasil.db.models import SearchProvider
 from yggdrasil.db.session import get_session
 from yggdrasil.llm.balance import BalanceError, BalanceOut, BalanceUnsupported, deepseek_balance, x_balance
 from yggdrasil.runtime import SearchProviderInfo
+from yggdrasil.stores.providers import other_host
 from yggdrasil.tools.search import DEFAULT_BASE_URLS, SearchBackendError, monthly_usage, reserve_quota, search_with
 
 router = APIRouter(prefix="/search-providers", tags=["search"])
@@ -113,6 +114,8 @@ def _apply(p: SearchProvider, body: SearchProviderIn) -> None:
     base_url = body.base_url.strip().rstrip("/") or DEFAULT_BASE_URLS.get(body.kind, "")
     if not base_url:
         raise unprocessable(f"{body.kind} 需要填写地址")
+    if p.api_key_enc and not (body.api_key or body.clear_api_key) and other_host(p.base_url, base_url):
+        raise unprocessable("修改地址的域名或协议时，请重新填写 API key")
     p.name = body.name.strip()
     p.kind = body.kind
     p.base_url = base_url

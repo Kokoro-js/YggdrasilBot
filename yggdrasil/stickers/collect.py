@@ -17,18 +17,19 @@ from dataclasses import dataclass
 
 import httpx
 from PIL import Image
-from sqlalchemy import Update, func, select, update
+from sqlalchemy import Update, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yggdrasil.core.log import LOGGER
-from yggdrasil.db.models import Sticker, StickerBlob, StickerUsage
+from yggdrasil.db.models import Sticker, StickerBlob, StickerUsage, TranscriptBlob
 from yggdrasil.db.session import get_session
 from yggdrasil.ingest.writer import IncomingMessage
 from yggdrasil.media import download
 from yggdrasil.qq import client
 from yggdrasil.qq.segments import Segment
 from yggdrasil.tools.errors import ToolError
+from yggdrasil.transcript.notes import blob_id
 
 MAX_BYTES = 5 * 1024 * 1024
 TOO_LARGE = "too_large"
@@ -164,6 +165,8 @@ class Collector:
                 await session.execute(
                     insert(StickerBlob).values(sticker_id=item.sticker_id, data=blob).on_conflict_do_nothing()
                 )
+                # A run may have shown it before it was collected: from now on this is the copy.
+                await session.execute(delete(TranscriptBlob).where(TranscriptBlob.sha256 == blob_id(blob)))
                 await session.execute(
                     _unfetched(item.sticker_id).values(
                         status="untagged",

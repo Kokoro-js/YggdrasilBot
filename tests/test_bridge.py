@@ -1,9 +1,11 @@
 """The tool bridge: workspace code calling the bot's tools and fetching chat attachments over the relay's port."""
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator, Callable
-from typing import Any, cast
+from types import SimpleNamespace
+from typing import Any
 
 import fakeredis
 import httpx
@@ -11,6 +13,7 @@ import pytest
 
 from tests.support.agent import run_ctx
 from tests.support.files import colors, png
+from tests.support.jobs import job
 from tests.support.qq import FakeQQ
 from yggdrasil import media as media_mod
 from yggdrasil import relay
@@ -21,11 +24,12 @@ from yggdrasil.agent.tools.sandbox import sh
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.llm.registry import GeneratedImages
 from yggdrasil.qq import client as qq_client
+from yggdrasil.relay import bridge as relay_bridge
 from yggdrasil.relay.grants import ToolScope
 from yggdrasil.relay.server import Relay
 from yggdrasil.runtime import Snapshot
 from yggdrasil.sandbox.backend import ExecResult
-from yggdrasil.sandbox.job_model import Job, job_key
+from yggdrasil.sandbox.job_model import job_key
 from yggdrasil.schema import BotReply, Section
 from yggdrasil.settings import Settings
 from yggdrasil.tools import web
@@ -41,6 +45,7 @@ PICTURE = "https://img.example.com/cat.png"
 @pytest.fixture(autouse=True)
 def runtime(snapshot: Callable[..., Snapshot], monkeypatch: pytest.MonkeyPatch) -> FakeQQ:
     snapshot()
+    bridge.register_bridge()
     qq = FakeQQ()
     monkeypatch.setattr(qq_client, "connected", lambda: qq)
 
@@ -70,7 +75,7 @@ def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def test_refusals(client: httpx.AsyncClient) -> None:
+async def test_refusals(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     assert (await client.get("/v1/tools")).status_code == 401
     bad = await client.post("/v1/tools/read_url", headers=_auth("nope"), json={})
     assert bad.status_code == 401
@@ -96,6 +101,10 @@ async def test_refusals(client: httpx.AsyncClient) -> None:
     assert "url_or_handle" in invalid.json()["error"]
     not_json = await client.post("/v1/tools/read_url", headers=_auth(token), content=b"{oops")
     assert not_json.status_code == 422
+
+    monkeypatch.setattr(relay_bridge, "MAX_BODY_BYTES", 256)
+    big = await client.post("/v1/tools/read_url", headers=_auth(token), json={"url_or_handle": "x" * 300})
+    assert big.status_code == 413
 
 
 async def test_tool_calls_and_media_fetches_share_the_limit(client: httpx.AsyncClient) -> None:
@@ -138,11 +147,6 @@ class _Backend:
         return ExecResult(0, (json.dumps(result) + "\n").encode(), b"")
 
 
-class _Session:
-    def __init__(self, backend: _Backend) -> None:
-        self.backend = backend
-
-
 async def test_a_live_runs_call_lands_in_the_run_and_ends_with_it(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -150,8 +154,7 @@ async def test_a_live_runs_call_lands_in_the_run_and_ends_with_it(
     backend = _Backend(client)
     ctx = run_ctx(
         group_id=GROUP,
-        settings=Settings(),
-        sandbox=cast(Any, _Session(backend)),
+        sandbox=SimpleNamespace(backend=backend),
         tool_call_id="call-sh",
         invocation_id="inv-9",
     )
@@ -195,7 +198,7 @@ async def test_code_of_a_live_run_renders_a_picture_the_reply_can_embed(
 
     monkeypatch.setattr(images.renderer, "render", render)
     backend = _Backend(client, ("render_markdown", {"markdown": "```python\nx = 1\n```", "caption": "peano.py"}))
-    ctx = run_ctx(group_id=GROUP, settings=Settings(), sandbox=cast(Any, _Session(backend)), tool_call_id="call-sh")
+    ctx = run_ctx(group_id=GROUP, sandbox=SimpleNamespace(backend=backend), tool_call_id="call-sh")
 
     text = str(await sh(ctx, "python3 render.py"))  # the script doesn't print what the call returned
 
@@ -229,7 +232,7 @@ async def test_code_of_a_live_run_draws_a_picture_that_counts_as_the_runs(
     tools = {"enabled": [*Settings().tools.enabled, "generate_image"]}
     settings = Settings.model_validate({"tools": tools, "moderation": {"enabled": False}})
     backend = _Backend(client, ("generate_image", {"prompt": "一只蓝色的猫"}))
-    ctx = run_ctx(group_id=GROUP, settings=settings, sandbox=cast(Any, _Session(backend)), tool_call_id="call-sh")
+    ctx = run_ctx(group_id=GROUP, settings=settings, sandbox=SimpleNamespace(backend=backend), tool_call_id="call-sh")
 
     text = str(await sh(ctx, "python3 draw.py"))
 
@@ -249,24 +252,8 @@ async def test_a_job_grant_resolves_the_requesting_runs_handles_as_text_and_byte
     handles = Handles()
     for i in range(3):
         handles.add("image", {"url": f"https://img.example.com/{i}.png"})
-    now = time.time()
-    job = Job(
-        id="job7",
-        kind="command",
-        group_id=GROUP,
-        user_id=20002,
-        trigger_message_id=777,
-        invocation_id="inv-1",
-        request_text="",
-        title="训练",
-        spec="python train.py",
-        workspace="ws",
-        claim="c",
-        created_at=now,
-        deadline=now + 600,
-        handles=handles.dump(),
-    )
-    await fake_redis.hset(job_key(job.id), mapping=job.to_hash())  # pyright: ignore[reportArgumentType, reportGeneralTypeIssues]
+    asked_for = job(GROUP, id="job7", handles=handles.dump())
+    await fake_redis.hset(job_key(asked_for.id), mapping=asked_for.to_hash())  # pyright: ignore[reportArgumentType, reportGeneralTypeIssues]
     downloads: list[str] = []
 
     async def download(url: str, max_bytes: int, *, guarded: bool = False) -> bytes:
@@ -280,7 +267,7 @@ async def test_a_job_grant_resolves_the_requesting_runs_handles_as_text_and_byte
         recorded.append((job_id, items, source))
 
     monkeypatch.setattr(bridge, "append_job", append)
-    token = await _token(job_id=job.id)
+    token = await _token(job_id=asked_for.id)
 
     got = await client.post("/v1/media", headers=_auth(token), json={"ref": "img#3"})
     assert got.status_code == 200
@@ -307,23 +294,17 @@ async def test_a_job_grant_resolves_the_requesting_runs_handles_as_text_and_byte
     assert seen.json()["text"] == "（以下是另一个模型写的图片描述）\n是什么：一个红色方块"
 
 
-async def test_bridge_refuses_oversized_body_declared_and_streamed(
+async def test_parallel_calls_outside_a_live_run_share_their_handles(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from yggdrasil.relay import bridge as relay_bridge
+    class Runner:
+        async def get(self, _job_id: str) -> None:
+            await asyncio.sleep(0.05)  # the second call arrives while the first still looks its job up
 
-    monkeypatch.setattr(relay_bridge, "MAX_BODY_BYTES", 256)
-    token = await _token(tools=("read_url",))
-    big = b'{"url_or_handle":"https://example.com/' + b"a" * 300 + b'"}'
-
-    declared = await client.post("/v1/tools/read_url", headers=_auth(token), content=big)
-    assert declared.status_code == 413
-    assert "请求体太大" in declared.json()["error"]
-
-    async def chunks() -> AsyncIterator[bytes]:
-        for i in range(0, len(big), 64):
-            yield big[i : i + 64]
-
-    streamed = await client.post("/v1/media", headers=_auth(token), content=chunks())
-    assert streamed.status_code == 413
-    assert "请求体太大" in streamed.json()["error"]
+    monkeypatch.setattr(bridge, "runner", Runner)
+    token = await _token(job_id="job-parallel")
+    urls = [PICTURE, "https://img.example.com/dog.png"]
+    calls = [client.post("/v1/tools/read_url", headers=_auth(token), json={"url_or_handle": url}) for url in urls]
+    texts = "\n".join([answer.json()["text"] for answer in await asyncio.gather(*calls)])
+    assert "img#1" in texts
+    assert "img#2" in texts

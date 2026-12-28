@@ -6,21 +6,15 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import github
-
-
-def _paths(routes: Routes) -> list[str]:
-    return [f"{r.url.host}{r.url.path}" for r in routes.seen]
 
 
 async def test_github_blob_maps_to_raw() -> None:
     routes = Routes({"raw.githubusercontent.com": httpx.Response(200, text="print('hi')\n")})
-    async with routes.client() as client:
-        result = await github.page(client, httpx.URL("https://github.com/o/r/blob/main/src/app.py"))
+    result = await read(github.page, "https://github.com/o/r/blob/main/src/app.py", routes)
     assert [str(r.url) for r in routes.seen] == ["https://raw.githubusercontent.com/o/r/main/src/app.py"]
-    assert isinstance(result, Extracted)
     assert result.text == "print('hi')"
 
 
@@ -51,9 +45,7 @@ async def test_github_tree_lists_the_folder_and_its_readme() -> None:
             "https://raw.example.com/readme": httpx.Response(200, text="Package docs\n"),
         }
     )
-    async with routes.client() as client:
-        result = await github.page(client, httpx.URL("https://github.com/o/r/tree/feature/x/pkg"))
-    assert isinstance(result, Extracted)
+    result = await read(github.page, "https://github.com/o/r/tree/feature/x/pkg", routes)
     assert result.final_url == "https://github.com/o/r/tree/feature/x/pkg"
     assert result.text == (
         "仓库：o/r（feature/x）\n目录：pkg\n\n内容（3 项）：\nsub/\napp.py（2.0 KB）\nREADME.md（9 B）\n\n"
@@ -63,9 +55,8 @@ async def test_github_tree_lists_the_folder_and_its_readme() -> None:
 
 async def test_github_tree_of_a_missing_folder_raises() -> None:
     routes = Routes({"https://api.github.com/repos/o/r/contents/nope": httpx.Response(404, json={})})
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match="没有这个目录"):
-            await github.page(client, httpx.URL("https://github.com/o/r/tree/main/nope"))
+    with pytest.raises(ToolError, match="没有这个目录"):
+        await ask(github.page, "https://github.com/o/r/tree/main/nope", routes)
 
 
 async def test_github_repo_without_readme_lists_the_top_level_files() -> None:
@@ -78,9 +69,7 @@ async def test_github_repo_without_readme_lists_the_top_level_files() -> None:
             "https://api.github.com/repos/o/r/contents": httpx.Response(200, json=files),
         }
     )
-    async with routes.client() as client:
-        result = await github.page(client, httpx.URL("https://github.com/o/r"))
-    assert isinstance(result, Extracted)
+    result = await read(github.page, "https://github.com/o/r", routes)
     assert result.text.endswith("仓库没有 README。根目录（2 项）：\ndocs/\ninstall.sh（688 B）")
 
 
@@ -102,9 +91,7 @@ async def test_github_profile_tab_lists_recently_pushed_repos() -> None:
             "https://api.github.com/users/someone/repos": repos,
         }
     )
-    async with routes.client() as client:
-        result = await github.page(client, httpx.URL("https://github.com/someone?tab=repositories&sort=updated"))
-    assert isinstance(result, Extracted)
+    result = await read(github.page, "https://github.com/someone?tab=repositories&sort=updated", routes)
     assert (result.title, result.final_url) == ("GitHub 用户 someone", "https://github.com/someone")
     assert result.text == (
         "GitHub 用户：someone\n公开仓库 2 · 关注者 7 · 关注 0 · 注册于 2024-07-01\n\n最近推送的仓库：\n"
@@ -124,11 +111,13 @@ async def test_github_org_overview_adds_the_profile_readme() -> None:
             ),
         }
     )
-    async with routes.client() as client:
-        result = await github.page(client, httpx.URL("https://github.com/orgs/acme"))
-    assert isinstance(result, Extracted)
+    result = await read(github.page, "https://github.com/orgs/acme", routes)
     assert result.text.startswith("GitHub 组织：acme（Acme）\n简介：Tools\n网站 https://example.com\n")
     assert result.text.endswith("主页 README：\n\n# Hi from Acme")
+
+
+def comment(login: str, body: str, at: str, role: str = "NONE", **extra: object) -> dict:
+    return {"user": {"login": login}, "author_association": role, "created_at": at, "body": body, **extra}
 
 
 ISSUE = {
@@ -145,19 +134,8 @@ ISSUE = {
     "body": "<!-- Describe the bug -->\r\nIt crashes.\r\n\r\nSteps: run it.",
 }
 ISSUE_COMMENTS = [
-    {
-        "user": {"login": "maint"},
-        "author_association": "MEMBER",
-        "created_at": "2026-10-25T12:00:00Z",
-        "body": "Works for me.",
-    },
-    {
-        "user": {"login": "spammer"},
-        "author_association": "NONE",
-        "created_at": "2026-10-25T13:00:00Z",
-        "body": "buy now",
-        "minimized": {"reason": "spam"},
-    },
+    comment("maint", "Works for me.", "2026-10-25T12:00:00Z", "MEMBER"),
+    comment("spammer", "buy now", "2026-10-25T13:00:00Z", minimized={"reason": "spam"}),
 ]
 
 
@@ -168,9 +146,7 @@ async def test_github_issue_reads_the_thread_from_the_api() -> None:
             "https://api.github.com/repos/o/r/issues/7/comments": httpx.Response(200, json=ISSUE_COMMENTS),
         }
     )
-    async with routes.client() as client:
-        result = await github.page(client, httpx.URL("https://github.com/o/r/issues/7"))
-    assert isinstance(result, Extracted)
+    result = await read(github.page, "https://github.com/o/r/issues/7", routes)
     assert result.title == "Crash on start · Issue #7 · o/r"
     assert result.text == (
         "Issue #7 · 已关闭（不计划处理）\n"
@@ -230,14 +206,7 @@ REVIEWS = [
         "body": "",
     },
 ]
-PULL_COMMENTS = [
-    {
-        "user": {"login": "dev"},
-        "author_association": "MEMBER",
-        "created_at": "2026-10-24T19:00:49Z",
-        "body": "Moved to #12",
-    }
-]
+PULL_COMMENTS = [comment("dev", "Moved to #12", "2026-10-24T19:00:49Z", "MEMBER")]
 
 
 @pytest.mark.parametrize("path", ["pull/9", "issues/9"])
@@ -253,9 +222,7 @@ async def test_github_pull_request_has_state_branches_and_conversation(path: str
             "https://api.github.com/repos/o/r/pulls/9/reviews": httpx.Response(200, json=REVIEWS),
         }
     )
-    async with routes.client() as client:
-        result = await github.page(client, httpx.URL(f"https://github.com/o/r/{path}"))
-    assert isinstance(result, Extracted)
+    result = await read(github.page, f"https://github.com/o/r/{path}", routes)
     assert result.title == "Add provider · PR #9 · o/r"
     assert result.text == (
         "PR #9 · 已关闭，未合并 · 草稿\n"
@@ -267,7 +234,7 @@ async def test_github_pull_request_has_state_branches_and_conversation(path: str
         "【lead（维护者） · 审查：批准 · 2026-10-25 00:00（北京时间）】\n\n"
         "【dev（作者、维护者） · 2026-10-25 03:00（北京时间）】\nMoved to #12"
     )
-    assert "api.github.com/repos/o/r/pulls/9/comments" not in _paths(routes)  # inline review threads stay out
+    assert "/repos/o/r/pulls/9/comments" not in [r.url.path for r in routes.seen]  # inline review threads stay out
 
 
 def test_github_merged_pull_request_state() -> None:
@@ -278,9 +245,8 @@ def test_github_merged_pull_request_state() -> None:
 
 
 async def test_github_pull_link_to_an_issue_number_is_redirected() -> None:
-    async with Routes({"https://api.github.com/repos/o/r/pulls/5": httpx.Response(404, json={})}).client() as client:
-        target = await github.page(client, httpx.URL("https://github.com/o/r/pull/5"))
-    assert target == "https://github.com/o/r/issues/5"
+    routes = Routes({"https://api.github.com/repos/o/r/pulls/5": httpx.Response(404, json={})})
+    assert await ask(github.page, "https://github.com/o/r/pull/5", routes) == "https://github.com/o/r/issues/5"
 
 
 @pytest.mark.parametrize(
@@ -294,5 +260,4 @@ async def test_github_pull_link_to_an_issue_number_is_redirected() -> None:
 )
 async def test_github_rate_limit_falls_back_to_the_generic_path(url: str) -> None:
     limited = httpx.Response(403, json={"message": "API rate limit exceeded"}, headers={"x-ratelimit-remaining": "0"})
-    async with Routes({"api.github.com": limited}).client() as client:
-        assert await github.page(client, httpx.URL(url)) is None
+    assert await ask(github.page, url, Routes({"api.github.com": limited})) is None

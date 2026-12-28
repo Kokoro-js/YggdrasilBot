@@ -15,8 +15,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
-// Mirrors UPSTREAM_PREFIX in yggdrasil/llm/catalog.py: caps reported by the provider's own /models (OpenRouter).
+// Mirror UPSTREAM_PREFIX and MANUAL_PREFIX in yggdrasil/llm/catalog.py: caps reported by the provider's own /models
+// (OpenRouter), and caps typed in by hand.
 const UPSTREAM_PREFIX = "upstream:";
+const MANUAL_PREFIX = "manual:";
 // The combobox renders at most this many models; typing narrows the rest.
 const MAX_SHOWN = 50;
 
@@ -28,8 +30,9 @@ export function capsOf(provider: ProviderOut | undefined, model: string | null |
   return model ? provider?.model_caps[model.trim()] : undefined;
 }
 
-/** Where the capabilities come from: the provider's own model list, or models.dev. */
+/** Where the capabilities come from: typed in by hand, the provider's own model list, or models.dev. */
 export function capsSource(caps: ModelCaps): string {
+  if (caps.catalog_id.startsWith(MANUAL_PREFIX)) return "手动填写";
   return caps.catalog_id.startsWith(UPSTREAM_PREFIX) ? "上游 /models" : "models.dev";
 }
 
@@ -92,6 +95,7 @@ export function CapSummary({
 }
 
 function sourceLine(caps: ModelCaps): string {
+  if (caps.catalog_id.startsWith(MANUAL_PREFIX)) return capsSource(caps);
   const id = caps.catalog_id.startsWith(UPSTREAM_PREFIX) ? caps.catalog_id.slice(UPSTREAM_PREFIX.length) : caps.catalog_id;
   return `${capsSource(caps)}: ${id}`;
 }

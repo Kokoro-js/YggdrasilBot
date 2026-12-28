@@ -1,19 +1,33 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ListIcon, PencilIcon, PlusIcon, RefreshCwIcon, ServerIcon, ZapIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  EqualIcon,
+  ListIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ServerIcon,
+  SlidersHorizontalIcon,
+  XIcon,
+  ZapIcon,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   createProviderMutation,
   deleteProviderMutation,
+  getModelTwinsOptions,
   getProviderBalanceQueryKey,
   listProvidersOptions,
   refreshProviderModelsMutation,
+  setModelTwinsMutation,
   setProviderAliasesMutation,
+  setProviderManualCapsMutation,
   testProviderMutation,
   updateProviderMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { getProviderBalance } from "@/client/sdk.gen";
-import type { ProviderIn, ProviderOut, ProviderProbe } from "@/client/types.gen";
+import type { ManualCaps, ProviderIn, ProviderOut, ProviderProbe, Twin } from "@/client/types.gen";
 import { BALANCE_QUERY, BalanceView, balanceResult } from "@/components/balance";
 import { CapSummary } from "@/components/model-caps";
 import {
@@ -23,7 +37,7 @@ import {
   Field,
   FormDialog,
   Hint,
-  JsonEditor,
+  JsonObjectEditor,
   OptionSelect,
   PageHeader,
   PendingButton,
@@ -31,11 +45,13 @@ import {
 } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { queryClient } from "@/lib/api";
-import { fmtTime, isPlainObject } from "@/lib/format";
+import { fmtTime } from "@/lib/format";
 
 function probeToast(p: ProviderProbe) {
   if (p.ok) toast.success("连通", { description: `耗时 ${p.latency_ms}ms，${p.model_count ?? 0} 个模型` });
@@ -47,6 +63,8 @@ export function ProvidersPage() {
   const [editing, setEditing] = useState<ProviderOut | "new" | null>(null);
   const [modelsOf, setModelsOf] = useState<number | null>(null);
   const modelsProvider = providers.data?.find((p) => p.id === modelsOf);
+  const twins = useQuery(getModelTwinsOptions());
+  const [twinsOpen, setTwinsOpen] = useState(false);
   const test = useMutation({ ...testProviderMutation(), meta: { readOnly: true }, onSuccess: probeToast });
   const refresh = useMutation({ ...refreshProviderModelsMutation(),
       onSuccess: (r) => {
@@ -68,7 +86,14 @@ export function ProvidersPage() {
       <PageHeader
         title="Providers"
         description="OpenAI 兼容的接口（new-api、TEI、llama.cpp…）。API key 加密存储，只显示末四位。"
-        actions={addButton}
+        actions={
+          <>
+            <Button variant="outline" disabled={!twins.data} onClick={() => setTwinsOpen(true)}>
+              <EqualIcon data-icon="inline-start" /> 等同模型
+            </Button>
+            {addButton}
+          </>
+        }
       />
       <QueryState isLoading={providers.isLoading} error={providers.error} />
       {providers.data?.length === 0 && (
@@ -161,6 +186,7 @@ export function ProvidersPage() {
       )}
       {editing && <ProviderDialog provider={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       {modelsProvider && <ModelsDialog provider={modelsProvider} onClose={() => setModelsOf(null)} />}
+      {twinsOpen && twins.data && <TwinsDialog twins={twins.data.twins} onClose={() => setTwinsOpen(false)} />}
     </div>
   );
 }
@@ -257,11 +283,11 @@ function ProviderDialog({ provider, onClose }: { provider: ProviderOut | null; o
         }
       />
       <Field label="额外请求头" hint='JSON 对象，例如 {"X-Foo": "bar"}'>
-        <JsonEditor
+        <JsonObjectEditor
           rows={3}
           value={form.headers}
           onValidityChange={setHeadersValid}
-          onChange={(v) => isPlainObject(v) && setForm({ ...form, headers: v as Record<string, string> })}
+          onChange={(v) => setForm({ ...form, headers: v as Record<string, string> })}
         />
       </Field>
       <Field label="启用" orientation="horizontal">
@@ -293,14 +319,184 @@ function modelsHint(p: ProviderOut): string {
   return `${p.models.slice(0, HINT_EXAMPLES).join("\n")}${more}\n\n更新于 ${fmtTime(p.models_fetched_at)}`;
 }
 
-/** Per-model capabilities (models.dev or the provider's own /models) and aliases for ids the automatic match misses. */
+/** Models the capability catalog leaves out, each by the listed model it goes by; one list for every provider. */
+function TwinsDialog({ twins, onClose }: { twins: Twin[]; onClose: () => void }) {
+  const [rows, setRows] = useState<Twin[]>(twins);
+  const save = useMutation({
+    ...setModelTwinsMutation(),
+    onSuccess: (r) => {
+      if (r.catalog_error) toast.warning(`已保存，但${r.catalog_error}；各 provider 下次拉取模型时才会按新的算`);
+      else toast.success("已保存，所有 provider 的模型能力已按新的重新计算");
+      onClose();
+    },
+  });
+  const edit = (i: number, patch: Partial<Twin>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="等同模型"
+      description="models.dev 还没收录的模型，按一个已收录的模型算能力，对所有 provider 生效。左边填模型名里的一段，右边填已收录的模型名里对应的那一段：单个模型写 claude-opus-5-6 → claude-opus-5-5，整个系列写 claude-mythos- → claude-fable-。models.dev 收录之后自动改用它自己的条目。"
+      onSubmit={() => save.mutate({ body: { twins: rows } })}
+      pending={save.isPending}
+      submitDisabled={rows.some((r) => !r.model.trim() || !r.same_as.trim())}
+      className="sm:max-w-2xl"
+    >
+      {rows.map((r, i) => (
+        <div key={i} className="flex items-center gap-2">
+          <Input
+            aria-label={`第 ${i + 1} 条：没收录的模型`}
+            placeholder="claude-opus-5-6"
+            className="font-mono text-xs"
+            value={r.model}
+            onChange={(e) => edit(i, { model: e.target.value })}
+          />
+          <ArrowRightIcon className="size-4 shrink-0 text-muted-foreground" />
+          <Input
+            aria-label={`第 ${i + 1} 条：按哪个模型算`}
+            placeholder="claude-opus-5-5"
+            className="font-mono text-xs"
+            value={r.same_as}
+            onChange={(e) => edit(i, { same_as: e.target.value })}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`删除第 ${i + 1} 条`}
+            onClick={() => setRows(rows.filter((_, j) => j !== i))}
+          >
+            <XIcon />
+          </Button>
+        </div>
+      ))}
+      {!rows.length && <p className="text-sm text-muted-foreground">没有等同模型：只按 models.dev 自己的条目匹配。</p>}
+      <Button
+        type="button"
+        variant="outline"
+        className="w-fit"
+        onClick={() => setRows([...rows, { model: "", same_as: "" }])}
+      >
+        <PlusIcon data-icon="inline-start" /> 添加一条
+      </Button>
+    </FormDialog>
+  );
+}
+
+const CAP_FLAGS = [
+  ["vision", "看图"],
+  ["pdf", "PDF"],
+  ["tools", "工具"],
+  ["reasoning", "推理"],
+  ["image_output", "出图"],
+] as const;
+
+/** What the editor opens with: the model's capabilities as they stand (typed in or matched), or nothing ticked. */
+function startingCaps(provider: ProviderOut, model: string): ManualCaps {
+  const c = provider.model_caps[model];
+  return {
+    vision: !!c?.vision,
+    pdf: !!c?.pdf,
+    tools: !!c?.tools,
+    reasoning: !!c?.reasoning,
+    image_output: !!c?.image_output,
+    context: c?.context ?? null,
+    output: c?.output ?? null,
+  };
+}
+
+function tokens(e: { target: HTMLInputElement }): number | null {
+  const n = e.target.valueAsNumber;
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : null;
+}
+
+/** Type in one model's capabilities (they win over its alias and both catalogs), or go back to the automatic match. */
+function ManualCapsButton({ provider, model }: { provider: ProviderOut; model: string }) {
+  const typed = model in provider.manual_caps;
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState<ManualCaps>(() => startingCaps(provider, model));
+  const save = useMutation({
+    ...setProviderManualCapsMutation(),
+    onSuccess: (r, vars) => {
+      setOpen(false);
+      if (r.catalog_error) toast.warning(r.catalog_error);
+      else toast.success(vars.body.caps ? "已保存手动填写的能力" : "已恢复自动匹配");
+    },
+  });
+  const put = (caps: ManualCaps | null) => save.mutate({ path: { provider_id: provider.id }, body: { model, caps } });
+  return (
+    <Popover
+      // Modal so it works inside FormDialog, like the model picker.
+      modal
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) setForm(startingCaps(provider, model));
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button type="button" size="sm" variant={typed ? "secondary" : "ghost"} aria-label={`手动填写 ${model} 的能力`}>
+          <SlidersHorizontalIcon data-icon="inline-start" /> {typed ? "已手填" : "手填"}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="grid w-80 gap-3">
+        <p className="text-xs text-muted-foreground">
+          保存后这个模型只按这里填的算，不再看别名、等同模型和 models.dev，直到恢复自动。
+        </p>
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
+          {CAP_FLAGS.map(([key, label]) => (
+            <label key={key} className="flex items-center gap-1.5 text-sm">
+              <Checkbox checked={!!form[key]} onCheckedChange={(c) => setForm({ ...form, [key]: c === true })} />
+              {label}
+            </label>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="上下文（token）">
+            <Input
+              type="number"
+              min={1}
+              placeholder="未知"
+              value={form.context ?? ""}
+              onChange={(e) => setForm({ ...form, context: tokens(e) })}
+            />
+          </Field>
+          <Field label="最大输出（token）">
+            <Input
+              type="number"
+              min={1}
+              placeholder="未知"
+              value={form.output ?? ""}
+              onChange={(e) => setForm({ ...form, output: tokens(e) })}
+            />
+          </Field>
+        </div>
+        <div className="flex justify-end gap-2">
+          {typed && (
+            <Button type="button" size="sm" variant="outline" disabled={save.isPending} onClick={() => put(null)}>
+              恢复自动
+            </Button>
+          )}
+          <PendingButton type="button" size="sm" pending={save.isPending} onClick={() => put(form)}>
+            保存
+          </PendingButton>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * Per-model capabilities (typed in, or from models.dev or the provider's own /models) and aliases for ids the
+ * automatic match misses.
+ */
 function ModelsDialog({ provider, onClose }: { provider: ProviderOut; onClose: () => void }) {
   const [aliases, setAliases] = useState<Record<string, string>>(provider.model_aliases);
   const [extra, setExtra] = useState("");
   const [search, setSearch] = useState("");
   const ids = useMemo(
-    () => [...new Set([...provider.models, ...Object.keys(aliases)])].sort(),
-    [provider.models, aliases],
+    () => [...new Set([...provider.models, ...Object.keys(aliases), ...Object.keys(provider.manual_caps)])].sort(),
+    [provider.models, aliases, provider.manual_caps],
   );
   const query = search.trim().toLowerCase();
   // By id only: matching the aliases would drop a row while its alias is being edited.
@@ -326,7 +522,7 @@ function ModelsDialog({ provider, onClose }: { provider: ProviderOut; onClose: (
       open
       onOpenChange={(o) => !o && onClose()}
       title={`${provider.name} 的模型能力`}
-      description="能力信息来自 models.dev，模型名去掉网关前缀后自动匹配（cvp/claude-sonnet-5-5 按 claude-sonnet-5-5 匹配）；OpenRouter 这类在 /models 里自带能力的 provider 直接用上游信息。匹配不上或匹配错了，就填别名（优先于两者），例如 anthropic/claude-sonnet-5-5。"
+      description="能力信息来自 models.dev，模型名去掉网关前缀后自动匹配（cvp/claude-sonnet-5-5 按 claude-sonnet-5-5 匹配）；OpenRouter 这类在 /models 里自带能力的 provider 直接用上游信息。匹配不上或匹配错了，就填别名（优先于两者），例如 anthropic/claude-sonnet-5-5。models.dev 还没收录的模型，在 Providers 页的「等同模型」里指定按哪个模型算，或者在这里逐项手填（手填的优先于其他所有来源，保存即生效）。"
       onSubmit={() => save.mutate({ path: { provider_id: provider.id }, body: { aliases } })}
       pending={save.isPending}
       submitLabel="保存别名"
@@ -352,6 +548,7 @@ function ModelsDialog({ provider, onClose }: { provider: ProviderOut; onClose: (
               <TableHead>模型</TableHead>
               <TableHead>能力</TableHead>
               <TableHead className="w-64">别名（models.dev id）</TableHead>
+              <TableHead className="w-24">手动</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -370,11 +567,14 @@ function ModelsDialog({ provider, onClose }: { provider: ProviderOut; onClose: (
                     onChange={(e) => setAliases({ ...aliases, [m]: e.target.value })}
                   />
                 </TableCell>
+                <TableCell>
+                  <ManualCapsButton provider={provider} model={m} />
+                </TableCell>
               </TableRow>
             ))}
             {!rows.length && (
               <TableRow>
-                <TableCell colSpan={3} className="text-center text-muted-foreground">
+                <TableCell colSpan={4} className="text-center text-muted-foreground">
                   没有匹配「{search.trim()}」的模型
                 </TableCell>
               </TableRow>

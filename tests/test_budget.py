@@ -1,86 +1,64 @@
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import UsageLimits
 
+from tests.support.run import Script, answer
 from yggdrasil.agent.budget import SPENT, ToolBudget
+from yggdrasil.pipeline.reply import budget_for, usage_limits_for
 from yggdrasil.schema import BotReply
+from yggdrasil.settings import Settings
 
-ANSWER = ToolCallPart("final_result", {"mode": "forward", "title": "答", "sections": [{"content": "根据已读内容"}]})
+
+def _reads(n: int) -> list[ToolCallPart]:
+    return [ToolCallPart("read_url", {"url": "https://example.com"}) for _ in range(n)]
 
 
-class _Run:
-    """A model that reads ``calls_per_step`` pages per request while function tools are offered; ``heeds`` makes it
-    answer as soon as a call comes back unrun."""
+async def _run(budget: ToolBudget, script: Script) -> int:
+    """How many pages a run of ``script`` within ``budget`` read; its last turn has to be an answer."""
+    agent = Agent(FunctionModel(script), output_type=BotReply, capabilities=[budget])
+    reads = 0
 
-    def __init__(self, budget: ToolBudget, calls_per_step: int, *, heeds: bool) -> None:
-        self.budget, self.calls_per_step, self.heeds = budget, calls_per_step, heeds
-        self.offered: list[list[str]] = []
-        self.results: list[list[str]] = []  # the tool results each request carried
-        self.reads = 0
+    @agent.tool_plain
+    async def read_url(url: str) -> str:  # pyright: ignore[reportUnusedParameter]
+        nonlocal reads
+        reads += 1
+        return "正文"
 
-    def respond(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        self.offered.append([t.name for t in info.function_tools])
-        last = messages[-1]
-        parts = last.parts if isinstance(last, ModelRequest) else []
-        results = [str(p.content) for p in parts if isinstance(p, ToolReturnPart)]
-        if results:
-            self.results.append(results)
-        if not info.function_tools or (self.heeds and SPENT in results):
-            return ModelResponse(parts=[ANSWER])
-        step = len(self.offered)
-        calls = [
-            ToolCallPart("read_url", {"url": f"https://example.com/{step}/{i}"}) for i in range(self.calls_per_step)
-        ]
-        return ModelResponse(parts=calls)
-
-    async def run(self) -> BotReply:
-        agent = Agent(FunctionModel(self.respond), output_type=BotReply, capabilities=[self.budget])
-
-        @agent.tool_plain
-        async def read_url(url: str) -> str:  # pyright: ignore[reportUnusedParameter]
-            self.reads += 1
-            return "正文"
-
-        result = await agent.run("问题", usage_limits=UsageLimits(request_limit=self.budget.requests))
-        return result.output
+    await agent.run("问题", usage_limits=UsageLimits(request_limit=budget.requests))
+    return reads
 
 
 async def test_a_parallel_batch_past_the_budget_runs_only_the_calls_within_it() -> None:
-    run = _Run(ToolBudget(requests=12, tool_calls=3), 2, heeds=True)
-
-    reply = await run.run()
-
-    assert reply.sections[0].content == "根据已读内容"
-    assert run.reads == 3
-    assert run.results == [["正文", "正文"], ["正文", SPENT]]
+    script = Script(_reads(2), _reads(2), answer())
+    assert await _run(ToolBudget(requests=12, tool_calls=3), script) == 3
+    assert [script.returned(1), script.returned(2)] == [["正文", "正文"], ["正文", SPENT]]
 
 
 async def test_a_model_that_keeps_calling_still_answers_in_the_last_request() -> None:
-    run = _Run(ToolBudget(requests=4, tool_calls=3), 2, heeds=False)
-
-    reply = await run.run()
-
-    assert reply.sections[0].content == "根据已读内容"
-    assert run.reads == 3
-    assert run.results[-1] == [SPENT, SPENT]
-    assert run.offered == [["read_url"]] * 3 + [[]]
+    script = Script(_reads(2), _reads(2), _reads(2), answer())
+    assert await _run(ToolBudget(requests=4, tool_calls=3), script) == 3
+    assert script.returned(3) == [SPENT, SPENT]
+    assert [list(tools) for tools in script.tools] == [["read_url"]] * 3 + [[]]
 
 
 async def test_calls_feeding_the_last_request_are_not_run_although_calls_are_left() -> None:
-    run = _Run(ToolBudget(requests=3, tool_calls=16), 1, heeds=False)
-
-    reply = await run.run()
-
-    assert reply.sections[0].content == "根据已读内容"
-    assert run.reads == 1
-    assert run.results == [["正文"], [SPENT]]
-    assert run.offered == [["read_url"], ["read_url"], []]
+    script = Script(_reads(1), _reads(1), answer())
+    assert await _run(ToolBudget(requests=3, tool_calls=16), script) == 1
+    assert [script.returned(1), script.returned(2)] == [["正文"], [SPENT]]
+    assert [list(tools) for tools in script.tools] == [["read_url"], ["read_url"], []]
 
 
 async def test_each_run_gets_a_fresh_count() -> None:
     budget = ToolBudget(requests=12, tool_calls=3)
     for _ in range(2):
-        run = _Run(budget, 2, heeds=True)
-        await run.run()
-        assert run.reads == 3
+        assert await _run(budget, Script(_reads(2), _reads(2), answer())) == 3
+
+
+def test_the_limits_of_a_route_stand_in_for_the_settings() -> None:
+    cfg, limits = Settings(), {"request_limit": 25, "tool_calls_limit": 30, "total_tokens_limit": 90000}
+    own, budget = (budget_for(cfg, has_sandbox=False, route_limits=route) for route in ({}, limits))
+    assert (own.requests, own.tool_calls) == (cfg.tools.request_limit, cfg.tools.tool_calls_limit)
+    assert (budget.requests, budget.tool_calls) == (25, 30)
+    assert usage_limits_for(own, {}).total_tokens_limit is None
+    assert usage_limits_for(budget, limits) == UsageLimits(request_limit=25, total_tokens_limit=90000)

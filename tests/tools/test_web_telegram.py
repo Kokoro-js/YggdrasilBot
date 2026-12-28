@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import telegram
 
 TME_POST = """<html><body><div class="tgme_widget_message">
@@ -35,9 +35,7 @@ def test_telegram_embed_error_and_empty_pages() -> None:
 
 async def test_telegram_adapter_fetches_embed_for_post_links_only() -> None:
     routes = Routes({"t.me": httpx.Response(200, html=TME_POST)})
-    async with routes.client() as client:
-        result = await telegram.post(client, httpx.URL("https://t.me/s/chan/7"))
-        assert await telegram.post(client, httpx.URL("https://t.me/chan")) is None
+    result = await read(telegram.post, "https://t.me/s/chan/7", routes)
+    assert await ask(telegram.post, "https://t.me/chan", routes) is None
     assert [str(r.url) for r in routes.seen] == ["https://t.me/chan/7?embed=1&mode=tme"]
-    assert isinstance(result, Extracted)
     assert result.final_url == "https://t.me/chan/7"

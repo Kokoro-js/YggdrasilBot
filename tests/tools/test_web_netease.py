@@ -5,8 +5,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import netease
 
 DETAIL = "https://music.163.com/api/song/detail/"
@@ -36,9 +36,7 @@ def song_routes(lyric: httpx.Response, detail: dict | None = None) -> Routes:
 
 async def test_netease_song_facts_and_lyrics_with_translation() -> None:
     routes = song_routes(httpx.Response(200, json=LYRICS))
-    async with routes.client() as client:
-        result = await netease.page(client, httpx.URL("https://music.163.com/song?id=1001&userid=42"))
-    assert isinstance(result, Extracted)
+    result = await read(netease.page, "https://music.163.com/song?id=1001&userid=42", routes)
     assert (result.final_url, result.title, result.via) == (
         "https://music.163.com/song?id=1001",
         "夜行列车 - 示例乐队 / 客串歌手",
@@ -62,65 +60,57 @@ async def test_netease_song_facts_and_lyrics_with_translation() -> None:
 
 async def test_netease_instrumental_says_so() -> None:
     pure = {"pureMusic": True, "lrc": {"lyric": ""}, "code": 200}
-    async with song_routes(httpx.Response(200, json=pure)).client() as client:
-        result = await netease.page(client, httpx.URL("https://music.163.com/song?id=1001"))
-    assert isinstance(result, Extracted)
+    result = await read(netease.page, "https://music.163.com/song?id=1001", song_routes(httpx.Response(200, json=pure)))
     assert result.text.endswith("\n\n纯音乐，没有歌词。")
 
 
 async def test_netease_failed_lyrics_keep_the_facts() -> None:
-    async with song_routes(httpx.Response(503)).client() as client:
-        result = await netease.page(client, httpx.URL("https://music.163.com/song?id=1001"))
-    assert isinstance(result, Extracted)
+    result = await read(netease.page, "https://music.163.com/song?id=1001", song_routes(httpx.Response(503)))
     assert "专辑《示例专辑》" in result.text
     assert result.text.endswith("（歌词没能读到）")
 
 
 async def test_netease_missing_song_is_an_error() -> None:
-    missing = {"songs": [], "code": 200}
-    async with song_routes(httpx.Response(200, json={"code": 200}), missing).client() as client:
-        with pytest.raises(ToolError, match="没有这首歌"):
-            await netease.page(client, httpx.URL("https://music.163.com/song?id=999999999"))
+    routes = song_routes(httpx.Response(200, json={"code": 200}), {"songs": [], "code": 200})
+    with pytest.raises(ToolError, match="没有这首歌"):
+        await ask(netease.page, "https://music.163.com/song?id=999999999", routes)
 
 
 async def test_netease_matches_song_album_and_playlist_urls_only() -> None:
     routes = song_routes(httpx.Response(200, json=LYRICS))
-    async with routes.client() as client:
-        for link in (
-            "https://music.163.com/song?id=1001",
-            "https://music.163.com/m/song?id=1001&userid=42",
-            "https://y.music.163.com/m/song?id=1001",
-            "https://music.163.com/song/1001/",
-            "http://music.163.com/song/media/outer/url?id=1001.mp3",
-        ):
-            routes.seen.clear()
-            assert isinstance(await netease.page(client, httpx.URL(link)), Extracted), link
-            assert routes.seen[0].url.params["ids"] == "[1001]", link
+    for link in (
+        "https://music.163.com/song?id=1001",
+        "https://music.163.com/m/song?id=1001&userid=42",
+        "https://y.music.163.com/m/song?id=1001",
+        "https://music.163.com/song/1001/",
+        "http://music.163.com/song/media/outer/url?id=1001.mp3",
+    ):
         routes.seen.clear()
-        for link in (
-            "https://music.163.com/",
-            "https://music.163.com/song",
-            "https://music.163.com/song?id=abc",
-            "https://music.163.com/artist?id=1001",
-            "https://music.163.com/user/home?id=1001",
-            "https://music.163.com/song/1001/comments",
-            "https://163cn.tv/",
-        ):
-            assert await netease.page(client, httpx.URL(link)) is None, link
+        await read(netease.page, link, routes)
+        assert routes.seen[0].url.params["ids"] == "[1001]", link
+    routes.seen.clear()
+    for link in (
+        "https://music.163.com/",
+        "https://music.163.com/song",
+        "https://music.163.com/song?id=abc",
+        "https://music.163.com/artist?id=1001",
+        "https://music.163.com/user/home?id=1001",
+        "https://music.163.com/song/1001/comments",
+        "https://163cn.tv/",
+    ):
+        assert await ask(netease.page, link, routes) is None, link
     assert routes.seen == []
 
 
 async def test_netease_short_link_gives_its_target() -> None:
     target = "https://y.music.163.com/m/song?id=1001&userid=42"
     routes = Routes({"https://163cn.tv/AbCd12": httpx.Response(302, headers={"location": target})})
-    async with routes.client() as client:
-        assert await netease.page(client, httpx.URL("https://163cn.tv/AbCd12")) == target
+    assert await ask(netease.page, "https://163cn.tv/AbCd12", routes) == target
     routes = Routes(
         {"https://163cn.tv/Zz99Zz": httpx.Response(302, headers={"location": "https://music.163.com/#404"})}
     )
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match="短链接无效"):
-            await netease.page(client, httpx.URL("https://163cn.tv/Zz99Zz"))
+    with pytest.raises(ToolError, match="短链接无效"):
+        await ask(netease.page, "https://163cn.tv/Zz99Zz", routes)
 
 
 async def test_netease_album_lists_its_tracks() -> None:
@@ -145,11 +135,9 @@ async def test_netease_album_lists_its_tracks() -> None:
             "https://music.163.com/api/v1/album/78": httpx.Response(200, json={"resourceState": False, "code": 404}),
         }
     )
-    async with routes.client() as client:
-        result = await netease.page(client, httpx.URL("https://music.163.com/album?id=77"))
-        with pytest.raises(ToolError, match="没有这张专辑"):
-            await netease.page(client, httpx.URL("https://music.163.com/m/album?id=78"))
-    assert isinstance(result, Extracted)
+    result = await read(netease.page, "https://music.163.com/album?id=77", routes)
+    with pytest.raises(ToolError, match="没有这张专辑"):
+        await ask(netease.page, "https://music.163.com/m/album?id=78", routes)
     assert (result.final_url, result.title) == ("https://music.163.com/album?id=77", "示例专辑 - 示例乐队")
     assert result.text.splitlines()[1:] == [
         "歌手 示例乐队 · 发行于 2016-08-06 · 唱片公司 示例唱片",
@@ -182,9 +170,7 @@ async def test_netease_playlist_fills_tracks_a_visitor_gets_as_ids() -> None:
             DETAIL: httpx.Response(200, json={"songs": list(reversed(songs)), "code": 200}),
         }
     )
-    async with routes.client() as client:
-        result = await netease.page(client, httpx.URL("https://music.163.com/playlist?id=555"))
-    assert isinstance(result, Extracted)
+    result = await read(netease.page, "https://music.163.com/playlist?id=555", routes)
     lines = result.text.splitlines()
     assert lines[:2] == ["通勤歌单（歌单）", "创建者 听歌的人 · 播放 5.2万 次"]
     assert "曲目（共 120 首，这里列出前 50 首）：" in lines
@@ -193,7 +179,6 @@ async def test_netease_playlist_fills_tracks_a_visitor_gets_as_ids() -> None:
     assert playlist_request.url.params["id"] == "555"
     assert detail_request.url.params["ids"] == "[" + ",".join(str(2000 + n) for n in range(50)) + "]"
 
-    gone = {"code": 404, "message": "歌单不存在"}
-    async with Routes({PLAYLIST: httpx.Response(200, json=gone)}).client() as client:
-        with pytest.raises(ToolError, match="没有这个歌单"):
-            await netease.page(client, httpx.URL("https://music.163.com/playlist?id=556"))
+    gone = Routes({PLAYLIST: httpx.Response(200, json={"code": 404, "message": "歌单不存在"})})
+    with pytest.raises(ToolError, match="没有这个歌单"):
+        await ask(netease.page, "https://music.163.com/playlist?id=556", gone)

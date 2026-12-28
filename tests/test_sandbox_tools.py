@@ -1,27 +1,27 @@
 import asyncio
 import json
-import posixpath
-from collections.abc import Sequence
 from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
-from pydantic_ai import Agent, BinaryContent, RunContext, ToolReturn
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.workspaces.protocol import FileEntry
+from pydantic_ai import Agent, BinaryContent, RunContext, Tool, ToolReturn
+from pydantic_ai.messages import ModelRequest, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import FunctionModel
 
+from tests.sandbox.helpers import ENDPOINT, MemorySandboxd
 from tests.support.agent import run_ctx
 from tests.support.files import colors, png
+from tests.support.run import Script
 from yggdrasil.agent.deps import Deps
 from yggdrasil.agent.tools import sandbox as sandbox_tools
 from yggdrasil.agent.tools import suite_enabled, tool_names, tools_for
+from yggdrasil.agent.tools.base import ToolFailures
 from yggdrasil.agent.tools.images import reply_images
 from yggdrasil.agent.tools.sandbox import format_py, format_sh, open_workspace, py, sandbox_put, sh
 from yggdrasil.media import safe_name
 from yggdrasil.moderation.image import parse_answer
-from yggdrasil.sandbox import SandboxError
-from yggdrasil.sandbox.backend import ExecResult
+from yggdrasil.sandbox import SandboxError, SandboxToolError
+from yggdrasil.sandbox.backend import Attachment, ExecResult, SandboxdWorkspace, StaticResolver
 from yggdrasil.sandbox.state import Link
 from yggdrasil.schema import BotReply, Section
 from yggdrasil.settings import Settings, ToolSettings
@@ -358,60 +358,16 @@ async def test_py_without_vision_describes_images_and_forgets_a_dead_kernel(monk
 # --- harness file tools -------------------------------------------------------------
 
 
-class MemoryWorkspace:
-    """A workspace of files held in memory (pydantic-ai's ``SupportsFilesystem``, no commands). Its local-disk
-    backend only runs on POSIX, and these tests run on Windows too."""
-
-    ref = None
-
-    def __init__(self, files: dict[str, bytes]) -> None:
-        self.files = {f"/w/{name}": data for name, data in files.items()}
-
-    async def working_dir(self) -> str:
-        return "/w"
-
-    async def read_bytes(self, path: str) -> bytes:
-        if path not in self.files:
-            raise FileNotFoundError(path)
-        return self.files[path]
-
-    async def write_bytes(self, path: str, data: bytes) -> None:
-        self.files[path] = data
-
-    async def stat(self, path: str) -> FileEntry:
-        if path in self.files:
-            return FileEntry(name=posixpath.basename(path), path=path, is_dir=False, size=len(self.files[path]))
-        if not await self.exists(path):
-            raise FileNotFoundError(path)
-        return FileEntry(name=posixpath.basename(path), path=path, is_dir=True, size=None)
-
-    async def list_dir(self, path: str) -> Sequence[FileEntry]:
-        return [await self.stat(p) for p in self.files if posixpath.dirname(p) == path]
-
-    async def make_dir(self, path: str) -> None:
-        return None  # directories exist as soon as a file is under them
-
-    async def remove(self, path: str) -> None:
-        del self.files[path]
-
-    async def exists(self, path: str) -> bool:
-        return path in self.files or any(p.startswith(path.rstrip("/") + "/") for p in self.files)
-
-
-async def test_ws_file_tools_read_and_edit_next_to_the_bots_own_read_file():
-    workspace = MemoryWorkspace({"a.txt": b"one\ntwo\n"})
-    results: list[str] = []
-
-    def script(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-        last = messages[-1]
-        results.extend(str(p.content) for p in last.parts if isinstance(p, ToolReturnPart))
-        steps = [
-            ToolCallPart("ws_read_file", {"path": "a.txt"}),
-            ToolCallPart("ws_edit_file", {"path": "a.txt", "old_text": "two", "new_text": "2"}),
-            TextPart("done"),
-        ]
-        return ModelResponse(parts=[steps[len(results)]])
-
+async def test_ws_file_tools_read_and_edit_next_to_the_bots_own_read_file(monkeypatch: pytest.MonkeyPatch):
+    pods = MemorySandboxd()
+    pods.install(monkeypatch)
+    pods.files["ws"]["/workspace/a.txt"] = b"one\ntwo\n"
+    workspace = SandboxdWorkspace(resolver=StaticResolver(ENDPOINT, "ws"), token="t")
+    script = Script(
+        ToolCallPart("ws_read_file", {"path": "a.txt"}),
+        ToolCallPart("ws_edit_file", {"path": "a.txt", "old_text": "two", "new_text": "2"}),
+        TextPart("done"),
+    )
     agent = Agent(
         FunctionModel(script),
         deps_type=Deps,
@@ -421,10 +377,43 @@ async def test_ws_file_tools_read_and_edit_next_to_the_bots_own_read_file():
     deps = run_ctx().deps
     await agent.run("看一下", deps=deps, workspace=workspace)
 
-    assert "1\tone" in results[0]
-    assert results[1].startswith("Edited a.txt")
-    assert workspace.files["/w/a.txt"] == b"one\n2\n"
+    assert "1\tone" in script.returned(1)[0]
+    assert script.returned(2)[0].startswith("Edited a.txt")
+    assert pods.files["ws"]["/workspace/a.txt"] == b"one\n2\n"
     assert deps.tool_counts == {"ws_read_file": 1, "ws_edit_file": 1}
+
+
+async def test_a_tool_that_raises_fails_its_call_and_the_run_goes_on():
+    # Prod, 2026-12-22: ``ws_read_file`` before a workspace was chosen. The harness reports a workspace's refusal as
+    # a failed call only once it knows the working directory; this one came while it asked for it, and ended the run
+    # with the message that told the model what to do next.
+    class Unchosen(StaticResolver):
+        async def acquire(self, ref: Any, on_ref: Any) -> Attachment:
+            raise SandboxToolError("还没有选工作区，先用 open_workspace")
+
+    async def lookup(_ctx: RunContext[Deps], word: str) -> str:  # a tool written without ``chat_tool``
+        raise RuntimeError(f"{word} 查不了")
+
+    script = Script(
+        ToolCallPart("ws_read_file", {"path": "a.txt"}, tool_call_id="read"),
+        ToolCallPart("lookup", {"word": "协程"}, tool_call_id="lookup"),
+        TextPart("done"),
+    )
+    agent = Agent(
+        FunctionModel(script),
+        deps_type=Deps,
+        tools=[Tool(lookup, takes_ctx=True)],
+        capabilities=[ToolFailures(), *sandbox_tools.capabilities()],
+    )
+    deps = run_ctx().deps
+    run = await agent.run(
+        "看一下", deps=deps, workspace=SandboxdWorkspace(resolver=Unchosen(ENDPOINT, "ws"), token="t")
+    )
+
+    assert run.output == "done"
+    assert script.returned(1) == ["[工具错误] 还没有选工作区，先用 open_workspace"]
+    assert script.returned(2) == ["[工具错误] RuntimeError: 协程 查不了"]
+    assert deps.notes.errors == {"read", "lookup"}  # both read as failed calls in the record
 
 
 # --- how to work in the workspace ---------------------------------------------------

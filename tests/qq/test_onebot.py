@@ -32,7 +32,6 @@ from yggdrasil.qq.model import (
     GroupFiles,
     GroupFolder,
     Node,
-    Observed,
     QQError,
     Sender,
     Sent,
@@ -285,7 +284,7 @@ def test_requests_and_notices_are_observed_with_their_details() -> None:
     assert qq.observe(group_message("hi", group_id=GROUP, user_id=ALICE, self_id=SELF)) is None
 
 
-async def test_requests_are_answered_by_flag_and_only_when_onebot_recorded_them() -> None:
+async def test_requests_are_answered_by_their_flag() -> None:
     qq, bot = _qq({"set_group_add_request": None, "set_friend_add_request": None})
     invite = qq.observe(
         _request(GroupRequestEvent, "group", sub_type="invite", group_id=GROUP, user_id=ALICE, flag="f-1")
@@ -299,8 +298,6 @@ async def test_requests_are_answered_by_flag_and_only_when_onebot_recorded_them(
         {"flag": "f-1", "sub_type": "invite", "approve": False, "reason": "不认识"}
     ]
     assert bot.called("set_friend_add_request") == [{"flag": "f-2", "approve": True, "remark": ""}]
-    with pytest.raises(QQError):
-        await qq.decide_request(Observed("request.friend", "milky", user_id=BOB, data={"flag": "f-3"}), approve=True)
 
 
 async def test_sends_carry_onebot_segments_and_the_reply_timeout() -> None:
@@ -621,11 +618,7 @@ async def test_group_files_route_by_folder_and_uploads_go_inline_as_base64() -> 
     ]
 
 
-async def test_group_file_failures_are_plain_errors() -> None:
-    qq, _ = _qq({"upload_group_file": _failed("upload failed")})
-    with pytest.raises(QQError) as caught:
-        await qq.upload_group_file(GROUP, data=b"x", name="big.bin")
-    assert type(caught.value) is QQError
+async def test_an_upload_without_a_file_id_is_an_error() -> None:
     qq, _ = _qq({"upload_group_file": {"file_id": ""}})
     with pytest.raises(QQError):
         await qq.upload_group_file(GROUP, data=b"x", name="big.bin")

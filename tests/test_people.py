@@ -5,9 +5,9 @@ from typing import Any
 import pytest
 
 from tests.support.qq import incoming
+from tests.support.run import without_database
 from yggdrasil.agent import context
 from yggdrasil.agent.deps import Handles
-from yggdrasil.ingest.normalize import normalize
 from yggdrasil.memory import search
 from yggdrasil.memory.search import MessageView
 from yggdrasil.people import People, label, mentioned_ids, self_label
@@ -48,45 +48,9 @@ def test_mention_rewrite() -> None:
     assert mentioned_ids([f"@{FRIEND} hi @{SELF}", "@老名字"]) == {FRIEND, SELF}
 
 
-def test_normalize_mentions() -> None:
-    segs: list[dict[str, Any]] = [
-        seg.mention(SELF),
-        seg.text(" 看看"),
-        seg.mention(FRIEND),
-        {"type": "mention_all", "data": {}},
-    ]
-    assert normalize(segs).text == f"@{SELF}  看看@{FRIEND} @全体成员"  # stored form is unchanged
-    assert normalize(segs, PEOPLE.mention).text == "@耶梦加得(你) 看看@阿明(1000000002) @全体成员"
-
-
 @pytest.fixture
 def offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``build_context`` without a database: fixed names, no glossary, profiles or topics, nothing to flush."""
-
-    async def resolve(group_id: int | None, user_ids: Any, *, bot_name: str, self_id: int | None, texts: Any) -> People:
-        assert set(user_ids) >= {FRIEND, SELF}
-        return People(bot_name, {FRIEND: "阿明"}, frozenset({self_id} if self_id else ()))
-
-    async def nothing(*_: Any, **__: Any) -> Any:
-        return []
-
-    async def no_profiles(*_: Any) -> dict[int, Any]:
-        return {}
-
-    async def no_row(*_: Any) -> None:
-        return None
-
-    async def no_rows(*_: Any) -> dict[int, Any]:
-        return {}
-
-    monkeypatch.setattr(context, "resolve", resolve)
-    monkeypatch.setattr(context, "_glossary_hits", nothing)
-    monkeypatch.setattr(context.WRITER, "flush", nothing)
-    monkeypatch.setattr(search, "recent_messages", nothing)
-    monkeypatch.setattr(search, "find_by_qq_id", no_row)
-    monkeypatch.setattr(search, "find_by_qq_ids", no_rows)
-    monkeypatch.setattr(search, "profiles", no_profiles)
-    monkeypatch.setattr(search, "open_topics", nothing)
+    without_database(monkeypatch, {FRIEND: "阿明"})
 
 
 def _event(segs: list[Segment] | str, reply: Message | None = None, *, message_id: int = 1) -> Incoming:
@@ -99,10 +63,18 @@ def _forward(forward_id: str, title: str = "") -> dict[str, Any]:
     return {"type": "forward", "data": {"forward_id": forward_id, "title": title, "preview": [], "summary": ""}}
 
 
+async def _context(
+    event: Incoming, handler: str, words: str = "", settings: Settings | None = None
+) -> context.BuiltContext:
+    resolved = Resolved(handler, 1, "", (), "quoted_or_self", 0, False)
+    return await context.build_context(
+        event, resolved, settings or Settings(), self_id=SELF, bot_name="耶梦加得", request_text=words
+    )
+
+
 async def test_trigger_renders_self_mention(offline: None) -> None:
     event = _event([seg.mention(SELF), seg.text(" 总结一下")])
-    resolved = Resolved("tldr", 1, "", (), "self", 0, False)
-    ctx = await context.build_context(event, resolved, Settings(), self_id=SELF, bot_name="耶梦加得", request_text="")
+    ctx = await _context(event, "tldr")
     assert "@耶梦加得(你) 总结一下" in ctx.prompt
     assert str(SELF) not in ctx.prompt
     assert '发送者="阿明(1000000002)"' in ctx.prompt
@@ -125,9 +97,7 @@ async def test_context_display_lists_only_the_recent_messages_the_prompt_kept(
 
     monkeypatch.setattr(search, "recent_messages", recent_messages)
     settings = Settings(context=ContextSettings(max_context_chars=1000))
-    resolved = Resolved("chat", 1, "", (), "self", 0, False)
-    event = _event("问个问题")
-    ctx = await context.build_context(event, resolved, settings, self_id=SELF, bot_name="耶梦加得", request_text="")
+    ctx = await _context(_event("问个问题"), "chat", settings=settings)
     shown = [m.id for m in recent if f"] #{m.id} " in ctx.prompt]
     assert 1 not in shown
     assert shown[-1] == 40
@@ -145,22 +115,12 @@ async def test_a_bare_tldr_gets_the_recent_chat_as_its_target(offline: None, mon
         return [forward]
 
     monkeypatch.setattr(search, "recent_messages", recent_messages)
-    resolved = Resolved("tldr", 1, "", (), "self", 0, False)
-    bare = await context.build_context(
-        _event("tldr"), resolved, Settings(), self_id=SELF, bot_name="耶梦加得", request_text=""
-    )
+    bare = await _context(_event("tldr"), "tldr")
     assert "#68950 小红(10001): [合并转发] (fwd#1)" in bare.prompt
     assert "目标是「最近群聊」里请求之前的内容" in bare.prompt
 
     # "tldr <topic>" names its own target: no chat up front (it would slant the summary).
-    worded = await context.build_context(
-        _event("tldr qemu microvm"),
-        resolved,
-        Settings(),
-        self_id=SELF,
-        bot_name="耶梦加得",
-        request_text="qemu microvm",
-    )
+    worded = await _context(_event("tldr qemu microvm"), "tldr", "qemu microvm")
     assert "#68950" not in worded.prompt
 
 
@@ -180,10 +140,7 @@ async def test_a_bare_tldr_gets_the_recent_chat_as_its_target(offline: None, mon
 async def test_words_after_a_link_in_a_tldr_are_its_focus(
     offline: None, text: str, request_block: str, focus: str | None
 ) -> None:
-    resolved = Resolved("tldr", 1, "", (), "self", 0, False)
-    ctx = await context.build_context(
-        _event(f"tldr {text}"), resolved, Settings(), self_id=SELF, bot_name="耶梦加得", request_text=text
-    )
+    ctx = await _context(_event(f"tldr {text}"), "tldr", text)
 
     def block(tag: str) -> str | None:
         found = re.search(rf"<{tag}-{ctx.nonce}[^>]*>\n(.*?)\n</{tag}-{ctx.nonce}>", ctx.prompt, re.DOTALL)
@@ -210,8 +167,7 @@ async def test_a_quoted_reply_brings_the_message_it_replies_to(offline: None, mo
     monkeypatch.setattr(search, "find_by_qq_id", find_by_qq_id)
     reply = Message(2, 100, Sender(FRIEND, "阿明"), int(t0.timestamp()), remark_segs)
     event = _event([seg.reply(2), seg.mention(SELF), seg.text(" tldr")], reply)
-    resolved = Resolved("tldr", 1, "", (), "quoted", 0, False)
-    ctx = await context.build_context(event, resolved, Settings(), self_id=SELF, bot_name="耶梦加得", request_text="")
+    ctx = await _context(event, "tldr")
 
     # The forward shows up with a handle the model can pass to expand_forward, and the quoted remark has a number.
     assert "#73117 老王(10001): [合并转发] (fwd#1)" in ctx.prompt
@@ -244,10 +200,7 @@ async def test_recent_chat_shows_who_replies_to_what(offline: None, monkeypatch:
 
     monkeypatch.setattr(search, "recent_messages", recent_messages)
     monkeypatch.setattr(search, "find_by_qq_ids", find_by_qq_ids)
-    resolved = Resolved("chat", 1, "", (), "self", 0, False)
-    ctx = await context.build_context(
-        _event("问个问题"), resolved, Settings(), self_id=SELF, bot_name="耶梦加得", request_text=""
-    )
+    ctx = await _context(_event("问个问题"), "chat")
     assert "#86423 耶梦加得(你): [合并转发:sudo-rs 不兼容] (fwd#1)" in ctx.prompt
     assert "#86426 老王(10002) 回复 #86423 耶梦加得(你): 呃呃" in ctx.prompt
     assert "#86425 小红(10001) 回复 #86300 老王(10002): 看看" in ctx.prompt

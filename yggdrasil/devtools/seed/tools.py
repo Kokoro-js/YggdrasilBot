@@ -49,7 +49,7 @@ async def get_messages_around(ctx: RunContext[SeedDeps], message_id: int, before
 
 
 async def search_history(
-    ctx: RunContext[SeedDeps], query: str, days: int | None = None, user_id: int | None = None
+    ctx: RunContext[SeedDeps], query: str = "", days: int | None = None, user_id: int | None = None
 ) -> str:
     if days is not None and days <= 0:
         raise ModelRetry("days 要大于 0；不限时间就不要传")

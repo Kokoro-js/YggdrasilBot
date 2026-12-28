@@ -71,7 +71,7 @@ export function StickersPage() {
         flagged: flagged === null ? null : flagged === "true",
         group_id: groupId,
         q: debouncedQ || null,
-        order: order === "recent" ? "recent" : "seen",
+        order: order as "seen" | "recent" | "similar",
         limit: LIMIT,
         offset,
       },
@@ -95,7 +95,7 @@ export function StickersPage() {
       <FilterBar>
         <Input
           className="w-64"
-          placeholder="搜索描述、文字、标签"
+          placeholder={order === "similar" ? "描述画面，如：翻白眼的猫" : "搜索描述、文字、标签"}
           aria-label="搜索表情包"
           value={q}
           onChange={(e) => filter(setQ)(e.target.value)}
@@ -150,6 +150,7 @@ export function StickersPage() {
           options={[
             { value: "seen", label: "最常用" },
             { value: "recent", label: "最近出现" },
+            { value: "similar", label: "画面相似" },
           ]}
         />
       </FilterBar>

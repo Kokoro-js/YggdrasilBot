@@ -3,7 +3,8 @@
 import httpx
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted, paginate
+from tests.support.web import ask, read
+from yggdrasil.tools.web import paginate
 from yggdrasil.tools.web.adapters import lobsters
 
 
@@ -46,11 +47,9 @@ def test_lobsters_thread_keeps_tree_shape_through_pagination() -> None:
 
 async def test_lobsters_story_uses_the_json_view_and_other_pages_fall_back() -> None:
     routes = Routes({"lobste.rs": httpx.Response(200, json=STORY)})
-    async with routes.client() as client:
-        result = await lobsters.story(client, httpx.URL("https://lobste.rs/s/abc123/what_are_you_doing_this_weekend"))
-        assert await lobsters.story(client, httpx.URL("https://lobste.rs/t/programming")) is None
+    result = await read(lobsters.story, "https://lobste.rs/s/abc123/what_are_you_doing_this_weekend", routes)
+    assert await ask(lobsters.story, "https://lobste.rs/t/programming", routes) is None
     assert [str(r.url) for r in routes.seen] == ["https://lobste.rs/s/abc123.json"]
-    assert isinstance(result, Extracted)
     assert (result.title, result.final_url, result.via) == (
         "What are you doing this weekend?",
         "https://lobste.rs/s/abc123/what_are_you_doing_this_weekend",

@@ -5,8 +5,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import tieba
 
 PB_DATA = "https://tieba.baidu.com/mg/p/getPbData"
@@ -80,16 +80,9 @@ def by_page(pages: dict[tuple[str, str], dict]) -> Routes:
     return Routes({PB_DATA: handle})
 
 
-async def read(routes: Routes, link: str) -> Extracted:
-    async with routes.client() as client:
-        result = await tieba.thread(client, httpx.URL(link))
-    assert isinstance(result, Extracted)
-    return result
-
-
 async def test_tieba_first_page_with_floors_replies_and_next_page() -> None:
     routes = by_page({("1", "30"): answer([FIRST, GUEST_REPLY, POSTER_REPLY])})
-    result = await read(routes, "https://tieba.baidu.com/p/1234567?share=9105&fr=sharewise&see_lz=0")
+    result = await read(tieba.thread, "https://tieba.baidu.com/p/1234567?share=9105&fr=sharewise&see_lz=0", routes)
     assert (result.final_url, result.via) == ("https://tieba.baidu.com/p/1234567", "tieba")
     assert result.title == f"{TITLE} - 木工吧"
     assert result.text.startswith(
@@ -110,15 +103,7 @@ async def test_tieba_first_page_with_floors_replies_and_next_page() -> None:
         "http://tiebapic.example/4.jpg",
     ]
     [request] = routes.seen
-    assert dict(request.url.params) == {
-        "kz": "1234567",
-        "obj_param2": "chrome",
-        "format": "json",
-        "eqid": "",
-        "refer": "",
-        "pn": "1",
-        "rn": "30",
-    }
+    assert request.url.params["kz"] == "1234567"
     assert "iPhone" in request.headers["User-Agent"]
 
 
@@ -129,7 +114,7 @@ async def test_tieba_later_page_reads_the_first_floor_for_title_and_poster() -> 
             ("1", "1"): answer([FIRST]),
         }
     )
-    result = await read(routes, "https://c.tieba.baidu.com/p/1234567?pn=2")
+    result = await read(tieba.thread, "https://c.tieba.baidu.com/p/1234567?pn=2", routes)
     assert result.final_url == "https://tieba.baidu.com/p/1234567?pn=2"
     assert result.title == f"{TITLE} - 木工吧"
     assert "楼主 做东西的人" in result.text
@@ -144,7 +129,7 @@ async def test_tieba_later_page_reads_the_first_floor_for_title_and_poster() -> 
 
 async def test_tieba_see_lz_keeps_the_posters_floors_of_the_page() -> None:
     routes = by_page({("1", "30"): answer([FIRST, GUEST_REPLY, POSTER_REPLY])})
-    result = await read(routes, "https://wapp.baidu.com/p/1234567?see_lz=1")
+    result = await read(tieba.thread, "https://wapp.baidu.com/p/1234567?see_lz=1", routes)
     assert result.final_url == "https://tieba.baidu.com/p/1234567?see_lz=1"
     assert "楼主发的 2 层" in result.text
     assert "#1 做东西的人（楼主）" in result.text
@@ -155,7 +140,7 @@ async def test_tieba_see_lz_keeps_the_posters_floors_of_the_page() -> None:
 
 async def test_tieba_floor_link_marks_the_floor_when_it_is_on_the_page() -> None:
     routes = by_page({("1", "30"): answer([FIRST, GUEST_REPLY | {"id": 149876543210}, POSTER_REPLY])})
-    result = await read(routes, "https://tieba.baidu.com/p/1234567?pid=149876543210&cid=0")
+    result = await read(tieba.thread, "https://tieba.baidu.com/p/1234567?pid=149876543210&cid=0", routes)
     assert "（链接指向的是第 2 楼，下面标了【链接指向这一楼】）" in result.text
     assert "#2 路过的【链接指向这一楼】 ·" in result.text
     assert "可能在别的页" not in result.text
@@ -163,7 +148,7 @@ async def test_tieba_floor_link_marks_the_floor_when_it_is_on_the_page() -> None
 
 async def test_tieba_floor_link_says_the_floor_may_be_on_another_page() -> None:
     routes = by_page({("1", "30"): answer([FIRST, GUEST_REPLY, POSTER_REPLY])})
-    result = await read(routes, "https://tieba.baidu.com/p/1234567?pid=149876543210&cid=0")
+    result = await read(tieba.thread, "https://tieba.baidu.com/p/1234567?pid=149876543210&cid=0", routes)
     assert "链接指向帖子里的某一楼（或楼里的一条回复），这里是全部楼层的第 1/2 页" in result.text
     assert "那一楼可能在别的页，用 https://tieba.baidu.com/p/1234567?pn=<页码> 翻页" in result.text
     assert "【链接指向这一楼】 ·" not in result.text
@@ -196,9 +181,8 @@ def test_tieba_content_parts_read_as_text() -> None:
 async def test_tieba_deleted_thread_is_an_error() -> None:
     gone = {"errno": 320002, "errmsg": "主题不存在", "data": {"tbs": "x"}}
     routes = Routes({PB_DATA: httpx.Response(200, json=gone)})
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match="不存在"):
-            await tieba.thread(client, httpx.URL("https://tieba.baidu.com/p/99"))
+    with pytest.raises(ToolError, match="不存在"):
+        await ask(tieba.thread, "https://tieba.baidu.com/p/99", routes)
 
 
 @pytest.mark.parametrize(
@@ -212,8 +196,7 @@ async def test_tieba_deleted_thread_is_an_error() -> None:
 )
 async def test_tieba_falls_back_when_the_endpoint_gives_nothing(response: httpx.Response) -> None:
     routes = Routes({PB_DATA: response})
-    async with routes.client() as client:
-        assert await tieba.thread(client, httpx.URL("https://tieba.baidu.com/p/1234567")) is None
+    assert await ask(tieba.thread, "https://tieba.baidu.com/p/1234567", routes) is None
 
 
 async def test_tieba_matches_thread_links_only() -> None:

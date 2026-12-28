@@ -202,17 +202,24 @@ async def prepare_web_search(_ctx: RunContext[Deps], definition: ToolDefinition)
 
 
 @chat_tool("web_search")
-async def web_search(ctx: RunContext[Deps], query: str, engine: str | None = None) -> str:
-    """用搜索引擎查资料，返回标题、链接和摘要。需要细节时再用 read_url 读原文。"""
+async def web_search(
+    ctx: RunContext[Deps],
+    query: str,
+    time_range: Literal["day", "week", "month", "year"] | None = None,
+    engine: str | None = None,
+) -> str:
+    """用搜索引擎查资料，返回标题、链接和摘要。需要细节时再用 read_url 读原文。
+    time_range 只看最近一天、一周、一月或一年内发布的网页，问的是近期的事、旧结果会误导时才用；
+    没有标明发布日期的网页会被漏掉，搜不到就去掉它再搜。"""
     from yggdrasil.runtime import snapshot
     from yggdrasil.tools.search import web_search_engines, web_search_with_provider
 
     providers = snapshot().search_providers
     hits, used = await web_search_with_provider(
-        query, providers, n=ctx.deps.settings.tools.search_results, engine=engine
+        query, providers, n=ctx.deps.settings.tools.search_results, time_range=time_range, engine=engine
     )
     if not hits:
-        return "没有搜索结果"
+        return "没有搜索结果" + ("，可以去掉 time_range 再搜" if time_range else "")
     shown = [Hit(title=h.title, url=h.url, snippet=h.snippet) for h in hits]
     ctx.deps.notes.show(ctx.tool_call_id, HitsDisplay(query=query, hits=shown))
     body = "\n\n".join(f"{i + 1}. {h.title}\n{h.url}\n{h.snippet}" for i, h in enumerate(hits))

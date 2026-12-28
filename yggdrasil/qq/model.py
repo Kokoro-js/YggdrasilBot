@@ -38,6 +38,8 @@ class Incoming(Message):
     text: str = ""  # the plain text said to the bot: without the reply, and without an @bot at its start or end
     to_me: bool = False  # @bot, a reply to the bot, or a private message
     reply: Message | None = None  # the quoted message, as fetched from QQ
+    # ``reply`` is what the reply segment itself carried instead: QQ's endpoint has no such message.
+    reply_from_quote: bool = False
     reply_stub: Message | None = None  # inline reply metadata (sender/time/preview) when QQ could not fetch ``reply``
     protocol: Protocol = "milky"
 

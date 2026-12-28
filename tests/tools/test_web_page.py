@@ -2,6 +2,7 @@
 
 import time
 from collections.abc import Callable
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -76,20 +77,13 @@ async def test_fragment_starts_the_pages_at_its_section() -> None:
     [
         ("category=code_v3&dataset=code_v3|2026-10|0", "是网页脚本用的状态参数"),
         ("no-such-anchor", "在页面里没找到对应位置"),
+        ("a%00b", "在页面里没找到对应位置"),  # not an XML string: no element can have that id
     ],
 )
 async def test_unresolved_fragment_is_explained(fragment: str, says: str) -> None:
     result = await read_url(f"https://example.com/spec.html#{fragment}", max_chars=300)
     note, body = result.text.split("\n\n", 1)
-    assert note.startswith(f"（链接里的 #{fragment} {says}")
-    assert "第一节正文第 0 段" in body
-
-
-@pytest.mark.usefixtures("spec")
-async def test_fragment_that_no_element_can_have_still_reads_the_page() -> None:
-    # A control character is not an XML string: no element can have that id.
-    note, body = (await read_url("https://example.com/spec.html#a%00b", max_chars=300)).text.split("\n\n", 1)
-    assert note.endswith("在页面里没找到对应位置，下面从页面开头读起）")
+    assert note.startswith(f"（链接里的 #{unquote(fragment)} {says}")
     assert "第一节正文第 0 段" in body
 
 

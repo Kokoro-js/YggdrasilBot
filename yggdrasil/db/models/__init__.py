@@ -14,6 +14,7 @@ from yggdrasil.db.models.config import (
     SettingsDoc,
     TaskRoute,
 )
+from yggdrasil.db.models.gallery import ChatImage, ChatImageBlob, ChatImageSighting
 from yggdrasil.db.models.memory import (
     DailyDigest,
     GlossaryCandidate,
@@ -42,6 +43,9 @@ __all__ = [
     "Admin",
     "Ban",
     "BotEvent",
+    "ChatImage",
+    "ChatImageBlob",
+    "ChatImageSighting",
     "CommandTrigger",
     "ConfigAudit",
     "DailyDigest",

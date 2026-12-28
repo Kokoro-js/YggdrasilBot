@@ -18,7 +18,6 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
 from functools import wraps
 from typing import Any, Literal, get_type_hints
 
@@ -29,7 +28,7 @@ from pydantic_core import to_jsonable_python
 from sqlalchemy import func, select
 
 from yggdrasil import events
-from yggdrasil.agent.deps import Deps, OpsState, QuotedMessage
+from yggdrasil.agent.deps import Deps, OpsState
 from yggdrasil.agent.tools import tools_for
 from yggdrasil.audit import DomainError, audited_write
 from yggdrasil.backfill import request_backfill
@@ -66,24 +65,10 @@ _UNDO_TTL_S = 7 * 86400
 
 
 def _ops(deps: Deps) -> OpsState:
-    """Return ``deps.ops``, creating a default ``OpsState`` when absent."""
+    """The run's management state. Never defaulted: an empty one would let a group's writes run unconfirmed."""
     if deps.ops is None:
-        deps.ops = OpsState()
+        raise RuntimeError("management tools need Deps.ops")
     return deps.ops
-
-
-@dataclass
-class OpsDeps(Deps):
-    """Compatibility helper that constructs a ``Deps`` with ``OpsState`` pre-attached."""
-
-    quoted: QuotedMessage | None = None
-    held: str | None = None
-    ask_first: bool = False
-    waiting: list[dict[str, Any]] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        if self.ops is None:
-            self.ops = OpsState(quoted=self.quoted, held=self.held, ask_first=self.ask_first, waiting=self.waiting)
 
 
 # True while ``confirm_pending`` runs what the superuser confirmed. Per task, so a call the model makes beside

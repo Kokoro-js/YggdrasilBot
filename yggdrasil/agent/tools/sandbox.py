@@ -71,8 +71,8 @@ _RULES_HEAD = "[工作区的用法：这次对话只给这一次]"
 
 @dataclass
 class _HarnessAccounting(AbstractCapability[Deps]):
-    """Tool counts, wall time, metrics and the slow-tool reaction for harness tools, which bypass ``chat_tool``;
-    unlike it, their exceptions are re-raised, not turned into text."""
+    """Tool counts, wall time, metrics and the slow-tool reaction for harness tools, which bypass ``chat_tool``.
+    Their exceptions go on from here: the run's ``ToolFailures`` turns into text what the harness lets through."""
 
     async def wrap_tool_execute(
         self,
@@ -107,6 +107,11 @@ class _WsToolset(PrefixedToolset[Deps]):
 @dataclass
 class _WsFiles(PrefixTools[Deps]):
     """The harness file tools under the ``ws_`` prefix (``_WsToolset``)."""
+
+    async def for_run(self, ctx: RunContext[Deps]) -> AbstractCapability[Deps]:
+        # Skip FileSystem's AnnounceWorkingDirectory: workspaces attach lazily after open_workspace
+        # and our workspace rules already name ``/workspace``.
+        return self
 
     def get_toolset(self) -> AgentToolset[Deps] | None:
         toolset = self.wrapped.get_toolset()

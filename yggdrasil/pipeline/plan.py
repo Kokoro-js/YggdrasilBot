@@ -4,20 +4,29 @@ A run starts on its own route, or goes on from the kept run of the bot answer it
 then it has that answer's route, instructions and tools array, so what the provider cached of the conversation still
 holds. A reply to a tldr answer goes on as chat where the route's models can take the change.
 
-Nothing here reads the database or the deployment: what those say comes in as ``Gate``s.
+``shape`` and ``continuable`` read neither the database nor the deployment: what those say comes in as ``Gate``s.
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from yggdrasil.agent.skills import draw, skill_names
-from yggdrasil.agent.tools import tool_names
+from yggdrasil.agent.tools import suite_enabled, tool_names
 from yggdrasil.pipeline.session import Session
+from yggdrasil.runtime import snapshot
+from yggdrasil.sandbox import manager
 from yggdrasil.settings import Settings
 
 # ``suite``: whether a handler's runs get the workspace suite here. ``pins``: whether a route's models keep a tools
 # array fixed while tools are added in the conversation.
 type Gate = Callable[[str], bool]
+
+
+def suite_gate(settings: Settings, group_id: int | None) -> Gate:
+    """``suite`` as this deployment and the global settings have it now."""
+    return lambda handler: suite_enabled(
+        settings, handler, group_id, global_settings=snapshot().settings(), configured=manager().configured
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,11 +77,12 @@ def shape(
     session: Session | None,
     suite: Gate,
     pins: Gate,
+    allow_schedule: bool = True,
 ) -> Shape:
     """The run of a ``handler`` request; ``session`` is the kept run of the answer it replies to, if it goes on."""
     own = tool_names(settings.tools.enabled, handler)
     if session is None:
-        skills = skill_names(settings, handler, group_id, superuser=superuser)
+        skills = skill_names(settings, handler, group_id, superuser=superuser, allow_schedule=allow_schedule)
         return Shape(handler, None, False, False, suite(handler), skills, own, [])
     was = session.setup
     switched = session.switched
@@ -85,7 +95,7 @@ def shape(
         turning,
         suite(handler) if turning else was.sandbox,
         # A run that turns to chat has its skills at hand, which the management tools never are.
-        skill_names(settings, handler, group_id) if turning else list(was.skills),
+        skill_names(settings, handler, group_id, allow_schedule=allow_schedule) if turning else list(was.skills),
         was.tools,
         [name for name in own if name not in was.tools] if switch else [],
     )

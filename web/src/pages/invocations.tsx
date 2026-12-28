@@ -43,6 +43,7 @@ const STATUSES = [
 const HANDLERS = [
   "chat",
   "tldr",
+  "xcard",
   "ops",
   "report",
   "followup",

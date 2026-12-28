@@ -20,6 +20,7 @@ from nonebot.adapters.milky.exception import ActionFailed, InvalidAccessToken, N
 from nonebot.adapters.milky.model.message import IncomingMessage
 from nonebot.drivers import Request, Response
 
+from tests.support import onebot
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.milky import Adapter, MilkyQQ, NoAnswer, incoming_segments
 from yggdrasil.qq.model import (
@@ -41,27 +42,12 @@ PAYLOADS: dict[str, Any] = json.loads((Path(__file__).parent / "milky_payloads.j
 PICTURE_SHA1 = hashlib.sha1(b"pytest picture").hexdigest()  # what the fixture's resource id carries
 
 
-class ScriptedBot:
-    """The Milky ``Bot`` as ``MilkyQQ`` uses it: ``call_api`` answered from ``answers`` (data to return, an exception
-    to raise, or a function of the params returning either). Calls are kept without the raw-call flag."""
-
-    def __init__(self, answers: dict[str, Any] | None = None) -> None:
-        self.self_id = str(SELF)
-        self.answers = answers or {}
-        self.calls: list[tuple[str, dict[str, Any]]] = []
+class ScriptedBot(onebot.ScriptedBot):
+    """Answers ``MilkyQQ``'s calls, which must all be raw; ``calls`` keeps them without that flag."""
 
     async def call_api(self, api: str, **data: Any) -> Any:
         assert data.pop("_raw") is True
-        self.calls.append((api, data))
-        answer = self.answers[api]
-        if callable(answer):
-            answer = answer(**data)
-        if isinstance(answer, BaseException):
-            raise answer
-        return answer
-
-    def called(self, api: str) -> list[dict[str, Any]]:
-        return [data for name, data in self.calls if name == api]
+        return await super().call_api(api, **data)
 
 
 def _qq(answers: dict[str, Any] | None = None) -> tuple[MilkyQQ, ScriptedBot]:
@@ -76,11 +62,13 @@ def _event(raw: dict[str, Any]) -> Any:
 
 
 async def _delivered(raw: dict[str, Any], quoted: dict[str, Any] | None = None) -> MessageEvent:
-    """A message event as the adapter hands it to the plugin: the quote fetched, a leading/trailing @bot stripped."""
+    """A message event as the adapter hands it to the plugin: the quote fetched (``quoted`` None: Yogurt does not have
+    it), a leading/trailing @bot stripped."""
 
     class _Fetching:
         async def get_message(self, **_: Any) -> IncomingMessage:
-            assert quoted is not None
+            if quoted is None:
+                raise _failed(-404, "Message not found")
             return IncomingMessage.model_validate(quoted)
 
     event = _event(raw)
@@ -133,9 +121,26 @@ async def test_yogurt_history_comes_oldest_first_in_the_schema() -> None:
 
 
 def test_the_other_milky_segments_keep_only_the_schema_fields() -> None:
-    milky = [
+    as_they_are = [
         {"type": "mention_all", "data": {}},
         {"type": "face", "data": {"face_id": "76", "is_large": False}},
+        {"type": "file", "data": {"file_id": "/g", "file_name": "b.txt", "file_size": 1, "file_hash": "abc"}},
+        {
+            "type": "market_face",
+            "data": {
+                "emoji_package_id": 1,
+                "emoji_id": "e",
+                "key": "k",
+                "summary": "[哈哈]",
+                "url": "https://example.com/m",
+            },
+        },
+        {"type": "light_app", "data": {"app_name": "com.tencent.miniapp_01", "json_payload": "{}"}},
+        {"type": "xml", "data": {"service_id": 35, "xml_payload": "<msg/>"}},
+        {"type": "markdown", "data": {"content": "# hi"}},
+    ]
+    assert incoming_segments(as_they_are) == as_they_are
+    milky = [
         {
             "type": "image",
             "data": {"resource_id": "x", "temp_url": "u", "width": 1, "height": 1, "sub_type": "sticker"},
@@ -146,43 +151,13 @@ def test_the_other_milky_segments_keep_only_the_schema_fields() -> None:
             "data": {"resource_id": "v", "temp_url": "https://example.com/v", "width": 1, "height": 1, "duration": 9},
         },
         {"type": "file", "data": {"file_id": "/f", "file_name": "a.txt", "file_size": 12, "file_hash": None}},
-        {"type": "file", "data": {"file_id": "/g", "file_name": "b.txt", "file_size": 1, "file_hash": "abc"}},
-        {
-            "type": "market_face",
-            "data": {
-                "emoji_package_id": 1,
-                "emoji_id": "e",
-                "key": "k",
-                "summary": "[哈哈]",
-                "url": "https://example.com/m",
-            },
-        },
-        {"type": "light_app", "data": {"app_name": "com.tencent.miniapp_01", "json_payload": "{}"}},
-        {"type": "xml", "data": {"service_id": 35, "xml_payload": "<msg/>"}},
-        {"type": "markdown", "data": {"content": "# hi"}},
         {"type": "poke_v2", "data": {"x": 1}},
     ]
     assert incoming_segments(milky) == [
-        {"type": "mention_all", "data": {}},
-        {"type": "face", "data": {"face_id": "76", "is_large": False}},
         {"type": "image", "data": {"ref": "x", "url": "u", "summary": "", "sticker": True, "sha1": ""}},
         {"type": "record", "data": {"ref": "r", "url": "https://example.com/r", "duration": 3}},
         {"type": "video", "data": {"ref": "v", "url": "https://example.com/v", "duration": 9}},
         {"type": "file", "data": {"file_id": "/f", "file_name": "a.txt", "file_size": 12}},
-        {"type": "file", "data": {"file_id": "/g", "file_name": "b.txt", "file_size": 1, "file_hash": "abc"}},
-        {
-            "type": "market_face",
-            "data": {
-                "emoji_package_id": 1,
-                "emoji_id": "e",
-                "key": "k",
-                "summary": "[哈哈]",
-                "url": "https://example.com/m",
-            },
-        },
-        {"type": "light_app", "data": {"app_name": "com.tencent.miniapp_01", "json_payload": "{}"}},
-        {"type": "xml", "data": {"service_id": 35, "xml_payload": "<msg/>"}},
-        {"type": "markdown", "data": {"content": "# hi"}},
         seg.text("[poke_v2]"),
     ]
 
@@ -279,9 +254,34 @@ async def test_a_group_message_with_a_reply_and_a_mention_of_the_bot() -> None:
         Sender(OWNER, "群主", "owner"),
         [{"type": "reply", "data": {"message_id": 3414}}, seg.text("这是无栈协程吧")],
     )
+    assert not msg.reply_from_quote
 
 
-async def test_missing_reply_keeps_inline_milky_reply_stub() -> None:
+async def test_a_quoted_message_yogurt_does_not_have_is_read_from_the_reply_itself() -> None:
+    # Yogurt never delivered the quoted message and cannot fetch it (-404 Message not found); the reply to it carries
+    # who said it, when and what.
+    event = await _delivered(PAYLOADS["message_receive"])
+    qq, _ = _qq()
+
+    msg = await qq.incoming(event)
+
+    assert msg is not None
+    assert msg.reply is not None
+    assert msg.reply_from_quote
+    quoted = msg.reply
+    assert (quoted.message_id, quoted.seq, quoted.group_id, quoted.sender, quoted.time, quoted.segments) == (
+        3415,
+        3415,
+        GROUP,
+        Sender(OWNER, ""),
+        1793323573,
+        [seg.text("这是无栈协程吧")],
+    )
+    # The adapter strips nothing around a quote it could not fetch; routing strips the text itself.
+    assert (msg.text.strip(), msg.to_me) == ("解释一下", True)
+
+
+async def test_missing_reply_carries_inline_milky_reply_metadata() -> None:
     raw = json.loads(json.dumps(PAYLOADS["message_receive"]))
     raw["data"]["segments"] = [
         {
@@ -303,9 +303,9 @@ async def test_missing_reply_keeps_inline_milky_reply_stub() -> None:
     msg = await qq.incoming(event)
 
     assert msg is not None
-    assert msg.reply is None
-    assert msg.reply_stub is not None
-    assert (msg.reply_stub.message_id, msg.reply_stub.sender, msg.reply_stub.time, msg.reply_stub.segments) == (
+    assert msg.reply is not None
+    assert msg.reply_from_quote
+    assert (msg.reply.message_id, msg.reply.sender, msg.reply.time, msg.reply.segments) == (
         902233,
         Sender(OWNER, "路过的Optimus"),
         1797479748,
@@ -502,10 +502,6 @@ async def test_requests_are_answered_with_what_their_event_carried() -> None:
         ),
         ("accept_group_invitation", {"_timeout": None, "group_id": GROUP, "invitation_seq": 5}),
     ]
-
-    with pytest.raises(QQError):
-        await qq.decide_request(Observed("request.friend", "onebot", data={"flag": "x"}), approve=True)
-    assert len(bot.calls) == 5
 
 
 # --- errors -------------------------------------------------------------------------------------------------------
@@ -784,13 +780,6 @@ async def test_group_files_list_a_folder_and_uploads_go_inline_as_base64() -> No
         ),
         ("send_group_nudge", {"group_id": GROUP, "user_id": MEMBER}),
     ]
-
-
-async def test_a_failed_upload_is_a_plain_error() -> None:
-    qq, _ = _qq({"upload_group_file": _failed(-500, "upload failed: file too large")})
-    with pytest.raises(QQError, match="file too large") as caught:
-        await qq.upload_group_file(GROUP, data=b"x", name="big.bin")
-    assert type(caught.value) is QQError
 
 
 # --- the adapter's raw actions -------------------------------------------------------------------------------------

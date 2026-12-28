@@ -42,12 +42,9 @@ async def test_disallowed_url_is_a_400_and_never_reaches_the_engine() -> None:
     assert engine.urls == []
 
 
-@pytest.mark.parametrize(
-    ("payload", "status"),
-    [({"url": "http://93.184.215.14/", "engine": "selenium"}, 422), ({"engine": "patchright"}, 422)],
-)
-async def test_bad_requests_are_422(payload: object, status: int) -> None:
-    assert (await _post({"patchright": _Engine(("x", "y"))}, payload)).status_code == status
+@pytest.mark.parametrize("payload", [{"url": "http://93.184.215.14/", "engine": "selenium"}, {"engine": "patchright"}])
+async def test_bad_requests_are_422(payload: object) -> None:
+    assert (await _post({"patchright": _Engine(("x", "y"))}, payload)).status_code == 422
 
 
 async def test_engine_failure_is_a_502() -> None:

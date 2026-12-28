@@ -14,6 +14,7 @@ from yggdrasil.admin import (
     events_api,
     feedback,
     groups,
+    images,
     invocations,
     memory,
     prompts_api,
@@ -38,6 +39,7 @@ from yggdrasil.core.log import LOGGER
 _ROUTERS = (
     dashboard.router,
     providers.router,
+    providers.catalog_router,
     search_providers.router,
     routes.router,
     settings_api.router,
@@ -55,6 +57,7 @@ _ROUTERS = (
     invocations.router,
     scheduled_tasks.router,
     stickers.router,
+    images.router,
     sandbox_api.router,
     transcripts.router,
 )

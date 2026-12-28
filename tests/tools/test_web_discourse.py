@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted
+from tests.support.web import ask, read
 from yggdrasil.tools.web.adapters import discourse
 
 FORUM = "https://forum.example.org"
@@ -63,7 +63,9 @@ def test_topic_path_pattern() -> None:
     assert parts("/t/123/4") == ("123", "4")  # slugs are never all digits
     assert parts("/t/123.json") == ("123", None)
     assert parts("/t/2024-roadmap/55.json") == ("55", None)
-    for other in ("/t/", "/t/some-slug", "/t/slug/abc", "/forum/t/slug/1", "/t/slug/1/2/3", "/topics/1", "/t/1x"):
+    long = "9" * 19  # longer than any id
+    others = ("/t/", "/t/some-slug", "/t/slug/abc", "/forum/t/slug/1", "/t/slug/1/2/3", "/topics/1", "/t/1x")
+    for other in (*others, f"/t/some-slug/{long}", f"/t/{long}", f"/t/7/{long}"):
         assert parts(other) is None, other
 
 
@@ -79,10 +81,8 @@ async def test_topic_reads_posts_beyond_the_first_twenty() -> None:
             f"{FORUM}/t/7/posts.json": _posts_by_id,
         }
     )
-    async with routes.client() as client:
-        result = await discourse.topic(client, httpx.URL(f"{FORUM}/t/embedded-swift-on-old-phones/7"))
+    result = await read(discourse.topic, f"{FORUM}/t/embedded-swift-on-old-phones/7", routes)
     assert [r.url.params.get_list("post_ids[]") for r in routes.seen] == [[], ["1021", "1022", "1023", "1024", "1025"]]
-    assert isinstance(result, Extracted)
     assert (result.title, result.via) == ("Embedded Swift on old phones", "discourse")
     assert result.final_url == f"{FORUM}/t/embedded-swift-on-old-phones/7"
     text = result.text
@@ -111,9 +111,7 @@ async def test_posts_that_fail_to_load_leave_the_first_ones() -> None:
             f"{FORUM}/t/7/posts.json": httpx.Response(429, json={"errors": ["slow down"]}),
         }
     )
-    async with routes.client() as client:
-        result = await discourse.topic(client, httpx.URL(f"{FORUM}/t/7"))
-    assert isinstance(result, Extracted)
+    result = await read(discourse.topic, f"{FORUM}/t/7", routes)
     assert "（有 5 帖没能加载）" in result.text
     assert "Post number 20." in result.text
     assert "#21 " not in result.text
@@ -126,11 +124,9 @@ async def test_long_topic_shows_the_first_hundred_posts_and_says_so() -> None:
             f"{FORUM}/t/7/posts.json": _posts_by_id,
         }
     )
-    async with routes.client() as client:
-        result = await discourse.topic(client, httpx.URL(f"{FORUM}/t/embedded-swift-on-old-phones/7"))
+    result = await read(discourse.topic, f"{FORUM}/t/embedded-swift-on-old-phones/7", routes)
     assert len(routes.seen) == 2  # the 80 missing posts come in one request
     assert len(routes.seen[1].url.params.get_list("post_ids[]")) == 80
-    assert isinstance(result, Extracted)
     assert "（这里只显示 100 帖，后面还有 50 帖没有显示）" in result.text
     assert "Post number 100." in result.text
     assert "#101 " not in result.text
@@ -139,10 +135,8 @@ async def test_long_topic_shows_the_first_hundred_posts_and_says_so() -> None:
 async def test_link_beyond_the_first_hundred_shows_the_posts_around_it() -> None:
     chunk = _topic(150, [_post(n) for n in range(125, 145)])
     routes = Routes({f"{FORUM}/t/7/130.json": httpx.Response(200, json=chunk), f"{FORUM}/t/7/posts.json": _posts_by_id})
-    async with routes.client() as client:
-        result = await discourse.topic(client, httpx.URL(f"{FORUM}/t/embedded-swift-on-old-phones/7/130"))
+    result = await read(discourse.topic, f"{FORUM}/t/embedded-swift-on-old-phones/7/130", routes)
     assert [r.url.path for r in routes.seen] == ["/t/7/130.json", "/t/7/posts.json"]
-    assert isinstance(result, Extracted)
     text = result.text
     assert "（链接指向 #130 楼：这里显示第一帖和 #125 楼起的帖子，跳过了中间 123 帖）" in text
     assert text.index("Post number 1.") < text.index("……（跳过了 123 帖）……") < text.index("Post number 125.")
@@ -155,9 +149,7 @@ async def test_link_beyond_the_first_hundred_shows_the_posts_around_it() -> None
 async def test_odd_slugs_leave_the_plain_topic_link(slug: str) -> None:
     body = json.dumps(_topic(1, [_post(1)], slug=slug))  # escapes the lone surrogate as a JSON server would
     routes = Routes({f"{FORUM}/t/7.json": httpx.Response(200, text=body)})
-    async with routes.client() as client:
-        result = await discourse.topic(client, httpx.URL(f"{FORUM}/t/7"))
-    assert isinstance(result, Extracted)
+    result = await read(discourse.topic, f"{FORUM}/t/7", routes)
     assert result.final_url == f"{FORUM}/t/7"
 
 
@@ -165,20 +157,10 @@ async def test_topic_without_a_stream_shows_at_most_a_hundred_posts() -> None:
     data = _topic(500, [_post(n) for n in range(1, 501)])
     del data["post_stream"]["stream"]
     routes = Routes({f"{FORUM}/t/7.json": httpx.Response(200, json=data)})
-    async with routes.client() as client:
-        result = await discourse.topic(client, httpx.URL(f"{FORUM}/t/7"))
+    result = await read(discourse.topic, f"{FORUM}/t/7", routes)
     assert len(routes.seen) == 1
-    assert isinstance(result, Extracted)
     assert "Post number 100." in result.text
     assert "#101 " not in result.text
-
-
-async def test_over_long_ids_take_the_generic_path_without_a_request() -> None:
-    routes = Routes({"forum.example.org": httpx.Response(200, json=_topic(1, [_post(1)]))})
-    async with routes.client() as client:
-        for path in (f"/t/some-slug/{'9' * 19}", f"/t/{'9' * 19}", f"/t/7/{'9' * 19}"):
-            assert await discourse.topic(client, httpx.URL(f"{FORUM}{path}")) is None, path
-    assert routes.seen == []
 
 
 @pytest.mark.parametrize(
@@ -194,8 +176,7 @@ async def test_over_long_ids_take_the_generic_path_without_a_request() -> None:
 )
 async def test_other_sites_with_topic_paths_take_the_generic_path(answer: httpx.Response) -> None:
     routes = Routes({"shop.example.com": answer})
-    async with routes.client() as client:
-        assert await discourse.topic(client, httpx.URL("https://shop.example.com/t/blue-shirt/7")) is None
+    assert await ask(discourse.topic, "https://shop.example.com/t/blue-shirt/7", routes) is None
     assert len(routes.seen) == 1
 
 
@@ -203,5 +184,4 @@ async def test_unreachable_site_takes_the_generic_path() -> None:
     def fail(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("unreachable", request=request)
 
-    async with Routes({"shop.example.com": fail}).client() as client:
-        assert await discourse.topic(client, httpx.URL("https://shop.example.com/t/7")) is None
+    assert await ask(discourse.topic, "https://shop.example.com/t/7", Routes({"shop.example.com": fail})) is None

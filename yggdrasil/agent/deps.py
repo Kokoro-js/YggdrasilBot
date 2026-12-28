@@ -1,8 +1,8 @@
-"""Per-run dependency container passed to every pydantic-ai tool: immutable identity, shared mutable ledger, and
-optional ops state."""
+"""What every pydantic-ai tool of a run gets as ``ctx.deps``."""
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from yggdrasil.agent.permissions import Role
@@ -15,22 +15,7 @@ if TYPE_CHECKING:
     from yggdrasil.agent.bridge import RunBridge
     from yggdrasil.sandbox import Session
 
-__all__ = ["Deps", "Handle", "Handles", "OpsState", "QuotedMessage", "RunIdentity", "RunLedger"]
-
-
-@dataclass(frozen=True, slots=True)
-class RunIdentity:
-    """Immutable identity of a single run."""
-
-    qq: QQ
-    group_id: int | None
-    user_id: int
-    task: str
-    self_id: int
-    trigger_message_id: int | None
-    invocation_id: str | None
-    settings: Settings
-    speaker_role: Role = "member"
+__all__ = ["Deps", "Handle", "Handles", "OpsState", "QuotedMessage"]
 
 
 @dataclass(slots=True)
@@ -51,24 +36,6 @@ class OpsState:
     held: str | None = None
     ask_first: bool = False  # chat runs: every write waits for explicit 确认
     waiting: list[dict[str, Any]] = field(default_factory=list)  # calls this run put on hold
-
-
-@dataclass
-class RunLedger:
-    """Mutable per-run accounting and media state shared across tool-bridge shallow copies."""
-
-    handles: Handles = field(default_factory=Handles)
-    actions: list[str] = field(default_factory=list)  # side effects done by action/ops tools, for mode=done
-    tool_counts: Counter[str] = field(default_factory=Counter)
-    tool_seconds: defaultdict[str, float] = field(default_factory=lambda: defaultdict(float))
-    vision_tokens: list[tuple[str, int, int]] = field(default_factory=list)  # (model, in, out) of sub-calls
-    # (image, caption) sent after the reply's sections whatever it references: a finished job's pictures (report run)
-    images: list[tuple[bytes, str]] = field(default_factory=list)
-    notes: TraceNotes = field(default_factory=TraceNotes)
-    # Bytes of images this run made (render_*, workspace show()) keyed by sha256.
-    made_images: dict[str, bytes] = field(default_factory=dict)
-    # One entry per picture generate_image drew or is drawing this run, for its cap (tools.images.MAX_DRAWN).
-    drawn: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -105,35 +72,8 @@ class Deps:
     bridge: "RunBridge | None" = None  # the run's tool bridge token, issued by its first sh / py call (agent.bridge)
     ops: OpsState | None = None  # management-tool state (ops runs and superuser chat runs)
     speaker_role: Role = "member"  # requester's role (member / admin / owner / superuser)
+    chat_since: datetime | None = None  # recent_chat shows nothing older (agent.background)
 
     @property
     def actor(self) -> str:
         return f"qq:{self.user_id}"
-
-    @property
-    def identity(self) -> RunIdentity:
-        return RunIdentity(
-            qq=self.qq,
-            group_id=self.group_id,
-            user_id=self.user_id,
-            task=self.task,
-            self_id=self.self_id,
-            trigger_message_id=self.trigger_message_id,
-            invocation_id=self.invocation_id,
-            settings=self.settings,
-            speaker_role=self.speaker_role,
-        )
-
-    @property
-    def ledger(self) -> RunLedger:
-        return RunLedger(
-            handles=self.handles,
-            actions=self.actions,
-            tool_counts=self.tool_counts,
-            tool_seconds=self.tool_seconds,
-            vision_tokens=self.vision_tokens,
-            images=self.images,
-            notes=self.notes,
-            made_images=self.made_images,
-            drawn=self.drawn,
-        )

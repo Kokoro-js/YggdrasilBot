@@ -80,10 +80,8 @@ async def list_embed_spaces() -> list[EmbedSpaceOut]:
 
 
 async def _kick_reembed(space_id: int) -> None:
-    try:
-        from yggdrasil.worker.tasks import reembed_space
-    except ImportError as e:
-        raise unavailable(f"worker 任务模块不可用: {e}") from e
+    from yggdrasil.worker.tasks import reembed_space
+
     try:
         await reembed_space.kiq(space_id)
     except Exception as e:

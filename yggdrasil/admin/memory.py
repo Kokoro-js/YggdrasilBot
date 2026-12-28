@@ -154,7 +154,7 @@ async def close_topic(topic_id: int, actor: Actor) -> TopicOut:
     return (await _topics_out([await mutations.close_topic(topic_id, actor=actor)]))[0]
 
 
-class GroupIn(BaseModel):
+class GroupRef(BaseModel):
     group_id: int
 
 
@@ -163,7 +163,7 @@ class ArchiveSmallOut(BaseModel):
 
 
 @router.post("/topics/archive-small", openapi_extra=NEEDS_CONFIRM)
-async def archive_small_topics(body: GroupIn, actor: Actor) -> ArchiveSmallOut:
+async def archive_small_topics(body: GroupRef, actor: Actor) -> ArchiveSmallOut:
     """Apply the group's current archive thresholds (size and curation weight) to its finished topics."""
     async with change(actor, "topic", "archive_small", body.group_id, reload=False) as c:
         n = await topics.archive_closed(c.session, body.group_id)
@@ -176,7 +176,7 @@ class CloseOpenOut(BaseModel):
 
 
 @router.post("/topics/close-open", openapi_extra=NEEDS_CONFIRM)
-async def close_open_topics(body: GroupIn, actor: Actor) -> CloseOpenOut:
+async def close_open_topics(body: GroupRef, actor: Actor) -> CloseOpenOut:
     """End every open topic of the group now."""
     async with change(actor, "topic", "close_open", body.group_id, reload=False) as c:
         result = await c.session.execute(

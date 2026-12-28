@@ -17,6 +17,7 @@ from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, Field
+from pydantic_ai.exceptions import ContentFilterError
 from sqlalchemy import func, select, text, true, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -182,9 +183,17 @@ async def update_user(group_id: int, user_id: int) -> bool:
         topics=[{"title": llm.fence(t.title), "summary": llm.fence(t.summary)} for t in topics],
         messages="\n".join(llm.fence(format_line(m, people, with_id=True)[:300]) for m in messages),
     )
-    result = validate_update(
-        await llm.run_structured(TASK, ProfileUpdate, prompt), [m.id for m in messages], [f[0] for f in facts]
-    )
+    try:
+        answer = await llm.run_structured(TASK, ProfileUpdate, prompt)
+    except ContentFilterError:
+        # Asking again would be refused again: these topics add nothing, and the next ones get their turn.
+        LOGGER.warning(
+            "group {}: profile update of {} refused by the model; {} topics skipped", group_id, user_id, len(topics)
+        )
+        old = (profile.interests, profile.traits) if profile else ([], [])
+        result = ProfileUpdate(summary="", interests=old[0], traits=old[1])
+    else:
+        result = validate_update(answer, [m.id for m in messages], [f[0] for f in facts])
     async with get_session() as session:
         # The user may have opted out, or had the profile forgotten, while the model was running.
         stored = (

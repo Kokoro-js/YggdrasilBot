@@ -16,6 +16,8 @@ from yggdrasil.triggers.index import MATCH_TYPES, ROLES, TARGETS
 HANDLERS: dict[str, str] = {
     "tldr": "关键词解释和 TL;DR",
     "chat": "普通对话回复",
+    "xcard": "把 X 帖子翻译成中文，渲染成卡片图片发出来",
+    "context.clear": "/clear：之后的回答不再带上此前的群聊，后面跟着的话当作请求回答",
     "privacy.optout": "不要记我",
     "privacy.optin": "记得我",
     "privacy.forget": "忘记我",

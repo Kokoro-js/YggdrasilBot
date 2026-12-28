@@ -7,9 +7,7 @@ from fastapi import APIRouter
 from yggdrasil.admin.auth import Actor
 from yggdrasil.settings import Settings
 from yggdrasil.stores import settings as settings_store
-from yggdrasil.stores.settings import SettingsView, global_doc, validate_doc
-
-__all__ = ["SettingsView", "global_doc", "router", "validate_doc"]
+from yggdrasil.stores.settings import SettingsView
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 

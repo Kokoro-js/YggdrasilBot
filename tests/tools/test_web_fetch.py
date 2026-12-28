@@ -1,16 +1,20 @@
 """How ``read_url`` gets a page: pages and the cache, the plain-HTTP tier (HTML, documents, JSON, walls), the browser
-service, the remote fetcher and the fetch deadline."""
+service, the remote fetcher and the fetch deadline. Last, the pictures the ``read_url`` tool makes handles for."""
 
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable
 
 import httpx
 import pytest
 
+from tests.support.agent import run_ctx
 from tests.support.files import text_pdf
-from tests.support.routes import Answer, Routes
+from tests.support.qq import FakeQQ
+from tests.support.routes import Routes
+from yggdrasil import media
+from yggdrasil.agent.tools import web as web_tools
 from yggdrasil.tools.errors import ToolError
 from yggdrasil.tools.web import Extracted, RemoteFetch, read_url
 from yggdrasil.tools.web.model import ImageLink, Unreadable
@@ -22,7 +26,7 @@ ARTICLE = "<html><head><title>测试文章</title></head><body><article>{}</arti
         f"<p>这是第 {i} 段正文，内容足够长以便抽取器认为它是正文的一部分，而不是导航或者页脚。</p>" for i in range(20)
     )
 )
-REDDIT = "https://www.reddit.com/r/x/comments/1/y/"
+PAGE = "https://example.com/a"
 BLOCK_PAGE = (
     "<html><head><title>Reddit - Dive into anything</title></head><body>"
     "<p>You've been blocked by network security.</p><p>To continue, log in to your Reddit account.</p></body></html>"
@@ -97,18 +101,15 @@ async def test_a_page_lists_its_pictures_with_page_one(web_page: Routes) -> None
 
 
 async def test_block_page_without_browser_raises(web_page: Routes) -> None:
-    web_page.answers["www.reddit.com"] = httpx.Response(200, html=BLOCK_PAGE)
+    web_page.answers["example.com"] = httpx.Response(200, html=BLOCK_PAGE)
     with pytest.raises(ToolError, match="拒绝"):
-        await read_url(REDDIT)
+        await read_url(PAGE)
 
 
-@pytest.mark.parametrize(
-    ("status", "ctype"),
-    [(200, "image/png"), (200, "video/mp4"), (200, "application/x-msdownload"), (404, "text/html")],
-)
-async def test_non_page_responses_raise(web_page: Routes, status: int, ctype: str) -> None:
-    web_page.answers["example.com"] = httpx.Response(status, content=b"\x00", headers={"content-type": ctype})
-    with pytest.raises(ToolError):
+@pytest.mark.parametrize(("ctype", "says"), [("video/mp4", "音视频"), ("application/x-msdownload", "不支持的内容类型")])
+async def test_non_page_responses_raise(web_page: Routes, ctype: str, says: str) -> None:
+    web_page.answers["example.com"] = httpx.Response(200, content=b"\x00", headers={"content-type": ctype})
+    with pytest.raises(ToolError, match=says):
         await read_url("https://example.com/x")
 
 
@@ -118,6 +119,30 @@ async def test_pdf_link_is_parsed_as_document(web_page: Routes) -> None:
     result = await read_url("https://example.com/files/paper.pdf")
     assert (result.via, result.title) == ("document:pdf", "paper.pdf")
     assert "Linked PDF body" in result.text
+
+
+@pytest.mark.parametrize(
+    ("path", "ctype", "body"),
+    [
+        ("feed", "application/rss+xml", "<?xml version='1.0'?><rss><channel><title>更新日志</title></channel></rss>"),
+        ("sitemap.xml", "text/xml", "<urlset><url><loc>https://example.com/更新日志</loc></url></urlset>"),
+        ("values.yaml", "application/yaml", "name: 更新日志\n"),
+        ("notes.md", "application/octet-stream", "# 更新日志\n"),
+        ("README.md", "text/html", "# 更新日志\n"),
+    ],
+)
+async def test_text_files_are_read_as_they_are(web_page: Routes, path: str, ctype: str, body: str) -> None:
+    web_page.answers["example.com"] = httpx.Response(200, content=body.encode(), headers={"content-type": ctype})
+    result = await read_url(f"https://example.com/{path}")
+    assert (result.via, result.text) == ("document:text", body.strip())
+
+
+async def test_a_page_about_a_file_is_read_as_a_page(web_page: Routes) -> None:
+    # A code host's view of a file: HTML under the file's own name.
+    web_page.answers["example.com"] = httpx.Response(200, html="<!-- view -->\n" + ARTICLE)
+    result = await read_url("https://example.com/acme/widget/README.md")
+    assert result.via == "http"
+    assert "<p>" not in result.text
 
 
 async def test_an_image_link_reports_its_final_url(web_page: Routes) -> None:
@@ -210,16 +235,16 @@ async def test_compacted_json_keeps_every_list_element(web_page: Routes) -> None
 BROWSER = "http://browser.example.com"
 
 
-def _browser(pages: Mapping[str, str]) -> Answer:
-    """The browser service's ``/render``: the HTML each engine gets; engines not listed fail."""
+def _site(routes: Routes, plain: str, status: int = 200, **rendered: str) -> None:
+    """``example.com`` as plain HTTP gets it, and the HTML each browser engine renders (engines not named fail)."""
 
     def render(request: httpx.Request) -> httpx.Response:
         asked = json.loads(request.content)
-        if (html := pages.get(asked["engine"])) is None:
+        if (html := rendered.get(asked["engine"])) is None:
             return httpx.Response(500, text="chrome crashed")
         return httpx.Response(200, json={"final_url": asked["url"], "html": html})
 
-    return render
+    routes.answers.update({"example.com": httpx.Response(status, html=plain), "browser.example.com": render})
 
 
 def _engines(routes: Routes) -> list[str]:
@@ -228,58 +253,35 @@ def _engines(routes: Routes) -> list[str]:
 
 
 async def test_block_page_escalates_to_the_next_browser_engine(web_page: Routes) -> None:
-    web_page.answers.update(
-        {
-            "www.reddit.com": httpx.Response(200, html=BLOCK_PAGE),
-            "browser.example.com": _browser({"patchright": BLOCK_PAGE, "nodriver": ARTICLE}),
-        }
-    )
-    result = await read_url(REDDIT, browser_url=BROWSER)
+    _site(web_page, BLOCK_PAGE, patchright=BLOCK_PAGE, nodriver=ARTICLE)
+    result = await read_url(PAGE, browser_url=BROWSER)
     assert _engines(web_page) == ["patchright", "nodriver"]
     assert (result.via, result.title) == ("browser:nodriver", "测试文章")
 
 
 async def test_block_page_is_never_kept_when_the_browser_fails(web_page: Routes) -> None:
-    web_page.answers.update(
-        {"www.reddit.com": httpx.Response(200, html=BLOCK_PAGE), "browser.example.com": _browser({})}
-    )
+    _site(web_page, BLOCK_PAGE)
     with pytest.raises(Unreadable, match="渲染失败"):
-        await read_url(REDDIT, browser_url=BROWSER)
+        await read_url(PAGE, browser_url=BROWSER)
     assert _engines(web_page) == ["patchright", "nodriver"]
 
 
 async def test_browser_failures_keep_the_plain_http_text(web_page: Routes) -> None:
-    web_page.answers.update(
-        {
-            "example.com": httpx.Response(200, html=_page("t", "<p>short plain text</p>")),
-            "browser.example.com": _browser({}),
-        }
-    )
-    result = await read_url("https://example.com/a", browser_url=BROWSER)
+    _site(web_page, _page("t", "<p>short plain text</p>"))
+    result = await read_url(PAGE, browser_url=BROWSER)
     assert _engines(web_page) == ["patchright", "nodriver"]
     assert (result.via, result.text) == ("http", "short plain text")
 
 
 async def test_browser_stops_at_a_captcha_wall(web_page: Routes) -> None:
-    captcha = _page("安全验证", "<p>请完成下方验证码</p>")
-    web_page.answers.update(
-        {
-            "www.reddit.com": httpx.Response(200, html=BLOCK_PAGE),
-            "browser.example.com": _browser({"patchright": captcha, "nodriver": ARTICLE}),
-        }
-    )
+    _site(web_page, BLOCK_PAGE, patchright=_page("安全验证", "<p>请完成下方验证码</p>"), nodriver=ARTICLE)
     with pytest.raises(ToolError, match="验证"):
-        await read_url(REDDIT, browser_url=BROWSER)
+        await read_url(PAGE, browser_url=BROWSER)
     assert _engines(web_page) == ["patchright"]  # no captcha fighting: the second engine is not tried
 
 
 async def test_browser_does_not_escalate_on_plain_empty_shell(web_page: Routes) -> None:
-    web_page.answers.update(
-        {
-            "example.com": httpx.Response(200, html=SPA_SHELL),
-            "browser.example.com": _browser({"patchright": SPA_SHELL, "nodriver": ARTICLE}),
-        }
-    )
+    _site(web_page, SPA_SHELL, patchright=SPA_SHELL, nodriver=ARTICLE)
     calls: list[str] = []
     result = await read_url("https://example.com/app", browser_url=BROWSER, remote=_remote(REMOTE_PAGE, calls))
     assert _engines(web_page) == ["patchright"]
@@ -289,12 +291,7 @@ async def test_browser_does_not_escalate_on_plain_empty_shell(web_page: Routes) 
 
 async def test_browser_reports_a_challenge_both_engines_saw(web_page: Routes) -> None:
     challenge = _page("Just a moment...", "<p>Checking if the site connection is secure</p>")
-    web_page.answers.update(
-        {
-            "example.com": httpx.Response(200, html=challenge),
-            "browser.example.com": _browser({"patchright": challenge, "nodriver": challenge}),
-        }
-    )
+    _site(web_page, challenge, patchright=challenge, nodriver=challenge)
     with pytest.raises(ToolError, match="just a moment"):
         await read_url("https://example.com/a", browser_url=BROWSER)
     assert _engines(web_page) == ["patchright", "nodriver"]
@@ -303,13 +300,8 @@ async def test_browser_reports_a_challenge_both_engines_saw(web_page: Routes) ->
 async def test_cloudflare_challenge_in_chinese_escalates_like_the_english_one(web_page: Routes) -> None:
     # The plain tier gets the English page with a 403; the browser service's Chrome is zh-CN and gets this one.
     challenge = _page("请稍候…", "<p>www.example.com 正在进行安全验证</p><p>本网站使用安全服务防护恶意自动程序。</p>")
-    web_page.answers.update(
-        {
-            "example.com": httpx.Response(403, html=_page("Just a moment...", "")),
-            "browser.example.com": _browser({"patchright": challenge, "nodriver": ARTICLE}),
-        }
-    )
-    result = await read_url("https://example.com/a", browser_url=BROWSER)
+    _site(web_page, _page("Just a moment...", ""), 403, patchright=challenge, nodriver=ARTICLE)
+    result = await read_url(PAGE, browser_url=BROWSER)
     assert _engines(web_page) == ["patchright", "nodriver"]
     assert result.via == "browser:nodriver"
 
@@ -333,12 +325,7 @@ SPA_SHELL = (
 
 async def test_a_404_app_shell_is_rendered(web_page: Routes) -> None:
     # A single-page app on GitHub Pages: every deep link is the app's 404.html, which renders the page.
-    web_page.answers.update(
-        {
-            "example.com": httpx.Response(404, html=SPA_SHELL),
-            "browser.example.com": _browser({"patchright": ARTICLE}),
-        }
-    )
+    _site(web_page, SPA_SHELL, 404, patchright=ARTICLE)
     result = await read_url("https://example.com/docs/content", browser_url=BROWSER)
     assert (result.via, result.title) == ("browser", "测试文章")
     assert result.text.startswith("（服务器对这个地址回复 HTTP 404")
@@ -353,12 +340,7 @@ async def test_a_404_app_shell_is_rendered(web_page: Routes) -> None:
     ],
 )
 async def test_a_404_stays_gone_unless_an_app_renders_it(web_page: Routes, page: str, rendered: str) -> None:
-    web_page.answers.update(
-        {
-            "example.com": httpx.Response(404, html=page),
-            "browser.example.com": _browser({"patchright": rendered, "nodriver": rendered}),
-        }
-    )
+    _site(web_page, page, 404, patchright=rendered, nodriver=rendered)
     with pytest.raises(ToolError, match="不存在或已删除"):
         await read_url("https://example.com/docs/content", browser_url=BROWSER)
 
@@ -383,25 +365,18 @@ ANUBIS_PAGE = _page(
 async def test_plain_http_sends_js_challenges_but_not_captchas_to_the_browser(
     web_page: Routes, html: str, renders: bool
 ) -> None:
-    web_page.answers.update(
-        {"example.com": httpx.Response(200, html=html), "browser.example.com": _browser({"patchright": ARTICLE})}
-    )
+    _site(web_page, html, patchright=ARTICLE)
     if renders:
-        assert (await read_url("https://example.com/a", browser_url=BROWSER)).via == "browser"
+        assert (await read_url(PAGE, browser_url=BROWSER)).via == "browser"
     else:
         with pytest.raises(ToolError, match="验证"):
-            await read_url("https://example.com/a", browser_url=BROWSER)
+            await read_url(PAGE, browser_url=BROWSER)
         assert _engines(web_page) == []
 
 
 async def test_a_forced_browser_read_skips_plain_http(web_page: Routes) -> None:
-    web_page.answers.update(
-        {
-            "example.com": httpx.Response(200, html=_page("plain", "<p>plain text</p>")),
-            "browser.example.com": _browser({"patchright": ARTICLE}),
-        }
-    )
-    result = await read_url("https://example.com/b", browser_url=BROWSER, browser=True)
+    _site(web_page, _page("plain", "<p>plain text</p>"), patchright=ARTICLE)
+    result = await read_url(PAGE, browser_url=BROWSER, browser=True)
     assert (result.via, result.title) == ("browser", "测试文章")
     assert [r.url.host for r in web_page.seen] == ["browser.example.com"]
 
@@ -446,14 +421,6 @@ async def test_remote_without_content_or_with_a_wall_keeps_the_local_error(
         await read_url("https://example.com/a", remote=_remote(answer, []))
 
 
-async def test_definitive_errors_never_go_remote(local_tier: LocalTier) -> None:
-    local_tier(ToolError("这是图片链接，不是网页，请用看图工具查看"))
-    calls: list[str] = []
-    with pytest.raises(ToolError, match="图片"):
-        await read_url("https://example.com/a.png", remote=_remote(REMOTE_PAGE, calls))
-    assert calls == []
-
-
 async def test_remote_replaces_a_rendered_shell_but_not_a_short_adapter_answer(local_tier: LocalTier) -> None:
     calls: list[str] = []
     local_tier(Extracted("https://example.com/a", "米游社", "Loading...\n\n数据加载中", "browser"))
@@ -487,3 +454,26 @@ async def test_stalled_adapter_or_download_times_out(web_page: Routes) -> None:
         with pytest.raises(Unreadable, match="网页加载超时"):
             await read_url(url, timeout=0.01)
     assert time.perf_counter() - started < 10
+
+
+# --------------------------------------------------------------------------- pictures as handles
+
+
+async def test_an_image_link_becomes_an_image_handle(web_page: Routes) -> None:
+    web_page.answers["example.com"] = httpx.Response(200, content=b"\x89PNG", headers={"content-type": "image/png"})
+    ctx = run_ctx()
+    assert "img#1" in str(await web_tools.read_url(ctx, "https://example.com/cat"))
+    assert ctx.deps.handles.items["img#1"].data == {"url": "https://example.com/cat", "source": "web"}
+
+
+async def test_a_pages_picture_is_downloaded_with_the_pages_site_as_referer(
+    local_tier: LocalTier, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Weibo's image host answers 403 to a browser-like request that does not come from a Weibo page.
+    local_tier(Extracted("https://weibo.com/1/Abc", "帖子", "正文", "weibo", images=["https://img.example.com/a.jpg"]))
+    ctx = run_ctx()
+    assert "图 1 = img#1" in str(await web_tools.read_url(ctx, "https://weibo.com/1/Abc"))
+    cdn = Routes({"img.example.com": httpx.Response(200, content=b"jpg")})
+    monkeypatch.setattr(media, "guarded_client", cdn.client)
+    assert await media.media_bytes(FakeQQ(), 1, 2, ctx.deps.handles.items["img#1"], 1024) == (b"jpg", "file")
+    assert [r.headers.get("referer") for r in cdn.seen] == ["https://weibo.com/"]

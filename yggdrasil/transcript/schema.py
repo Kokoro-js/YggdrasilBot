@@ -200,6 +200,7 @@ class Entry(BaseModel):
     duration_ms: int | None = None  # assistant and tool entries
     usage: Usage | None = None
     finish: str | None = None
+    partial: bool | None = None  # the answer so far of a request that is still streaming: live transcripts only
     error: str | None = None  # assistant (provider error) and tool entries
     # tool
     call_id: str | None = None

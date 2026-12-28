@@ -13,6 +13,8 @@ from yggdrasil.qq import segments as seg
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import Dropped, QQError, Unconfirmed
 from yggdrasil.qq.segments import Segment
+from yggdrasil.qq.state import identity, should_quote
+from yggdrasil.settings import Settings
 from yggdrasil.transcript.notes import Blob, blob_id
 from yggdrasil.transcript.store import store_blobs
 
@@ -98,6 +100,29 @@ async def send_text(
     return message_id
 
 
+async def send_reply_text(
+    qq: QQ,
+    *,
+    group_id: int | None,
+    user_id: int,
+    trigger_message_id: int,
+    settings: Settings,
+    text: str,
+) -> int:
+    """A line to whoever sent ``trigger_message_id``: quoting it where the settings say a reply quotes."""
+    ident = await identity(qq)
+    quote = should_quote(group_id, trigger_message_id, settings.interaction.quote_reply)
+    return await send_text(
+        qq,
+        group_id=group_id,
+        user_id=user_id,
+        reply_to=trigger_message_id if quote else None,
+        text=text,
+        self_id=ident.self_id,
+        nickname=ident.nickname,
+    )
+
+
 # Uploading a picture can take QQ well over the adapter's 30 s api_timeout.
 SEND_IMAGE_TIMEOUT_S = 120.0
 
@@ -114,9 +139,11 @@ async def send_image(
     nickname: str,
     sticker: bool = False,
     mention_user_id: int | None = None,
+    card: dict[str, str] | None = None,
 ) -> int | None:
     """Images (with an optional line of text) as one plain message, replying to the trigger; ``sticker`` sends them
-    as stickers.
+    as stickers. ``card``: what the first image shows, kept with the message for later requests: ``summary``, the line
+    the chat history has in its place, and ``text``, which a request that quotes it gets (``normalize.card_text``).
 
     None: QQ didn't confirm (``Unconfirmed``, e.g. no answer within ``SEND_IMAGE_TIMEOUT_S``). The message almost
     always went out anyway (it did when the first drawing hit the default timeout), so callers must not send it again.
@@ -146,7 +173,10 @@ async def send_image(
     except Exception as e:
         LOGGER.warning("fetching the sent images back failed: {}", e)
         stored = [own_image() if s["type"] == "image" else s for s in segments]
-    record_self(group_id, self_id, nickname, message_id, await _keep_pictures(stored, images))
+    stored = await _keep_pictures(stored, images)
+    if card is not None and (shown := next((s for s in stored if s["type"] == "image"), None)) is not None:
+        shown["data"] = {**shown["data"], "card": card}
+    record_self(group_id, self_id, nickname, message_id, stored)
     return message_id
 
 
@@ -161,10 +191,11 @@ async def send_plain(
     self_id: int,
     nickname: str,
     mention_user_id: int | None = None,
+    card: dict[str, str] | None = None,
 ) -> int | None:
-    """A short answer (``BotReply`` mode=plain) as one ordinary message: its text, then its pictures. Like
-    :func:`send_text`, raises :class:`MessageDropped` when QQ swallows it in a group; like :func:`send_image`, None
-    when QQ didn't confirm a message with pictures."""
+    """A short answer (``BotReply`` mode=plain) as one ordinary message: its text, then its pictures (``card`` as for
+    :func:`send_image`). Like :func:`send_text`, raises :class:`MessageDropped` when QQ swallows it in a group; like
+    :func:`send_image`, None when QQ didn't confirm a message with pictures."""
     if not images:
         return await send_text(
             qq,
@@ -187,6 +218,7 @@ async def send_plain(
             self_id=self_id,
             nickname=nickname,
             mention_user_id=mention_user_id,
+            card=card,
         )
     except Dropped as e:
         if group_id is None:

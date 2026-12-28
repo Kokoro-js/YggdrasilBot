@@ -3,7 +3,8 @@
 import httpx
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted, paginate
+from tests.support.web import ask, read
+from yggdrasil.tools.web import paginate
 from yggdrasil.tools.web.adapters import hackernews
 
 HN_ITEM = {
@@ -38,10 +39,8 @@ def test_hacker_news_thread_keeps_tree_shape_through_pagination() -> None:
 
 async def test_hacker_news_item_uses_algolia_and_other_pages_fall_back() -> None:
     routes = Routes({"hn.algolia.com": httpx.Response(200, json=HN_ITEM)})
-    async with routes.client() as client:
-        result = await hackernews.item(client, httpx.URL("https://news.ycombinator.com/item?id=1"))
-        assert await hackernews.item(client, httpx.URL("https://news.ycombinator.com/newest")) is None
+    result = await read(hackernews.item, "https://news.ycombinator.com/item?id=1", routes)
+    assert await ask(hackernews.item, "https://news.ycombinator.com/newest", routes) is None
     assert [str(r.url) for r in routes.seen] == ["https://hn.algolia.com/api/v1/items/1"]
-    assert isinstance(result, Extracted)
     assert (result.title, result.final_url) == ("Show HN: a thing", "https://news.ycombinator.com/item?id=1")
     assert result.via == "hackernews"

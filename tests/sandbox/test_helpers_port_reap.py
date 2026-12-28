@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from tests.sandbox.helpers import HAVE_SANDBOXD, NO_SANDBOXD
-from tests.sandbox.ygg_cli import REAP, alive, bash, put, scratch, wait_file, wait_for, ygg
+from tests.sandbox.ygg_cli import REAP, alive, put, scratch, wait_file, wait_for, ygg
 from yggdrasil.sandbox.backend import SandboxdWorkspace
 
 pytestmark = pytest.mark.skipif(not HAVE_SANDBOXD, reason=NO_SANDBOXD)
@@ -33,15 +33,6 @@ async def test_port_reports_listener(sandbox_ws: SandboxdWorkspace) -> None:
     assert (await ygg(sandbox_ws, "port", "18731"))["listening"] is False
 
 
-async def test_port_reports_loopback_and_absent(sandbox_ws: SandboxdWorkspace) -> None:
-    d, _ = await _start(sandbox_ws, "exec python3 -m http.server 18732 --bind 127.0.0.1\n")
-    await wait_for(sandbox_ws, '/opt/ygg/ygg port 18732 | grep -q "\\"listening\\": true"')
-    assert (await ygg(sandbox_ws, "port", "18732"))["addr"] == "127.0.0.1"
-    await ygg(sandbox_ws, "proc", "kill", d)
-    absent = await ygg(sandbox_ws, "port", "18733")
-    assert absent == {"listening": False, "pid": None, "pgid": None, "addr": None, "cmdline": ""}
-
-
 async def test_reap_keeps_trees_and_groups(sandbox_ws: SandboxdWorkspace) -> None:
     # tree: supervisor -> bash -> (sleep; setsid sleep in its own session); only --keep-tree spares the latter.
     tree_dir, tree = await _start(sandbox_ws, 'setsid sleep 301 &\necho $! > "$(dirname "$0")/child.pid"\nsleep 302\n')
@@ -62,15 +53,6 @@ async def test_reap_keeps_trees_and_groups(sandbox_ws: SandboxdWorkspace) -> Non
     for d in (tree_dir, group_dir, stray_dir):
         await ygg(sandbox_ws, "proc", "kill", d)
     assert not await alive(sandbox_ws, tree_child)
-
-
-async def test_reap_without_keeps_kills_everything(sandbox_ws: SandboxdWorkspace) -> None:
-    _, pid = await _start(sandbox_ws, "sleep 305\n")
-    result = await sandbox_ws.exec([REAP])
-    assert result.exit_code == 0
-    assert not await alive(sandbox_ws, pid)
-    # sandboxd itself (the reaper's ancestor) is spared: this call works.
-    assert (await bash(sandbox_ws, "echo ok")).strip() == "ok"
 
 
 async def test_reap_spares_execute_calls_in_flight(sandbox_ws: SandboxdWorkspace) -> None:

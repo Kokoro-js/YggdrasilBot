@@ -1,10 +1,10 @@
-"""The database test guard (``tests/conftest.py``) refuses prod, remote non-test and non-empty unmarked databases."""
+"""The database test guard (``tests/fixtures.py``) refuses prod, remote non-test and non-empty unmarked databases."""
 
 from typing import Any
 
 import pytest
 
-from tests.conftest import TEST_DB_MARKER, assert_safe_test_target, ensure_test_database
+from tests.fixtures import TEST_DB_MARKER, assert_safe_test_target, ensure_test_database
 
 
 def test_safe_target_refuses_prod_and_remote_non_test_databases() -> None:

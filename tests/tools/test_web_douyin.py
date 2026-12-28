@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
 from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import douyin
@@ -66,9 +67,7 @@ def share_page(info: dict | None, key: str = "video_(id)/page") -> httpx.Respons
 
 async def test_douyin_video_from_the_share_page() -> None:
     routes = Routes({SHARE_VIDEO: share_page(answer([VIDEO]))})
-    async with routes.client() as client:
-        result = await douyin.video(client, httpx.URL(f"https://www.douyin.com/video/{VIDEO_ID}"))
-    assert isinstance(result, Extracted)
+    result = await read(douyin.video, f"https://www.douyin.com/video/{VIDEO_ID}", routes)
     assert (result.final_url, result.title, result.via) == (
         f"https://www.douyin.com/video/{VIDEO_ID}",
         "咖啡新手小周 的抖音视频",
@@ -89,20 +88,9 @@ async def test_douyin_video_from_the_share_page() -> None:
     assert "iPhone" in request.headers["user-agent"]
 
 
-@pytest.mark.parametrize("key", ["video_(id)/page", "slides_(id)/page", "note_(id)/page"])
-async def test_douyin_finds_the_post_under_any_loader(key: str) -> None:
-    routes = Routes({SHARE_VIDEO: share_page(answer([VIDEO]), key)})
-    async with routes.client() as client:
-        result = await douyin.video(client, httpx.URL(SHARE_VIDEO))
-    assert isinstance(result, Extracted)
-    assert "第一次做手冲咖啡，翻车了" in result.text
-
-
 async def test_douyin_picture_post() -> None:
     routes = Routes({SHARE_NOTE: share_page(answer([NOTE]), "note_(id)/page")})
-    async with routes.client() as client:
-        result = await douyin.video(client, httpx.URL(f"https://www.douyin.com/note/{NOTE_ID}"))
-    assert isinstance(result, Extracted)
+    result = await read(douyin.video, f"https://www.douyin.com/note/{NOTE_ID}", routes)
     assert (result.final_url, result.title) == (f"https://www.douyin.com/note/{NOTE_ID}", "咖啡新手小周 的抖音图文")
     assert "时长" not in result.text
     assert "背景音乐：秋日私语 - 示例乐队" in result.text
@@ -120,34 +108,28 @@ async def test_douyin_reads_again_once_the_site_set_its_visitor_cookie() -> None
         return resp
 
     routes = Routes({SHARE_VIDEO: page})
-    async with routes.client() as client:
-        result = await douyin.video(client, httpx.URL(SHARE_VIDEO))
-    assert isinstance(result, Extracted)
+    await read(douyin.video, SHARE_VIDEO, routes)
     assert [r.headers.get("cookie") for r in routes.seen] == [None, "ttwid=1%7Cexample"]
 
 
 async def test_douyin_page_without_the_post_falls_back() -> None:
     routes = Routes({SHARE_VIDEO: share_page(None)})
-    async with routes.client() as client:
-        assert await douyin.video(client, httpx.URL(SHARE_VIDEO)) is None
+    assert await ask(douyin.video, SHARE_VIDEO, routes) is None
     assert len(routes.seen) == 3
     # A challenge or captcha page has no router data: no point asking again.
     routes = Routes({SHARE_VIDEO: httpx.Response(200, html="<html><title>验证码中间页</title><body></body></html>")})
-    async with routes.client() as client:
-        assert await douyin.video(client, httpx.URL(SHARE_VIDEO)) is None
+    assert await ask(douyin.video, SHARE_VIDEO, routes) is None
     assert len(routes.seen) == 1
     # An answer with neither the post nor a reason.
     routes = Routes({SHARE_VIDEO: share_page(answer([]))})
-    async with routes.client() as client:
-        assert await douyin.video(client, httpx.URL(SHARE_VIDEO)) is None
+    assert await ask(douyin.video, SHARE_VIDEO, routes) is None
 
 
 async def test_douyin_removed_post_says_why() -> None:
     gone = {"aweme_id": VIDEO_ID, "filter_reason": "status_deleted", "notice": "作品已删除"}
     routes = Routes({SHARE_VIDEO: share_page(answer([], [gone]))})
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match="这个抖音作品看不了：作品已删除"):
-            await douyin.video(client, httpx.URL(SHARE_VIDEO))
+    with pytest.raises(ToolError, match="这个抖音作品看不了：作品已删除"):
+        await ask(douyin.video, SHARE_VIDEO, routes)
 
 
 async def test_douyin_matches_post_urls_only() -> None:

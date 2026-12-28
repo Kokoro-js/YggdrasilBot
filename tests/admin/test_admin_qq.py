@@ -1,10 +1,8 @@
 """The Milky connection settings: the token is write-only, every change is audited and reloads the bot."""
 
-from collections.abc import AsyncIterator
-
 import httpx
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from tests.admin.helpers import ADMIN
 from yggdrasil.crypto import decrypt
@@ -15,26 +13,8 @@ from yggdrasil.qq.milky_link import KEY
 TOKEN = "milky-secret-token"
 
 
-@pytest.fixture
-async def milky_row() -> AsyncIterator[None]:
-    """Run against no stored Milky setting; put back whatever was there, drop this test's audit rows."""
-    async with get_session() as s:
-        before = await s.get(SettingsDoc, KEY)
-        saved = dict(before.value) if before else None
-        if before is not None:
-            await s.delete(before)
-    yield
-    async with get_session() as s:
-        await s.execute(delete(ConfigAudit).where(ConfigAudit.actor == ADMIN, ConfigAudit.entity == "qq"))
-        await s.execute(delete(SettingsDoc).where(SettingsDoc.key == KEY))
-        if saved is not None:
-            s.add(SettingsDoc(key=KEY, value=saved))
-
-
 @pytest.mark.db
-async def test_the_token_is_stored_encrypted_and_never_shown(
-    client: httpx.AsyncClient, published: list[str], milky_row: None
-) -> None:
+async def test_the_token_is_stored_encrypted_and_never_shown(client: httpx.AsyncClient, published: list[str]) -> None:
     resp = await client.put("/api/qq/milky", json={"url": "http://yogurt:3000/", "token": f" {TOKEN} "})
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -50,11 +30,9 @@ async def test_the_token_is_stored_encrypted_and_never_shown(
         row = await s.get(SettingsDoc, KEY)
         assert row is not None
         assert decrypt(row.value["token_enc"].encode()) == TOKEN
-        audit = (
-            await s.scalars(select(ConfigAudit).where(ConfigAudit.actor == ADMIN, ConfigAudit.entity == "qq"))
-        ).all()
-    assert [(a.entity, a.entity_id, a.action) for a in audit] == [("qq", "milky", "update")]
-    assert TOKEN not in str(audit[0].detail)
+        [audit] = await s.scalars(select(ConfigAudit))
+    assert (audit.actor, audit.entity, audit.entity_id, audit.action) == (ADMIN, "qq", "milky", "update")
+    assert TOKEN not in str(audit.detail)
     assert published == ["qq.update milky"]
 
     # A new URL alone keeps the token.
@@ -63,9 +41,7 @@ async def test_the_token_is_stored_encrypted_and_never_shown(
 
 
 @pytest.mark.db
-async def test_clearing_the_token_then_the_setting(
-    client: httpx.AsyncClient, published: list[str], milky_row: None
-) -> None:
+async def test_clearing_the_token_then_the_setting(client: httpx.AsyncClient, published: list[str]) -> None:
     assert (await client.put("/api/qq/milky", json={"url": "http://yogurt:3000", "token": TOKEN})).status_code == 200
 
     cleared = await client.delete("/api/qq/milky/token")

@@ -5,6 +5,7 @@ Anthropic Messages API (new-api serves both; its Claude channels only support to
 latter). Embeddings, rerank and model listing always use OpenAI-compatible routes.
 """
 
+import base64
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -40,7 +41,7 @@ from yggdrasil.config import APP_CONFIG
 from yggdrasil.core.metrics import LLM_REQUESTS, LLM_TOKENS
 from yggdrasil.llm import decisions
 from yggdrasil.llm import images as image_api
-from yggdrasil.llm.catalog import UPSTREAM_PREFIX, ModelCaps
+from yggdrasil.llm.catalog import MANUAL_PREFIX, UPSTREAM_PREFIX, ModelCaps
 from yggdrasil.llm.decisions import Answer, DecisionError, Question
 from yggdrasil.llm.errors import note_fallback
 from yggdrasil.llm.images import GeneratedImages, ImageOptions, ImageVariant
@@ -54,6 +55,8 @@ OPENAI_API_FORMATS = frozenset({"openai", "openai_responses"})
 TASKS = (
     "chat",
     "tldr",
+    # Translates X posts for the cards of the xcard command.
+    "translate",
     "quick_ack",
     "ops",
     # Agent tasks inside sandboxes (omp via the LLM relay); Anthropic or OpenAI format providers.
@@ -63,6 +66,9 @@ TASKS = (
     "sticker",
     "moderation",
     "embedding",
+    # Vectors of pictures and texts in one space (yggdrasil.gallery): a multimodal model on an OpenAI-style
+    # /embeddings that takes image_url items, such as wemm-embedding-2b.
+    "image_embedding",
     "rerank",
     "memory_topic",
     "memory_glossary",
@@ -79,17 +85,28 @@ TASKS = (
 CHAT_TASKS = tuple(
     t
     for t in TASKS
-    if t not in ("agent", "moderation", "embedding", "rerank", "image", "image_precise", "sticker_pick")
+    if t
+    not in ("agent", "moderation", "embedding", "image_embedding", "rerank", "image", "image_precise", "sticker_pick")
 )
 # Capabilities a route's models must have; checked on save when the catalog knows the model.
 # Agents with tools or structured output (pydantic-ai output tools) need tool calling.
 TASK_NEEDS: dict[str, tuple[str, ...]] = {
     "vision": ("vision",),
     "sticker": ("vision", "tools"),
+    "translate": ("vision", "tools"),
     "image": ("image_output",),
     "image_precise": ("image_output",),
     **dict.fromkeys(
-        ("chat", "tldr", "ops", "agent", "memory_topic", "memory_glossary", "memory_profile", "memory_digest"),
+        (
+            "chat",
+            "tldr",
+            "ops",
+            "agent",
+            "memory_topic",
+            "memory_glossary",
+            "memory_profile",
+            "memory_digest",
+        ),
         ("tools",),
     ),
 }
@@ -253,8 +270,9 @@ _REASONING_CONTENT_VENDORS = frozenset({"moonshotai", "deepseek", "zhipuai", "al
 
 
 def display_name(p: ProviderInfo, model: str) -> str:
-    """The model as users may see it: the catalog match, never our provider or gateway prefixes."""
-    if caps := p.caps.get(model):
+    """The model as users may see it: the catalog match, never our provider or gateway prefixes. Capabilities typed
+    in by hand name no catalog entry, so such a model goes by its own id."""
+    if (caps := p.caps.get(model)) and not caps.catalog_id.startswith(MANUAL_PREFIX):
         vendor, sep, name = caps.catalog_id.removeprefix(UPSTREAM_PREFIX).partition("/")
         if sep:
             return f"{_VENDORS.get(vendor, vendor.capitalize())}/{name}"
@@ -586,6 +604,23 @@ async def embed(
         if resp.usage:
             record_usage("embedding", model, input_tokens=resp.usage.prompt_tokens, output_tokens=0)
     return out
+
+
+async def embed_mixed(task: str, inputs: Sequence[str | bytes]) -> list[list[float]]:
+    """Embed texts and JPEGs with ``task``'s model, in one request. A JPEG goes as an ``image_url`` item: not part of
+    OpenAI's own API, but how gateways serve multimodal embedding models."""
+    r = route(task)
+    p = _provider(snapshot(), r.provider_id, task)
+    items: list[Any] = [
+        i
+        if isinstance(i, str)
+        else {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(i).decode()}"}}
+        for i in inputs
+    ]
+    resp = await openai_client(p).embeddings.create(model=r.model, input=items)
+    if resp.usage:
+        record_usage(task, r.model, input_tokens=resp.usage.prompt_tokens, output_tokens=0)
+    return [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
 
 
 async def rerank(

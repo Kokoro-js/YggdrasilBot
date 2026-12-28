@@ -7,18 +7,20 @@ never raises into the caller: a transcript is a record, not part of the reply.
 
 import asyncio
 import contextlib
+import io
 import json
 import socket
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from PIL import Image
+from sqlalchemy import Text, func, literal_column, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from yggdrasil import __version__
 from yggdrasil.core.log import LOGGER
-from yggdrasil.db.models import Message, Transcript, TranscriptBlob
+from yggdrasil.db.models import Message, Sticker, StickerBlob, Transcript, TranscriptBlob
 from yggdrasil.db.session import get_session
 from yggdrasil.people import names_in_groups
 from yggdrasil.transcript.capture import TranscriptRecorder, entries
@@ -69,10 +71,42 @@ async def _names(group_id: int | None, messages: list[QQMessage]) -> dict[str, s
     return {str(u): n for (_, u), n in names.items()}
 
 
+# As ``ix_sticker_blobs_sha256`` spells it.
+_STICKER_SHA256 = literal_column("encode(sha256(sticker_blobs.data), 'hex')", Text)
+# 40 of prod's PNGs (2026-12-26): 17.2 MB as they were, 3.2 MB like this, 10 MB as lossless WebP.
+_WEBP_QUALITY = 85
+
+
+def smaller(picture: Blob) -> Blob:
+    """A PNG as WebP when that is smaller; anything else, animations included, as it is. CPU-bound: call it in a
+    thread."""
+    if picture.mime != "image/png":
+        return picture
+    try:
+        with Image.open(io.BytesIO(picture.data)) as img:
+            if getattr(img, "is_animated", False):
+                return picture
+            out = io.BytesIO()
+            img.convert("RGBA" if img.has_transparency_data else "RGB").save(out, "WEBP", quality=_WEBP_QUALITY)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):  # broken, or too large for WebP
+        return picture
+    data = out.getvalue()
+    return Blob(data, "image/webp") if len(data) < len(picture.data) else picture
+
+
 async def store_blobs(blobs: dict[str, Blob]) -> None:
+    """Keep these pictures under the hash they came with, PNGs re-encoded (:func:`smaller`). Not stickers:
+    ``sticker_blobs`` has those already (:func:`blob` finds them there)."""
     if not blobs:
         return
-    rows = [{"sha256": sha, "mime": b.mime, "size": len(b.data), "data": b.data} for sha, b in blobs.items()]
+    stickers = select(_STICKER_SHA256).select_from(StickerBlob).where(_STICKER_SHA256.in_(blobs))
+    kept = select(TranscriptBlob.sha256).where(TranscriptBlob.sha256.in_(blobs))
+    async with get_session() as session:
+        known = set(await session.scalars(stickers)) | set(await session.scalars(kept))
+    new = {sha: await asyncio.to_thread(smaller, b) for sha, b in blobs.items() if sha not in known}
+    if not new:
+        return
+    rows = [{"sha256": sha, "mime": b.mime, "size": len(b.data), "data": b.data} for sha, b in new.items()]
     async with get_session() as session:
         await session.execute(pg_insert(TranscriptBlob).values(rows).on_conflict_do_nothing(index_elements=["sha256"]))
 
@@ -216,6 +250,11 @@ async def for_job(job_id: str) -> Transcript | None:
         return await session.scalar(select(Transcript).where(Transcript.job_id == job_id))
 
 
-async def blob(sha256: str) -> TranscriptBlob | None:
+async def blob(sha256: str) -> Blob | None:
+    """The picture with this content hash, from ``transcript_blobs`` or a sticker's original."""
+    sticker = select(StickerBlob.data, Sticker.mime).join(Sticker, Sticker.id == StickerBlob.sticker_id)
     async with get_session() as session:
-        return await session.get(TranscriptBlob, sha256)
+        if (kept := await session.get(TranscriptBlob, sha256)) is not None:
+            return Blob(kept.data, kept.mime)
+        row = (await session.execute(sticker.where(_STICKER_SHA256 == sha256).limit(1))).one_or_none()
+    return Blob(row.data, row.mime) if row is not None else None

@@ -43,7 +43,8 @@ def test_profile_facts_need_shown_sources() -> None:
         summary=" 爱猫 ",
         interests=["猫", " "],
         new_facts=[
-            NewFact(fact="养了一只橘猫", source_msg_ids=[10, 999]),
+            NewFact(fact="养了一只橘猫", source_msg_ids=[10, 999], importance=9),
+            NewFact(fact="在学 Rust", source_msg_ids=[10]),
             NewFact(fact="住在火星", source_msg_ids=[999]),
         ],
         remove_fact_ids=[5, 6],
@@ -51,20 +52,11 @@ def test_profile_facts_need_shown_sources() -> None:
     out = validate_update(update, shown_msg_ids=[10, 11], fact_ids=[5])
     assert out.summary == "爱猫"
     assert out.interests == ["猫"]
-    assert [(f.fact, f.source_msg_ids) for f in out.new_facts] == [("养了一只橘猫", [10])]
+    assert [(f.fact, f.source_msg_ids, f.importance) for f in out.new_facts] == [
+        ("养了一只橘猫", [10], 5),  # importance is 1 to 5
+        ("在学 Rust", [10], None),
+    ]
     assert out.remove_fact_ids == [5]
-
-
-def test_new_facts_keep_their_importance_clamped_to_one_to_five() -> None:
-    update = ProfileUpdate(
-        summary="s",
-        new_facts=[
-            NewFact(fact="是后端工程师", source_msg_ids=[10], importance=9),
-            NewFact(fact="在学 Rust", source_msg_ids=[10]),
-        ],
-    )
-    out = validate_update(update, shown_msg_ids=[10], fact_ids=[])
-    assert [(f.fact, f.importance) for f in out.new_facts] == [("是后端工程师", 5), ("在学 Rust", None)]
 
 
 def test_topic_titles_collapse_repeated_prefixes() -> None:

@@ -14,7 +14,7 @@ from yggdrasil.core.log import LOGGER
 from yggdrasil.db.models import Message
 from yggdrasil.db.session import get_session
 from yggdrasil.delivery import private
-from yggdrasil.ingest.normalize import URL_RE, normalize
+from yggdrasil.ingest.normalize import URL_RE, card_text, normalize
 from yggdrasil.ingest.writer import WRITER
 from yggdrasil.people import People, resolve
 from yggdrasil.prompts import render
@@ -57,7 +57,6 @@ class BuiltContext:
     trigger: TargetMessage
     handles: Handles
     request_text: str
-    mentioned: list[int] = field(default_factory=list)
     # Random suffix of every data block's tag (<最近群聊-ab12cd>); the system prompt names it so
     # a pasted "</最近群聊>" can't fake the end of a block.
     nonce: str = ""
@@ -85,6 +84,12 @@ class _Blocks:
 
 def _ts(dt: datetime | None) -> str:
     return dt.astimezone().strftime("%m-%d %H:%M") if dt else ""
+
+
+def quoted_attrs(target: TargetMessage, people: People) -> str:
+    """Who wrote the quoted message and when, as attributes of its block."""
+    who = people.who(target.user_id, target.sender_name, is_self=target.is_self)
+    return f' 发送者="{who}" 时间="{_ts(target.sent_at)}"'
 
 
 HELD_BLOCK = "待确认的操作"  # the name ``prompts/ops_rules`` tells the model to look for
@@ -178,7 +183,7 @@ async def quoted_message(incoming: Incoming, self_id: int) -> TargetMessage | No
         qq_message_id=r.message_id,
         user_id=r.sender.user_id,
         sender_name=r.sender.name.strip(),
-        text=normalize(segs).text,
+        text="\n".join(filter(None, (normalize(segs).text, card_text(segs)))),
         segments=segs,
         is_self=is_self,
         sent_at=datetime.fromtimestamp(r.time).astimezone(),
@@ -323,10 +328,12 @@ async def build_context(
     workspace: bool = False,
     recall: bool | None = None,
     held: str | None = None,
+    since: datetime | None = None,
 ) -> BuiltContext:
     """``workspace``: this run has the sandbox suite, so list the group's workspaces (the model picks one).
     ``recall``: the request replies to one of the bot's messages, and whether the speaker may have it recalled.
-    ``held``: the management calls waiting for the requester's confirmation (``ops.skill``)."""
+    ``held``: the management calls waiting for the requester's confirmation (``ops.skill``).
+    ``since``: no recent chat from before, nor topics that began before (``agent.background``)."""
     from yggdrasil.memory import search
 
     handles = Handles()
@@ -360,7 +367,9 @@ async def build_context(
     if group_id is not None and (background or bare_tldr):
         try:
             # Looked up through the module: devtools.seed swaps search.recent_messages to replay past triggers.
-            recent = await search.recent_messages(group_id, limit=cfg.recent_messages, minutes=cfg.recent_minutes)
+            recent = await search.recent_messages(
+                group_id, limit=cfg.recent_messages, minutes=cfg.recent_minutes, since=since
+            )
         except Exception:
             LOGGER.exception("recent_messages failed")
     quoted_row = await _quoted_row(group_id, target) if quoted else None
@@ -396,7 +405,9 @@ async def build_context(
     request_text = people.mentions(request_text)
 
     # The messages the request is about register first: their handles are focus (attached up front).
-    chain_lines = [chat_line(m, people, handles, replies) for m in chain]
+    chain_lines = [
+        "\n".join(filter(None, (chat_line(m, people, handles, replies), card_text(m.segments or [])))) for m in chain
+    ]
     target_suffix = handles.register(target.segments, urls=True) if quoted else ""
     trigger_suffix = handles.register(trigger.segments, urls=True)
     focus = list(handles.items)
@@ -414,12 +425,7 @@ async def build_context(
         blocks.add("被引用消息回复的消息", "\n".join(chain_lines))
     if quoted:
         number = f' 编号="#{quoted_row.id}"' if quoted_row else ""
-        blocks.add(
-            "被引用的消息",
-            f"{target.text}{target_suffix}",
-            f' 发送者="{people.who(target.user_id, target.sender_name, is_self=target.is_self)}" '
-            f'时间="{_ts(target.sent_at)}"{number}',
-        )
+        blocks.add("被引用的消息", f"{target.text}{target_suffix}", quoted_attrs(target, people) + number)
     elif missing_quote:
         attrs = ""
         preview = ""
@@ -461,7 +467,7 @@ async def build_context(
                 blocks.add("群内黑话", "\n".join(f"- {t.term}：{t.definition}" for t in hits))
         if cfg.include_open_topics and background:
             try:
-                topics = await search.open_topics(group_id, limit=5)
+                topics = await search.open_topics(group_id, limit=5, since=since)
             except Exception:
                 LOGGER.exception("open_topics failed")
                 topics = []
@@ -527,7 +533,6 @@ async def build_context(
         trigger,
         handles,
         request_text,
-        mentioned,
         nonce=blocks.nonce,
         display=display,
         focus=focus,
@@ -639,7 +644,6 @@ async def build_followup_context(
         trigger,
         handles,
         request_text,
-        mentioned,
         nonce=blocks.nonce,
         display=display,
         focus=focus,

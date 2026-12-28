@@ -42,7 +42,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Redis is an in-process fake in the tests (tests/conftest.py); only Postgres runs as a service.
+    # Redis is an in-process fake in the tests (tests/fixtures.py); only Postgres runs as a service.
     services:
       postgres:
         image: paradedb/paradedb:0.26.0-pg18
@@ -66,7 +66,7 @@ jobs:
         run: |
           export YGG_SECRET_KEY="$(uv run python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
           uv run alembic upgrade head
-          uv run pytest -q -rs --durations=15
+          uv run pytest -q -rs --durations=15 -n auto
 
   # Dashboard (web/): the generated API client matches web/openapi.json (which the check job's tests hold to the
   # admin API), and the app type-checks and builds.
@@ -177,7 +177,7 @@ jobs:
           # vX.Y.Z is what argocd-image-updater deploys; latest/main/sha-* are for Docker Compose & manual pins.
           tags: |
             type=semver,pattern=v{{version}}
-            type=sha,prefix=sha-
+            type=sha,prefix=sha-,enable={{is_default_branch}}
             type=raw,value=main,enable={{is_default_branch}}
             type=raw,value=latest,enable={{is_default_branch}}
       - name: Build and push

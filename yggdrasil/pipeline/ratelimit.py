@@ -1,17 +1,15 @@
-"""Fixed-window rate limits, daily token budgets (Redis) and per-process concurrency slots."""
+"""Fixed-window rate limits (Redis) and per-process concurrency slots."""
 
 import asyncio
 import contextlib
 from collections import Counter
 from collections.abc import AsyncIterator
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from yggdrasil.core.metrics import RATELIMIT_REJECTED
+from yggdrasil.execution import tokens
 from yggdrasil.kv import redis_client
 from yggdrasil.settings import RateLimitSettings
 
-_TZ = ZoneInfo("Asia/Shanghai")
 _semaphores: dict[tuple[str, int | None, int], asyncio.Semaphore] = {}
 _waiting: Counter[tuple[int | None, int]] = Counter()
 
@@ -26,10 +24,6 @@ async def _hit(key: str, window_s: int, limit: int) -> bool:
     return int(count) <= limit
 
 
-def _day() -> str:
-    return datetime.now(_TZ).strftime("%Y%m%d")
-
-
 async def check(group_id: int | None, user_id: int, cfg: RateLimitSettings, *, superuser: bool) -> str | None:
     """Return a rejection reason, or None if allowed. Superusers bypass limits."""
     if superuser:
@@ -37,35 +31,17 @@ async def check(group_id: int | None, user_id: int, cfg: RateLimitSettings, *, s
     g = group_id or 0
     checks = [
         (f"ygg:rl:u:{user_id}:m", 60, cfg.user_per_minute, "user_minute"),
-        (f"ygg:rl:u:{user_id}:d:{_day()}", 86400, cfg.user_per_day, "user_day"),
+        (f"ygg:rl:u:{user_id}:d:{tokens.today()}", 86400, cfg.user_per_day, "user_day"),
         (f"ygg:rl:g:{g}:m", 60, cfg.group_per_minute, "group_minute"),
     ]
     for key, window, limit, scope in checks:
         if limit > 0 and not await _hit(key, window, limit):
             RATELIMIT_REJECTED.add(1, {"scope": scope})
             return scope
-    if await tokens_exhausted(group_id, cfg):
+    if await tokens.exhausted(group_id, cfg):
         RATELIMIT_REJECTED.add(1, {"scope": "group_tokens"})
         return "group_tokens"
     return None
-
-
-async def tokens_exhausted(group_id: int | None, cfg: RateLimitSettings) -> bool:
-    """Whether the group has used up today's token budget."""
-    if group_id is None or cfg.group_daily_tokens <= 0:
-        return False
-    used = await redis_client().get(f"ygg:tok:g:{group_id}:{_day()}")
-    return bool(used) and int(used) >= cfg.group_daily_tokens
-
-
-async def add_tokens(group_id: int | None, tokens: int) -> None:
-    if group_id is None or tokens <= 0:
-        return
-    key = f"ygg:tok:g:{group_id}:{_day()}"
-    pipe = redis_client().pipeline()
-    pipe.incrby(key, tokens)
-    pipe.expire(key, 2 * 86400, nx=True)
-    await pipe.execute()
 
 
 def _sem(kind: str, key: int | None, limit: int) -> asyncio.Semaphore:

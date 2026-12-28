@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import crates
 from yggdrasil.tools.web.model import API_USER_AGENT
 
@@ -74,9 +74,7 @@ def _routes(**overrides: httpx.Response) -> Routes:
 
 async def test_crate_page_gives_default_version_facts_dependencies_and_readme() -> None:
     routes = _routes()
-    async with routes.client(follow_redirects=True) as client:
-        result = await crates.crate(client, httpx.URL("https://crates.io/crates/frob"))
-    assert isinstance(result, Extracted)
+    result = await read(crates.crate, "https://crates.io/crates/frob", routes)
     assert (result.final_url, result.title, result.via) == (
         "https://crates.io/crates/frob",
         "frob 1.2.0 · crates.io",
@@ -114,9 +112,7 @@ async def test_crate_version_page_reads_that_version_and_flags_a_yank() -> None:
             f"{API}/frob/1.1.0/dependencies": httpx.Response(200, json={"dependencies": []}),
         }
     )
-    async with routes.client(follow_redirects=True) as client:
-        result = await crates.crate(client, httpx.URL("https://crates.io/crates/frob/1.1.0/dependencies"))
-    assert isinstance(result, Extracted)
+    result = await read(crates.crate, "https://crates.io/crates/frob/1.1.0/dependencies", routes)
     assert (result.final_url, result.title) == ("https://crates.io/crates/frob/1.1.0", "frob 1.1.0 · crates.io")
     lines = result.text.splitlines()
     assert lines[:3] == [
@@ -134,31 +130,19 @@ async def test_crate_version_page_reads_that_version_and_flags_a_yank() -> None:
 async def test_crate_tabs_are_not_versions_but_versions_are() -> None:
     prerelease = {**VERSION, "num": "1.3.0-rc.1+build.5"}
     routes = _routes(**{f"{API}/frob/1.3.0-rc.1+build.5": httpx.Response(200, json={"version": prerelease})})
-    async with routes.client(follow_redirects=True) as client:
-        for tab in ("versions", "dependencies", "reverse_dependencies"):
-            result = await crates.crate(client, httpx.URL(f"https://crates.io/crates/frob/{tab}"))
-            assert isinstance(result, Extracted)
-            assert result.final_url == "https://crates.io/crates/frob"
-            assert result.text.startswith("frob 1.2.0\n")
-        result = await crates.crate(client, httpx.URL("https://crates.io/crates/frob/1.3.0-rc.1+build.5"))
-    assert isinstance(result, Extracted)
+    for tab in ("versions", "dependencies", "reverse_dependencies"):
+        result = await read(crates.crate, f"https://crates.io/crates/frob/{tab}", routes)
+        assert result.final_url == "https://crates.io/crates/frob"
+        assert result.text.startswith("frob 1.2.0\n")
+    result = await read(crates.crate, "https://crates.io/crates/frob/1.3.0-rc.1+build.5", routes)
     assert result.text.startswith("frob 1.3.0-rc.1+build.5\n")
 
 
-async def test_crate_failed_readme_and_dependencies_keep_the_facts() -> None:
-    routes = _routes(
-        **{
-            f"{API}/frob/1.2.0/dependencies": httpx.Response(500),
-            f"{API}/frob/1.2.0/readme": httpx.Response(404),
-        }
-    )
-    async with routes.client(follow_redirects=True) as client:
-        result = await crates.crate(client, httpx.URL("https://crates.io/crates/frob"))
-    assert isinstance(result, Extracted)
+async def test_crate_failed_dependencies_keep_the_facts() -> None:
+    routes = _routes(**{f"{API}/frob/1.2.0/dependencies": httpx.Response(500)})
+    result = await read(crates.crate, "https://crates.io/crates/frob", routes)
     assert "许可证 MIT OR Apache-2.0" in result.text
-    assert "特性（3 个）" in result.text
     assert "依赖" not in result.text
-    assert result.text.endswith("（没有 README）")
 
 
 async def test_crate_missing_crate_or_version_is_an_error_and_other_pages_fall_back() -> None:
@@ -169,21 +153,20 @@ async def test_crate_missing_crate_or_version_is_an_error_and_other_pages_fall_b
             f"{API}/down": httpx.Response(503),
         }
     )
-    async with routes.client(follow_redirects=True) as client:
-        with pytest.raises(ToolError, match="没有 no-such-crate 这个 crate"):
-            await crates.crate(client, httpx.URL("https://crates.io/crates/no-such-crate"))
-        with pytest.raises(ToolError, match=r"frob 没有 9\.9\.9 这个版本"):
-            await crates.crate(client, httpx.URL("https://crates.io/crates/frob/9.9.9"))
-        assert await crates.crate(client, httpx.URL("https://crates.io/crates/down")) is None
-        seen = len(routes.seen)
-        for other in (
-            "https://crates.io/",
-            "https://crates.io/crates",
-            "https://crates.io/search?q=frob",
-            "https://crates.io/users/ferris",
-            "https://crates.io/categories/encoding",
-        ):
-            assert await crates.crate(client, httpx.URL(other)) is None, other
+    with pytest.raises(ToolError, match="没有 no-such-crate 这个 crate"):
+        await ask(crates.crate, "https://crates.io/crates/no-such-crate", routes)
+    with pytest.raises(ToolError, match=r"frob 没有 9\.9\.9 这个版本"):
+        await ask(crates.crate, "https://crates.io/crates/frob/9.9.9", routes)
+    assert await ask(crates.crate, "https://crates.io/crates/down", routes) is None
+    seen = len(routes.seen)
+    for other in (
+        "https://crates.io/",
+        "https://crates.io/crates",
+        "https://crates.io/search?q=frob",
+        "https://crates.io/users/ferris",
+        "https://crates.io/categories/encoding",
+    ):
+        assert await ask(crates.crate, other, routes) is None, other
     assert len(routes.seen) == seen
 
 

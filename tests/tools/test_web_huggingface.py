@@ -3,7 +3,7 @@
 import httpx
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted
+from tests.support.web import ask, read
 from yggdrasil.tools.web.adapters import huggingface
 
 HF_MODEL = {
@@ -28,11 +28,9 @@ async def test_hugging_face_model_gives_the_card_not_the_widgets() -> None:
             "https://huggingface.co/acme/tiny-gguf/raw/main/README.md": httpx.Response(200, text=HF_README),
         }
     )
-    async with routes.client() as client:
-        result = await huggingface.repo(client, httpx.URL("https://huggingface.co/acme/tiny-gguf"))
-        for other in ("https://huggingface.co/spaces/acme/demo", "https://huggingface.co/acme"):
-            assert await huggingface.repo(client, httpx.URL(other)) is None
-    assert isinstance(result, Extracted)
+    result = await read(huggingface.repo, "https://huggingface.co/acme/tiny-gguf", routes)
+    for other in ("https://huggingface.co/spaces/acme/demo", "https://huggingface.co/acme"):
+        assert await ask(huggingface.repo, other, routes) is None
     assert (result.title, result.via) == ("acme/tiny-gguf · Hugging Face", "huggingface")
     assert result.text == (
         "模型：acme/tiny-gguf\n"
@@ -66,9 +64,7 @@ async def test_hugging_face_gated_card_comes_from_the_page() -> None:
             "https://huggingface.co/datasets/acme/corpus": httpx.Response(200, html=page),
         }
     )
-    async with routes.client() as client:
-        result = await huggingface.repo(client, httpx.URL("https://huggingface.co/datasets/acme/corpus"))
-    assert isinstance(result, Extracted)
+    result = await read(huggingface.repo, "https://huggingface.co/datasets/acme/corpus", routes)
     assert result.final_url == "https://huggingface.co/datasets/acme/corpus"
     assert "（受限仓库：要登录并同意作者的条款才能下载文件）" in result.text
     assert result.text.endswith("数据集卡（README）：\n\n## Dataset Summary\n\nTen million example sentences.")

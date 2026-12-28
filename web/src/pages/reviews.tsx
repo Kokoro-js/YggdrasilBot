@@ -24,8 +24,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { fmtTime } from "@/lib/format";
 
-type Status = "pending" | "approved" | "rejected" | "expired";
-const STATUS_LABELS: Record<Status, string> = { pending: "待审核", approved: "已通过", rejected: "已拒绝", expired: "已过期" };
+type Status = "pending" | "sending" | "approved" | "rejected" | "expired";
+const STATUS_LABELS: Record<Status, string> = {
+  pending: "待审核",
+  sending: "发送中",
+  approved: "已通过",
+  rejected: "已拒绝",
+  expired: "已过期",
+};
 const LIMIT = 20;
 
 export function ReviewsPage() {

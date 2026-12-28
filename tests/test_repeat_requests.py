@@ -41,7 +41,7 @@ def group(monkeypatch: pytest.MonkeyPatch, snapshot: Callable[..., Snapshot]) ->
         g.reactions.append((message_id, emoji))
 
     async def run(self: invoke.Invocator) -> str:
-        g.started.append(self.trigger_message_id)
+        g.started.append(self.incoming.message_id)
         return g.outcomes.pop(0) if g.outcomes else "ok"
 
     monkeypatch.setattr(invoke, "react", react)

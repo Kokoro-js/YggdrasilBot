@@ -1,20 +1,19 @@
 """Sticker collection (ingest -> stickers / usage / blobs) and vision tagging, against the local database."""
 
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
-from tests.support.db import purge_groups
-from tests.support.files import png
+from tests.support.files import color_of, png
 from tests.support.groups import fresh_group
 from tests.support.models import streaming_model
-from yggdrasil.db.models import Sticker, StickerBlob, StickerUsage
+from yggdrasil.db.models import Sticker, StickerBlob, StickerUsage, TranscriptBlob
 from yggdrasil.db.session import get_session
 from yggdrasil.ingest.writer import IncomingMessage, IngestWriter
 from yggdrasil.memory import llm
@@ -22,15 +21,13 @@ from yggdrasil.runtime import Snapshot
 from yggdrasil.stickers import collect, tagging
 from yggdrasil.stickers.collect import COLLECTOR, TOO_LARGE, PendingFetch
 from yggdrasil.tools.errors import ToolError
+from yggdrasil.transcript import store
+from yggdrasil.transcript.notes import Blob, blob_id
 
 pytestmark = pytest.mark.db
 
 GROUP_A, GROUP_B = fresh_group(), fresh_group()
-TOP = 10**12  # seen_count that puts test stickers first in the tagging queue
-
-
-def _png() -> bytes:
-    return png(size=(4, 3))
+PNG = png(size=(4, 3))
 
 
 def _sticker_seg(ref: str) -> dict[str, Any]:
@@ -51,19 +48,8 @@ def _msg(group_id: int, *segments: dict[str, Any], is_self: bool = False) -> Inc
     )
 
 
-@pytest.fixture
-async def refs() -> AsyncIterator[Callable[[], str]]:
-    made: list[str] = []
-
-    def new() -> str:
-        made.append(uuid.uuid4().hex + uuid.uuid4().hex[:8])  # shaped like a sha1
-        return made[-1]
-
-    yield new
-    await COLLECTOR.drain()
-    async with get_session() as session:
-        await session.execute(delete(Sticker).where(Sticker.ref.in_(made)))
-    await purge_groups(GROUP_A, GROUP_B)
+def _sha1() -> str:
+    return uuid.uuid4().hex + uuid.uuid4().hex[:8]
 
 
 @pytest.fixture
@@ -75,7 +61,7 @@ def fetches(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         ref = item.media_ref.removeprefix("res-")
         plan["calls"].append(ref)
         queued = plan.get(ref) or []
-        outcome = queued.pop(0) if queued else _png()
+        outcome = queued.pop(0) if queued else PNG
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -99,15 +85,9 @@ async def _ingest(*messages: IncomingMessage) -> None:
     await COLLECTOR.drain()
 
 
-async def test_sightings_count_per_group_and_the_image_is_saved_once(
-    refs: Callable[[], str], fetches: dict[str, list[Any]]
-) -> None:
-    x = refs()
-    package, emoji = refs(), refs()  # market face ids, cleaned up with the refs
-    photo = {
-        "type": "image",
-        "data": {"ref": "p", "url": "https://example.com/p", "summary": "[图片]", "sticker": False, "sha1": refs()},
-    }
+async def test_sightings_count_per_group_and_the_image_is_saved_once(fetches: dict[str, list[Any]]) -> None:
+    x = _sha1()
+    package, emoji = _sha1(), _sha1()  # market face ids
     market = {
         "type": "market_face",
         "data": {"emoji_package_id": package, "emoji_id": emoji, "key": "k", "summary": "[吃瓜]", "url": ""},
@@ -115,7 +95,7 @@ async def test_sightings_count_per_group_and_the_image_is_saved_once(
     await _ingest(
         _msg(GROUP_A, _sticker_seg(x)),
         _msg(GROUP_A, _sticker_seg(x), market),
-        _msg(GROUP_B, _sticker_seg(x), photo),
+        _msg(GROUP_B, _sticker_seg(x)),
         _msg(GROUP_B, _sticker_seg(x), is_self=True),  # the bot's own messages are not sightings
     )
     st = await _sticker(x)
@@ -135,22 +115,42 @@ async def test_sightings_count_per_group_and_the_image_is_saved_once(
                 )
             ).all()
         )
-        assert await session.scalar(select(StickerBlob.data).where(StickerBlob.sticker_id == st.id)) == _png()
+        assert await session.scalar(select(StickerBlob.data).where(StickerBlob.sticker_id == st.id)) == PNG
         face = await session.scalar(select(Sticker).where(Sticker.ref == f"{package}:{emoji}"))
     assert usage == {GROUP_A: 2, GROUP_B: 1}
     assert face is not None
     assert (face.kind, face.status, face.summary, face.emoji_id) == ("mface", "ready", "吃瓜", emoji)
-    assert fetches["calls"] == [x]  # the photo is not a sticker
+    assert fetches["calls"] == [x]
 
     await _ingest(_msg(GROUP_B, _sticker_seg(x)))
     assert (await _sticker(x)).seen_count == 4
     assert fetches["calls"] == [x]  # already saved: no second download
 
 
-async def test_failed_download_is_retried_on_the_next_sighting_but_an_oversized_one_is_not(
-    refs: Callable[[], str], fetches: dict[str, list[Any]]
+@pytest.mark.parametrize("shown_first", [True, False])
+async def test_a_sticker_a_run_showed_is_stored_once_and_still_found(
+    fetches: dict[str, list[Any]], shown_first: bool
 ) -> None:
-    flaky, huge = refs(), refs()
+    ref, other, sha = _sha1(), png("blue", size=(300, 300)), blob_id(PNG)
+    shown = {sha: Blob(PNG, "image/png"), blob_id(other): Blob(other, "image/png")}
+    if shown_first:
+        await store.store_blobs(shown)
+    await _ingest(_msg(GROUP_A, _sticker_seg(ref)))
+    await store.store_blobs(shown)
+    async with get_session() as session:
+        kept = set(await session.scalars(select(TranscriptBlob.sha256)))
+    assert kept == {blob_id(other)}
+    assert await store.blob(sha) == Blob(PNG, "image/png")
+    found = await store.blob(blob_id(other))
+    assert found is not None
+    assert (found.mime, color_of(found.data)) == ("image/webp", "blue")
+    assert await store.blob("not a hash") is None
+
+
+async def test_failed_download_is_retried_on_the_next_sighting_but_an_oversized_one_is_not(
+    fetches: dict[str, list[Any]],
+) -> None:
+    flaky, huge = _sha1(), _sha1()
     fetches[flaky] = [RuntimeError("link expired")]
     fetches[huge] = [ToolError("文件太大（超过 5MB）")]
     await _ingest(_msg(GROUP_A, _sticker_seg(flaky), _sticker_seg(huge)))
@@ -175,12 +175,12 @@ def _model(answers: list[dict[str, Any] | Exception]) -> FunctionModel:
     return streaming_model(respond)
 
 
-async def _untagged(ref: str, seen: int) -> None:
+async def _untagged(ref: str, seen: int = 1) -> None:
     async with get_session() as session:
         st = Sticker(kind="image", ref=ref, status="untagged", summary="动画表情", seen_count=seen)
         session.add(st)
         await session.flush()
-        session.add(StickerBlob(sticker_id=st.id, data=_png()))
+        session.add(StickerBlob(sticker_id=st.id, data=PNG))
 
 
 SAFE = {
@@ -193,12 +193,12 @@ SAFE = {
 GORE = {"description": "血腥画面", "emotions": ["惊吓"], "usage": "不适合", "safe": False, "unsafe_category": "gore"}
 
 
-async def test_tagging_fills_the_tags_and_only_flags_unsafe_stickers_by_default(refs: Callable[[], str]) -> None:
-    cat, gore = refs(), refs()
-    await _untagged(cat, TOP + 1)
-    await _untagged(gore, TOP)
+async def test_tagging_fills_the_tags_and_only_flags_unsafe_stickers_by_default() -> None:
+    cat, gore = _sha1(), _sha1()
+    await _untagged(cat, 2)
+    await _untagged(gore)
     with llm.override_models(sticker=_model([SAFE, GORE])):
-        assert await tagging.tag_pending(limit=2) == {"tagged": 2, "unsafe": 1, "failed": 0}
+        assert await tagging.tag_pending() == {"tagged": 2, "unsafe": 1, "failed": 0}
     st = await _sticker(cat)
     assert (st.status, st.description, st.ocr_text, st.emotions, st.usage) == (
         "ready",
@@ -212,24 +212,22 @@ async def test_tagging_fills_the_tags_and_only_flags_unsafe_stickers_by_default(
     assert (flagged.status, flagged.enabled, flagged.unsafe_category) == ("ready", True, "gore")
 
 
-async def test_the_moderation_setting_disables_unsafe_stickers(
-    refs: Callable[[], str], snapshot: Callable[..., Snapshot]
-) -> None:
+async def test_the_moderation_setting_disables_unsafe_stickers(snapshot: Callable[..., Snapshot]) -> None:
     snapshot(global_settings_doc={"moderation": {"disable_unsafe_stickers": True}})
-    gore = refs()
-    await _untagged(gore, TOP)
+    gore = _sha1()
+    await _untagged(gore)
     with llm.override_models(sticker=_model([GORE])):
-        await tagging.tag_pending(limit=1)
+        await tagging.tag_pending()
     st = await _sticker(gore)
     assert (st.enabled, st.unsafe_category) == (False, "gore")
 
 
-async def test_tagging_gives_up_after_three_failures(refs: Callable[[], str]) -> None:
-    broken = refs()
-    await _untagged(broken, TOP)
+async def test_tagging_gives_up_after_three_failures() -> None:
+    broken = _sha1()
+    await _untagged(broken)
     for expected in ("untagged", "untagged", "failed"):
         with llm.override_models(sticker=_model([RuntimeError("model down")])):
-            await tagging.tag_pending(limit=1)
+            await tagging.tag_pending()
         assert (await _sticker(broken)).status == expected
     st = await _sticker(broken)
     assert (st.tag_attempts, st.error) == (3, "tagging: model down")

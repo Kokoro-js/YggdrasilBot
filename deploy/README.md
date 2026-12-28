@@ -314,12 +314,14 @@ Everything that changes at runtime lives in the database and takes effect immedi
    |---|---|---|
    | `chat` | answering in groups (the main agent) | strong, tool calling; vision recommended |
    | `tldr` | summaries of messages, links, files, forwards | tool calling |
+   | `translate` | X posts as Chinese cards (`xgg <link>`) | vision (it also judges the pictures), tool calling |
    | `vision` | describing images for models that can't see | vision |
    | `ops` | the superuser's natural-language admin agent | tool calling |
    | `quick_ack` | short notices in the persona's voice | cheap |
    | `memory_topic`, `memory_glossary`, `memory_profile`, `memory_digest` | background memory pipelines | tool calling (structured output); a fast, cheap model is fine |
    | `moderation` | input/output checks | the guard model |
    | `embedding` | memory vectors | an embedding model |
+   | `image_embedding` | optional: finding the pictures members sent by what they show | a multimodal embedding model whose `/embeddings` takes `image_url` items, at least 1024 dimensions (`wemm-embedding-2b`) |
    | `rerank` | optional reranking of search hits | a reranker |
    | `agent` | background agents in workspaces | Anthropic-format provider |
 
@@ -333,6 +335,8 @@ Everything that changes at runtime lives in the database and takes effect immedi
    rate limits, memory thresholds, enabled tools. Unset keys inherit the global settings.
 5. **Triggers.** The defaults: @mention, reply to the bot, or the bot's name starts a chat; `tldr` / `太长不看`
    / `总结一下` (as a reply) starts a summary; `不要记我` / `记得我` / `忘记我` with an @mention handle privacy;
+   `@bot /clear` keeps the earlier chat out of later requests and `xgg <X post link>` sends a translated card (an
+   existing install has to add these two rules itself);
    `@bot ops <指令>` in a group or `ops <指令>` in private starts the ops agent (superusers only). The trigger
    tester shows which rule a sample message matches.
 6. **Try it.** @-mention the bot in the group. The Invocations page shows each run with its tool calls, token

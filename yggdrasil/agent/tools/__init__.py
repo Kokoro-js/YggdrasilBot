@@ -29,6 +29,7 @@ ALL_TOOLS: dict[str, Callable[..., Awaitable[ToolResult]]] = {
     "search_history": history.search_history,
     "get_messages_around": history.get_messages_around,
     "recent_chat": history.recent_chat,
+    "search_images": history.search_images,
     "lookup_glossary": history.lookup_glossary,
     "get_profile": history.get_profile,
     "render_mermaid": images.render_mermaid,

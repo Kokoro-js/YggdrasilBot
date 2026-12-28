@@ -20,7 +20,7 @@ import {
   ExternalLink,
   Field,
   FormDialog,
-  JsonEditor,
+  JsonObjectEditor,
   Meta,
   NumberInput,
   OptionSelect,
@@ -44,7 +44,6 @@ import {
   TraceTitle,
 } from "@/components/ui/trace";
 import { queryClient } from "@/lib/api";
-import { isPlainObject } from "@/lib/format";
 
 const KINDS: {
   value: SearchKind;
@@ -309,11 +308,11 @@ function SearchProviderDialog({ provider, onClose }: { provider: SearchProviderO
         label="参数"
         hint='Exa：{"type": "auto"}（可选 fast、instant）；SearXNG：{"language": "zh-CN"}；Grok：{"model": "grok-4.7", "reasoning_effort": "low"}（思考强度 low、medium、high、xhigh，不填为 low；越高越慢）；DeepSeek、X API：不需要参数'
       >
-        <JsonEditor
+        <JsonObjectEditor
           rows={3}
           value={form.params}
           onValidityChange={setParamsValid}
-          onChange={(v) => isPlainObject(v) && setForm({ ...form, params: v as Record<string, unknown> })}
+          onChange={(v) => setForm({ ...form, params: v })}
         />
       </Field>
       <Field label="启用" orientation="horizontal">

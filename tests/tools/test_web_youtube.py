@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted
+from tests.support.web import ask, read
 from yggdrasil.tools.web.adapters import youtube
 
 
@@ -67,17 +67,15 @@ def test_youtube_watch_page_yields_metadata_description_and_chapters() -> None:
 
 async def test_youtube_adapter_reads_video_links_and_skips_other_pages() -> None:
     routes = Routes({"https://www.youtube.com/watch": httpx.Response(200, html=YT_PAGE)})
-    async with routes.client() as client:
-        for url in (
-            "https://www.youtube.com/watch?v=yif2rday2bw&t=5326s",
-            "https://youtu.be/yif2rday2bw?si=abc",
-            "https://m.youtube.com/shorts/yif2rday2bw",
-        ):
-            result = await youtube.video(client, httpx.URL(url))
-            assert isinstance(result, Extracted)
-            assert result.final_url == "https://www.youtube.com/watch?v=yif2rday2bw"
-        for other in ("https://www.youtube.com/@zed", "https://www.youtube.com/results?search_query=x"):
-            assert await youtube.video(client, httpx.URL(other)) is None
+    for url in (
+        "https://www.youtube.com/watch?v=yif2rday2bw&t=5326s",
+        "https://youtu.be/yif2rday2bw?si=abc",
+        "https://m.youtube.com/shorts/yif2rday2bw",
+    ):
+        result = await read(youtube.video, url, routes)
+        assert result.final_url == "https://www.youtube.com/watch?v=yif2rday2bw"
+    for other in ("https://www.youtube.com/@zed", "https://www.youtube.com/results?search_query=x"):
+        assert await ask(youtube.video, other, routes) is None
     watched = [str(r.url) for r in routes.seen if r.url.path == "/watch"]
     assert watched == ["https://www.youtube.com/watch?v=yif2rday2bw&hl=zh-CN"] * 3
 
@@ -129,9 +127,7 @@ async def test_youtube_transcript_comes_from_the_android_player() -> None:
         "playabilityStatus": {"status": "OK"},
         "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": YT_TRACKS}},
     }
-    async with _yt_routes(player).client() as client:
-        result = await youtube.video(client, httpx.URL("https://youtu.be/yif2rday2bw"))
-    assert isinstance(result, Extracted)
+    result = await read(youtube.video, "https://youtu.be/yif2rday2bw", _yt_routes(player))
     assert result.text == f"{YT_TEXT}\n\n字幕（英语）：\n\n[0:00] Hello world\n\n[1:05] Second minute"
 
 
@@ -146,7 +142,5 @@ async def test_youtube_transcript_comes_from_the_android_player() -> None:
     ],
 )
 async def test_youtube_without_captions_says_why(player: dict, note: str) -> None:
-    async with _yt_routes(player).client() as client:
-        result = await youtube.video(client, httpx.URL("https://www.youtube.com/watch?v=yif2rday2bw"))
-    assert isinstance(result, Extracted)
+    result = await read(youtube.video, "https://www.youtube.com/watch?v=yif2rday2bw", _yt_routes(player))
     assert result.text.endswith(f"\n\n（{note}，只有标题和简介，无法得知视频里具体说了什么）")

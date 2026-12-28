@@ -17,10 +17,11 @@ def run_ctx(
     group_id: int | None = 1,
     user_id: int = 2,
     settings: Settings | None = None,
+    task: str = "chat",
     tool_call_id: str | None = None,
     **deps: Any,
 ) -> RunContext[Deps]:
-    """The context of a chat run in ``group_id`` asked for by ``user_id``, for calling a tool directly. ``deps`` sets
-    any other ``Deps`` field (``self_id=``, ``trigger_message_id=``, ...); without ``qq`` nothing may call QQ."""
-    run = Deps(cast(QQ, qq), group_id, user_id, settings or Settings(), Handles(), "chat", **deps)
+    """The context of a ``task`` run in ``group_id`` asked for by ``user_id``, for calling a tool directly. ``deps``
+    sets any other ``Deps`` field (``self_id=``, ``trigger_message_id=``, ...); without ``qq`` nothing may call QQ."""
+    run = Deps(cast(QQ, qq), group_id, user_id, settings or Settings(), Handles(), task, **deps)
     return RunContext(deps=run, model=TestModel(), usage=RunUsage(), tool_call_id=tool_call_id)

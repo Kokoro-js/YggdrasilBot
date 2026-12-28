@@ -16,7 +16,14 @@ from yggdrasil.sandbox.state import random_id
 YGG = "/opt/ygg/ygg"
 _SEND_INLINE = 32 * 1024  # frames larger than this go through a file (``ygg rpc send --file``)
 
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+# The same rules as ``clean`` of the in-sandbox helper (sandbox/lib/ygg/_common.py), which ``sh`` and ``py`` use.
+_ANSI = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
+    r"|\x1b[PX^_][^\x1b]*(?:\x1b\\)?"
+    r"|\x1b[ -/]*[0-~]"
+    r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
+)
 
 # $1 job dir, $2 events file name ("" for none), $3 byte offset, $4 max bytes. Exit 3: the dir is gone.
 # The exit file is read first, so events read after it are complete when the job has ended. A supervisor that
@@ -41,10 +48,13 @@ _SIZE_SCRIPT = '[ -f "$1" ] || exit 3; stat -L -c %s -- "$1"'
 
 
 def clean_output(raw: bytes) -> str:
-    """Terminal output as plain text: UTF-8 with replacement, NUL bytes (M21) and ANSI escapes stripped, ``\\r``
-    progress bars collapsed to their last state."""
-    text = _ANSI.sub("", raw.decode("utf-8", errors="replace")).replace("\x00", "")
-    return "\n".join(line.rsplit("\r", 1)[-1] if "\r" in line else line for line in text.split("\n"))
+    """Terminal output as plain text: UTF-8 with replacement, escapes and control characters stripped (Postgres
+    rejects NUL), ``\\r`` progress bars collapsed to their last state."""
+    text = _ANSI.sub("", raw.decode("utf-8", errors="replace")).replace("\r\n", "\n")
+    return "\n".join(
+        next((part for part in reversed(line.split("\r")) if part), "") if "\r" in line else line
+        for line in text.split("\n")
+    )
 
 
 class Exec(Protocol):
@@ -65,7 +75,6 @@ class JobBackend(Protocol):
 class Output:
     text: str
     size: int
-    truncated: bool
 
 
 class JobOps:
@@ -131,13 +140,12 @@ class JobOps:
         size = int(first) if first.strip().isdigit() else 0
         head_bytes = rest[: min(head, size)]
         tail_bytes = rest[min(head, size) :]
-        truncated = size > head + tail
         text = clean_output(head_bytes)
         if tail_bytes:
             gap = size - len(head_bytes) - len(tail_bytes)
-            text += f"\n…（中间省略 {gap} 字节）…\n" if truncated else ""
+            text += f"\n…（中间省略 {gap} 字节）…\n" if size > head + tail else ""
             text += clean_output(tail_bytes)
-        return Output(text=text, size=size, truncated=truncated)
+        return Output(text=text, size=size)
 
     async def tail_text(self, path: str, chars: int) -> str:
         return (await self.output(path, head=0, tail=chars * 3)).text[-chars:]

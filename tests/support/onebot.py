@@ -1,6 +1,5 @@
 """QQ faked at the OneBot call: a scripted ``call_api`` (under ``qq.onebot.OneBotQQ``), and group message events."""
 
-import inspect
 from collections.abc import Mapping
 from typing import Any
 
@@ -24,8 +23,6 @@ class ScriptedBot:
         answer = self.answers[api]
         if callable(answer):
             answer = answer(**data)
-            if inspect.isawaitable(answer):
-                answer = await answer
         if isinstance(answer, BaseException):
             raise answer
         return answer
@@ -44,7 +41,6 @@ def group_message(
     message_id: int = 1,
     card: str = "",
     nickname: str | None = None,
-    to_me: bool = False,
     reply: dict[str, Any] | None = None,
     message_seq: int | None = None,
 ) -> GroupMessageEvent:
@@ -67,7 +63,7 @@ def group_message(
             "raw_message": "",
             "font": 0,
             "sender": sender,
-            "to_me": to_me,
+            "to_me": False,
             "group_id": group_id,
             "reply": reply,
             **({} if message_seq is None else {"message_seq": message_seq}),

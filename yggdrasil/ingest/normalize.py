@@ -63,6 +63,13 @@ def _int(value: Any) -> int | None:
         return None
 
 
+def card_text(segments: list[dict[str, Any]]) -> str:
+    """Everything the cards the bot rendered into these segments say, for a request about them; "" without one. The
+    message's text names a card in one line."""
+    cards = ((s.get("data") or {}).get("card") for s in segments if s.get("type") == "image")
+    return "\n\n".join(str(card["text"]) for card in cards if card)
+
+
 def normalize(segments: list[dict[str, Any]], mention: Callable[[int], str] | None = None) -> Normalized:
     """``mention`` renders a mention target for a model (``名字(QQ)``); without it the raw ``@<name or qq>`` is
     kept, which is what ingest stores in ``plain_text``."""
@@ -109,7 +116,10 @@ def normalize(segments: list[dict[str, Any]], mention: Callable[[int], str] | No
                 echo = data.get("summary")
             case "image":
                 summary = str(data.get("summary") or "").strip("[]")
-                parts.append(f"[表情包:{summary or '动画表情'}]" if data.get("sticker") else "[图片]")
+                if card := data.get("card"):  # a picture the bot rendered: what it shows (``card_text``)
+                    parts.append(f"[{card['summary']}]")
+                else:
+                    parts.append(f"[表情包:{summary or '动画表情'}]" if data.get("sticker") else "[图片]")
                 out.attachments.append(Attachment("image", data))
             case "record" | "video":
                 parts.append(f"[{_RECORD_TYPES[kind]}]")

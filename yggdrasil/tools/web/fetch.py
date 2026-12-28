@@ -14,7 +14,7 @@ from curl_cffi.requests.exceptions import Timeout as CurlTimeout
 
 from yggdrasil.core.log import LOGGER
 from yggdrasil.core.telemetry import TRACER
-from yggdrasil.tools.docs import decode_html, parse_document
+from yggdrasil.tools.docs import DOCUMENT_EXTS, decode_html, parse_document
 from yggdrasil.tools.errors import ToolError
 from yggdrasil.tools.ssrf import GuardedResponse, check_url, guarded_client, impersonated_stream
 from yggdrasil.tools.web.adapters import adapter_for, unhashed
@@ -61,13 +61,32 @@ _DOC_TYPES = (
     "application/epub+zip",
     "application/zip",
     "application/json",
+    "application/x-ndjson",
+    "application/xml",
+    "application/yaml",
+    "application/x-yaml",
+    "application/toml",
+    "application/javascript",
+    "application/x-javascript",
+    "application/x-sh",
     "text/plain",
     "text/markdown",
     "text/csv",
+    "text/tab-separated-values",
+    "text/xml",
+    "text/yaml",
+    "text/css",
+    "text/javascript",
+    "text/calendar",
+    "text/vtt",
     "text/x-",
 )
-_DOC_EXTS = frozenset(".pdf .docx .pptx .xlsx .epub .zip .txt .md .csv .json .doc .xls .ppt".split())
 _HTML_TYPES = frozenset({"", "text/html", "application/xhtml+xml", "application/octet-stream"})
+# An HTML page by its first bytes, after an XML declaration and comments.
+_HTML_START_RE = re.compile(
+    rb"(?:\xef\xbb\xbf)?\s*(?:<\?xml[^>]*>\s*)?(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html[\s>])",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 type _CacheKey = tuple[str, str, bool, bool, bool]
@@ -305,8 +324,11 @@ async def _download(resp: GuardedResponse) -> _Body:
     if ctype.startswith(("audio/", "video/")):
         raise ToolError("这是音视频文件链接，无法读取内容")
     json_type = ctype == "application/json" or ctype.endswith("+json")
+    xml_type = ctype in ("application/xml", "text/xml") or ctype.endswith("+xml")
     is_json = json_type or _ext(filename) == ".json"
-    is_doc = json_type or ctype.startswith(_DOC_TYPES) or (ctype in _HTML_TYPES and _ext(filename) in _DOC_EXTS)
+    is_doc = _ext(filename) in DOCUMENT_EXTS or (
+        ctype not in _HTML_TYPES and (json_type or xml_type or ctype.startswith(_DOC_TYPES))
+    )
     if not is_doc and ctype not in _HTML_TYPES:
         raise ToolError(f"不支持的内容类型：{ctype}")
     limit = MAX_DOC_BYTES if is_doc else MAX_HTML_BYTES
@@ -314,6 +336,11 @@ async def _download(resp: GuardedResponse) -> _Body:
     if is_doc and declared.isdigit() and int(declared) > limit:
         raise ToolError(f"文件超过 {limit // MB} MB，无法读取")
     data, capped = await read_capped(resp.chunks, limit)
+    if is_doc and (xml_type or ctype in ("", "text/html")) and _HTML_START_RE.match(data[:4096]):
+        # A page about the file (a code host's view of README.md), not the file.
+        is_doc = is_json = False
+        capped = capped or len(data) > MAX_HTML_BYTES
+        limit, data = MAX_HTML_BYTES, data[:MAX_HTML_BYTES]
     return _Body(filename, is_doc, is_json, limit, data, capped, resp.charset)
 
 

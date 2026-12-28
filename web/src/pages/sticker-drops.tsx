@@ -12,8 +12,8 @@ const LIMIT = 50;
 type Outcome = StickerDropOut["outcome"];
 
 const OUTCOMES: Record<Outcome, { label: string; hint: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
-  sent: { label: "已发出", hint: "适合度够、骰子也过了，表情交给 bot 发到群里", variant: "default" },
-  dice: { label: "骰子没过", hint: "适合度够，但最后按 chance 掷骰子没发", variant: "secondary" },
+  sent: { label: "已发出", hint: "适合度高于 sure_fit，或适合度够且骰子过了，表情交给 bot 发到群里", variant: "default" },
+  dice: { label: "骰子没过", hint: "适合度够但不高于 sure_fit，最后按 chance 掷骰子没发", variant: "secondary" },
   unfit: { label: "不适合", hint: "模型判断这时发表情不合适（低于 min_fit）", variant: "outline" },
   refused: { label: "无效回答", hint: "模型拒答，或挑了不在候选里的表情", variant: "destructive" },
 };

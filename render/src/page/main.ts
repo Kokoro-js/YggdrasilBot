@@ -37,7 +37,7 @@ import xml from "@shikijs/langs/xml";
 import yaml from "@shikijs/langs/yaml";
 import githubLight from "@shikijs/themes/github-light";
 
-export type Kind = "markdown" | "mermaid" | "html";
+export type Kind = "markdown" | "mermaid" | "html" | "card";
 
 /** A region to screenshot, in CSS px relative to the document. */
 export interface Shot {
@@ -70,6 +70,7 @@ const MAX_DEVICE_PIXELS = 16_000_000;
 
 // HTML layout.
 const HTML_MAX_HEIGHT = 4000;
+const CARD_MAX_HEIGHT = 6000;
 
 const highlighter = createHighlighterCoreSync({
   themes: [githubLight],
@@ -493,6 +494,29 @@ async function renderHtml(source: string): Promise<RenderOutcome> {
   return { ok: true, shots: [shot], warnings };
 }
 
+// --- Card ---
+
+/** HTML from one of the bot's own templates: it styles and sizes itself, so its <style> stays. */
+async function renderCard(source: string): Promise<RenderOutcome> {
+  const box = document.createElement("div");
+  box.className = "page";
+  box.innerHTML = DOMPurify.sanitize(source, {
+    FORBID_TAGS: FORBID_TAGS.filter((tag) => tag !== "style"),
+    ALLOW_UNKNOWN_PROTOCOLS: false,
+    FORCE_BODY: true, // or a leading <style> is dropped
+  });
+  out.append(box);
+  await Promise.all(Array.from(box.querySelectorAll("img"), (img) => img.decode().catch(() => {})));
+  await settle();
+  const shot = shotOf(box);
+  const warnings: string[] = [];
+  if (shot.height > CARD_MAX_HEIGHT) {
+    shot.height = CARD_MAX_HEIGHT;
+    warnings.push(`内容超过 ${CARD_MAX_HEIGHT} 像素高，已截断。`);
+  }
+  return { ok: true, shots: [shot], warnings };
+}
+
 // --- Entry ---
 
 function reset(): void {
@@ -505,6 +529,7 @@ async function render(kind: Kind, source: string, maxImages: number): Promise<Re
   try {
     if (kind === "mermaid") return await renderMermaid(source);
     if (kind === "markdown") return await renderMarkdown(source, maxImages);
+    if (kind === "card") return await renderCard(source);
     return await renderHtml(source);
   } catch (err) {
     if (err instanceof DiagramError) return { ok: false, error: err.message };

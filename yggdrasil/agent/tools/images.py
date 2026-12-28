@@ -7,7 +7,7 @@ import asyncio
 import io
 from collections import Counter
 from dataclasses import replace
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from PIL import Image
 from pydantic import Field
@@ -54,7 +54,7 @@ def needs_image_check(settings: Settings) -> bool:
     return settings.moderation.enabled and settings.moderation.check_output
 
 
-async def screen_image(deps: Deps, blob: bytes, *, check: Any = None, call_id: str | None = None) -> bytes:
+async def screen_image(deps: Deps, blob: bytes, *, call_id: str | None = None) -> bytes:
     """An image the bot is about to send: checked to be a picture, and moderated when the group moderates output
     (the moderation model gets it fitted to a vision model's limits). Returned as it came:
     :func:`~yggdrasil.agent.media.compact_image` prepares what goes out. The moderation call goes into the run's
@@ -62,7 +62,7 @@ async def screen_image(deps: Deps, blob: bytes, *, check: Any = None, call_id: s
     if not needs_image_check(deps.settings):
         await asyncio.to_thread(_verify_image, blob)
         return blob
-    verdict: ImageVerdict = await (check or check_image)(await asyncio.to_thread(_for_moderation, blob))
+    verdict: ImageVerdict = await check_image(await asyncio.to_thread(_for_moderation, blob))
     if verdict.record is not None:
         deps.notes.sub(call_id, "image_moderation", verdict.record)
     if verdict.model:
@@ -73,10 +73,10 @@ async def screen_image(deps: Deps, blob: bytes, *, check: Any = None, call_id: s
     return blob
 
 
-async def attach_image(deps: Deps, blob: bytes, caption: str, *, check: Any = check_image) -> None:
+async def attach_image(deps: Deps, blob: bytes, caption: str) -> None:
     """Moderate (when the group moderates output) and attach one picture after the reply's sections, whatever the
     reply references: a finished job's pictures."""
-    picture = await asyncio.to_thread(compact_image, await screen_image(deps, blob, check=check), ours=True)
+    picture = await asyncio.to_thread(compact_image, await screen_image(deps, blob), ours=True)
     deps.images.append((picture, caption.strip()))
 
 

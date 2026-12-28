@@ -4,8 +4,9 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted, read_url
+from yggdrasil.tools.web import read_url
 from yggdrasil.tools.web.adapters import msn
 from yggdrasil.tools.web.model import Unreadable
 
@@ -41,14 +42,12 @@ async def test_msn_article_comes_from_the_content_api() -> None:
         return httpx.Response(410, json=[])
 
     routes = Routes({"assets.msn.com": content_api})
-    async with routes.client() as client:
-        url = "https://www.msn.com/en-in/news/other/storm-closes-the-harbour/ar-AA1abcDE?ocid=share"
-        result = await msn.article(client, httpx.URL(url))
-        with pytest.raises(ToolError, match="下架"):
-            await msn.article(client, httpx.URL("https://www.msn.com/en-us/news/world/gone/ar-AA0gone0"))
-        assert await msn.article(client, httpx.URL("https://www.msn.com/en-us/feed")) is None
+    url = "https://www.msn.com/en-in/news/other/storm-closes-the-harbour/ar-AA1abcDE?ocid=share"
+    result = await read(msn.article, url, routes)
+    with pytest.raises(ToolError, match="下架"):
+        await ask(msn.article, "https://www.msn.com/en-us/news/world/gone/ar-AA0gone0", routes)
+    assert await ask(msn.article, "https://www.msn.com/en-us/feed", routes) is None
     assert str(routes.seen[0].url) == "https://assets.msn.com/content/view/v2/Detail/en-in/AA1abcDE"
-    assert isinstance(result, Extracted)
     assert (result.title, result.via) == ("Storm closes the harbour", "msn")
     assert result.text == (
         "来源：Example News · 作者：Jane Doe\n"

@@ -4,13 +4,12 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import read
 from yggdrasil.agent.deps import Handle
 from yggdrasil.media import media_bytes
 from yggdrasil.runtime import SearchProviderInfo
 from yggdrasil.tools import x
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.search import web_search
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import x_post
 
 PID = "100000000000000003"
@@ -125,11 +124,6 @@ NEWS: dict[str, Any] = {
     ],
     "meta": {"result_count": 2},
 }
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> None:
-    x._cache.clear()
 
 
 def _hosts(routes: Routes) -> list[str]:
@@ -349,29 +343,12 @@ async def test_api_errors_are_tool_errors(status: int, body: dict[str, Any], mes
             await x.api_get(API, "/2/news/search", {"query": "a"}, client=client)
 
 
-async def test_web_search_skips_x_provider() -> None:
-    routes = Routes(
-        {
-            "searxng": httpx.Response(
-                200, json={"results": [{"url": "https://example.com/", "title": "t", "content": "c"}]}
-            )
-        }
-    )
-    searxng = SearchProviderInfo(2, "s", "searxng", "http://searxng:8080", None, True, 2, None, {})
-    async with routes.client() as client:
-        hits = await web_search("q", [API, searxng], client=client, reserve=Quota())
-    assert _hosts(routes) == ["searxng"]
-    assert [h.url for h in hits] == ["https://example.com/"]
-
-
 async def test_read_url_adapter_returns_post_with_images() -> None:
     routes = Routes({"api.fxtwitter.com": httpx.Response(200, json=FX_THREAD)})
-    async with routes.client() as client:
-        result = await x_post.post(client, httpx.URL(f"https://twitter.com/alice/status/{PID}?s=20"))
+    result = await read(x_post.post, f"https://twitter.com/alice/status/{PID}?s=20", routes)
 
     assert [r.url.path for r in routes.seen] == [f"/2/thread/{PID}"]
 
-    assert isinstance(result, Extracted)
     assert (result.final_url, result.title, result.via) == (
         f"https://x.com/alice/status/{PID}",
         "Alice（@alice） 在 X 上的帖子",

@@ -2,51 +2,47 @@
 that changes something waits until he confirms it in a later request."""
 
 import json
-import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from pydantic_ai import RunContext
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo
-from pydantic_ai.models.test import TestModel
-from pydantic_ai.usage import RunUsage, UsageLimits
-from sqlalchemy import delete, select
+from pydantic_ai.messages import ToolCallPart
+from sqlalchemy import select
 
+from tests.support.agent import run_ctx
 from tests.support.groups import fresh_group
-from tests.support.models import prompt_of, streaming_model
 from tests.support.qq import FakeQQ, incoming
+from tests.support.run import CHAT, Script, answer, quiet_ports
 from yggdrasil import runtime
-from yggdrasil.agent.deps import Handles
+from yggdrasil.agent.deps import Deps, OpsState, QuotedMessage
 from yggdrasil.agent.skills import SKILLS, skill_names
 from yggdrasil.agent.tools import ALL_TOOLS, action_tools
 from yggdrasil.agent.tools import sandbox as sandbox_tools
-from yggdrasil.db.models import Ban, CommandTrigger, ConfigAudit, Invocation
+from yggdrasil.db.models import Ban, CommandTrigger
 from yggdrasil.db.session import get_session
-from yggdrasil.llm.registry import ResolvedModel
-from yggdrasil.moderation.guard import Verdict
+from yggdrasil.kv import redis_client
 from yggdrasil.ops import panel
 from yggdrasil.ops import skill as ops_skill
+from yggdrasil.ops import tools as ops_tools
 from yggdrasil.ops.tools import (
-    OpsDeps,
     TriggerSpec,
     api_call,
     ban_user,
     chat_tools,
     confirm_pending,
+    decide_review,
     qq_api,
     save_trigger,
     unban_user,
+    undo_last_change,
 )
 from yggdrasil.pipeline import invoke
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.model import Login, Message, Sender
 from yggdrasil.settings import Settings
-from yggdrasil.triggers.index import Resolved
 
 GROUP, OWNER, MEMBER, BOT = fresh_group(), 39101, 39102, 10002
-CHAT = Resolved("chat", 2, "", (), "quoted_or_self", 0, False)
 
 
 @pytest.fixture(autouse=True)
@@ -54,19 +50,10 @@ def _owner(snapshot: Callable[..., runtime.Snapshot]) -> None:
     snapshot(groups={GROUP: runtime.GroupInfo(GROUP, "g", True, {})}, superusers=frozenset({OWNER}))
 
 
-@pytest.fixture
-async def clean() -> AsyncIterator[None]:
-    yield
-    async with get_session() as s:
-        await s.execute(delete(Ban).where(Ban.user_id == MEMBER))
-        await s.execute(delete(ConfigAudit).where(ConfigAudit.actor == f"qq:{OWNER}"))
-        await s.execute(delete(Invocation).where(Invocation.group_id == GROUP))
-
-
-def _ctx(qq: FakeQQ | None = None, *, user_id: int = OWNER, held: str | None = None) -> RunContext[OpsDeps]:
+def _ctx(qq: FakeQQ | None = None, *, user_id: int = OWNER, held: str | None = None) -> RunContext[Deps]:
     """A management tool's context in a chat run of ``user_id``; ``held`` is what that run found waiting."""
-    deps = OpsDeps(qq or FakeQQ(self_id=BOT), GROUP, user_id, Settings(), Handles(), "chat", ask_first=True, held=held)
-    return RunContext(deps=deps, model=TestModel(), usage=RunUsage())
+    ops = OpsState(ask_first=True, held=held)
+    return run_ctx(qq=qq or FakeQQ(self_id=BOT), group_id=GROUP, user_id=user_id, ops=ops)
 
 
 async def _banned() -> list[int]:
@@ -97,7 +84,6 @@ def test_its_tools_share_no_name_with_what_a_chat_run_already_has() -> None:
 
 
 @pytest.mark.db
-@pytest.mark.usefixtures("clean")
 async def test_in_chat_what_changes_something_waits_for_the_superusers_word() -> None:
     qq = FakeQQ({"call": {}}, self_id=BOT)
     asking = _ctx(qq)
@@ -125,23 +111,41 @@ async def test_in_chat_what_changes_something_waits_for_the_superusers_word() ->
 
 
 @pytest.mark.db
-@pytest.mark.usefixtures("clean")
 async def test_a_held_call_runs_with_the_arguments_it_was_asked_with() -> None:
-    word = f"pytest-{uuid.uuid4().hex[:8]}"
     spec = TriggerSpec(
-        handler="chat", match_type="keyword_prefix", patterns=[word], scope="group", group_id=GROUP, cooldown_s=0
+        handler="chat", match_type="keyword_prefix", patterns=["问问"], scope="group", group_id=GROUP, cooldown_s=0
     )
-    try:
-        assert (await save_trigger(_ctx(), spec)).startswith("[待确认]")
-        saved = await confirm_pending(_ctx(held=await panel.held(OWNER)))
+    assert (await save_trigger(_ctx(), spec)).startswith("[待确认]")
+    saved = await confirm_pending(_ctx(held=await panel.held(OWNER)))
 
-        assert "已保存" in saved
-        async with get_session() as s:
-            [row] = await s.scalars(select(CommandTrigger).where(CommandTrigger.group_id == GROUP))
-        assert (row.handler, row.patterns) == ("chat", [word])
-    finally:
-        async with get_session() as s:
-            await s.execute(delete(CommandTrigger).where(CommandTrigger.group_id == GROUP))
+    assert "已保存" in saved
+    async with get_session() as s:
+        [row] = await s.scalars(select(CommandTrigger))
+    assert (row.handler, row.patterns) == ("chat", ["问问"])
+
+
+async def test_a_held_review_decision_names_the_review_it_was_asked_about() -> None:
+    ctx = _ctx()
+    assert ctx.deps.ops is not None
+    ctx.deps.ops.quoted = QuotedMessage(10, True, "审核通知 R42 请确认")
+    asked = await decide_review(ctx, "approve")
+    assert asked.startswith("[待确认]")
+    assert "R42" in asked
+    [held] = json.loads(await panel.held(OWNER) or "[]")
+    assert (held["tool"], held["args"]["review_id"]) == ("decide_review", 42)
+
+
+async def test_an_undo_that_failed_can_be_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_put(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("db write failed")
+
+    monkeypatch.setattr(ops_tools.settings_store, "put_global_settings", fail_put)
+    key = f"ygg:ops:undo:{OWNER}"
+    entry = json.dumps({"label": "测试修改", "kind": "settings", "group_id": None, "doc": {}})
+    await redis_client().lpush(key, entry)  # pyright: ignore[reportGeneralTypeIssues]
+    ctx = run_ctx(group_id=None, user_id=OWNER, task="ops", ops=OpsState())
+    assert "db write failed" in await undo_last_change(ctx)
+    assert await redis_client().lrange(key, 0, -1) == [entry]  # pyright: ignore[reportGeneralTypeIssues]
 
 
 async def test_nobody_else_can_run_them() -> None:
@@ -152,70 +156,39 @@ async def test_nobody_else_can_run_them() -> None:
     assert await panel.held(MEMBER) is None
 
 
-class Script:
-    """A model that plays ``turns`` in order and keeps what each request was offered, told and given back."""
-
-    def __init__(self, *turns: ToolCallPart) -> None:
-        self.turns = list(turns)
-        self.offered: list[set[str]] = []
-        self.instructions: list[str] = []
-        self.prompts: list[str] = []
-        self.returned: list[Any] = []
-
-    def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        self.offered.append({tool.name for tool in info.function_tools})
-        self.instructions.append(info.instructions or "")
-        self.prompts.append(prompt_of(messages))
-        self.returned += [str(p.content) for p in messages[-1].parts if isinstance(p, ToolReturnPart)]
-        return ModelResponse(parts=[self.turns.pop(0)])
-
-
 LOAD = ToolCallPart("load_capability", {"id": "ops"})
-ANSWER = ToolCallPart("final_result", {"mode": "plain", "sections": [{"content": "好"}]})
+ANSWER = answer("plain", "好")
 
 
 @pytest.mark.db
-@pytest.mark.usefixtures("clean", "recorded")
-async def test_a_superuser_asks_in_chat_and_confirms_in_a_later_request(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("recorded")
+async def test_a_superuser_asks_in_chat_and_confirms_in_a_later_request() -> None:
     settings = Settings.model_validate({"moderation": {"enabled": False}})
-
-    async def moderate(stage: str, *_a: Any, **_k: Any) -> Verdict:
-        return Verdict(stage, "Skipped", 0.0)
-
-    async def react(*_a: Any, **_k: Any) -> None:
-        return None
-
-    monkeypatch.setattr(invoke, "moderate", moderate)
-    monkeypatch.setattr(invoke, "react", react)
 
     async def ask(script: Script, words: str, user_id: int, sent: int, reply_to: int | None = None) -> str:
         """``user_id`` says ``words`` to the bot (in reply to its message ``reply_to``); it answers as ``sent``."""
-
-        def chat_model(task: str, **_: Any) -> ResolvedModel:
-            return ResolvedModel(task, streaming_model(script), {}, UsageLimits(), "test")
-
-        monkeypatch.setattr(invoke, "chat_model", chat_model)
         qq = FakeQQ({"login": Login(BOT, "Yggdrasil"), "send": sent}, self_id=BOT)
         quoted = reply_to and Message(reply_to, GROUP, Sender(BOT, "Yggdrasil"), 1760000000, [seg.text("好")])
         m = incoming(words, group_id=GROUP, user_id=user_id, self_id=BOT, to_me=True, reply=quoted or None)
         role = "superuser" if user_id == OWNER else "member"
-        return await invoke.Invocator(qq, m, CHAT, "chat", words, settings, GROUP, role).run()
+        ports = quiet_ports(script, rows=True)
+        return await invoke.Invocator(qq, m, CHAT, "chat", words, settings, GROUP, role, ports=ports).run()
 
     asking = Script(LOAD, ToolCallPart("ban_user", {"user_id": MEMBER, "minutes": 4}), ANSWER)
     assert await ask(asking, f"把 {MEMBER} 封禁 4 分钟", OWNER, sent=7001) == "ok"
 
     assert ops_skill.DESCRIPTION in asking.instructions[0]  # the catalog line: when to load it, and when not
-    assert "ban_user" not in asking.offered[0]  # nothing of it until the model loads it
-    assert "ban_user" in asking.offered[1]
+    assert "ban_user" not in asking.tools[0]  # nothing of it until the model loads it
+    assert "ban_user" in asking.tools[1]
     assert "非常明确" in asking.prompts[1]  # what loading it tells the model
-    assert asking.returned[1].startswith("[待确认] ban_user")
+    assert asking.returned(2)[0].startswith("[待确认] ban_user")
     assert await _banned() == []
 
     # Someone else's 确认 is nothing: his reply to that answer is a conversation of his own, without the tools.
     other = Script(ANSWER)
     assert await ask(other, "确认", MEMBER, sent=7002, reply_to=7001) == "ok"
     assert ops_skill.DESCRIPTION not in other.instructions[0]
-    assert not other.offered[0] & {"ban_user", "confirm_pending"}
+    assert not other.tools[0].keys() & {"ban_user", "confirm_pending"}
     assert "待确认的操作" not in other.prompts[0]
 
     # The superuser replies to the answer: the same conversation, the skill still loaded.

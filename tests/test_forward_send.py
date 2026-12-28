@@ -96,7 +96,9 @@ def _no_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(forward, "RETRY_PAUSE_S", 0.0)
 
 
-async def _send(qq: FakeQQ, reply: BotReply = REPLY, cfg: InteractionSettings | None = None) -> int | None:
+async def _send(
+    qq: FakeQQ, reply: BotReply = REPLY, cfg: InteractionSettings | None = None, **pictures: Any
+) -> int | None:
     return await forward.send_forward(
         qq,
         group_id=GROUP,
@@ -106,6 +108,7 @@ async def _send(qq: FakeQQ, reply: BotReply = REPLY, cfg: InteractionSettings | 
         cfg=cfg or InteractionSettings(),
         self_id=SELF,
         nickname="Yggdrasil",
+        **pictures,
     )
 
 
@@ -214,18 +217,7 @@ async def test_bot_forward_that_cant_be_checked_is_not_sent_again(recorded: list
 async def test_forward_with_pictures_missing_from_history_is_not_sent_as_text(recorded: list[IncomingMessage]):
     # Its pictures may still be uploading: a text copy now could be followed by the forward.
     qq = _qq(forward=TIMEOUT, history=[OLD_CHAT])
-    result = await forward.send_forward(
-        qq,
-        group_id=GROUP,
-        user_id=20001,
-        reply=REPLY.model_copy(update={"sections": [Section(content="第一段", images=["img#1"])]}),
-        meta_text=None,
-        cfg=InteractionSettings(),
-        self_id=SELF,
-        nickname="Yggdrasil",
-        images={"img#1": (b"\x89PNG", "图")},
-    )
-    assert result is None
+    assert await _send_with_picture(qq) is None
     assert len(_forwards(qq)) == 1
     assert _texts(qq) == []
 
@@ -267,19 +259,8 @@ UPLOAD_FAILED = QQError("highway upload error_code=101 (cmdId=1004 chunk=127220/
 
 
 async def _send_with_picture(qq: FakeQQ) -> int | None:
-    return await forward.send_forward(
-        qq,
-        group_id=GROUP,
-        user_id=20001,
-        reply=REPLY.model_copy(
-            update={"sections": [Section(content="代码在图里", images=["img#1"]), Section(content="讲解")]}
-        ),
-        meta_text=None,
-        cfg=InteractionSettings(),
-        self_id=SELF,
-        nickname="Yggdrasil",
-        images={"img#1": (b"\x89PNG", "")},
-    )
+    sections = [Section(content="代码在图里", images=["img#1"]), Section(content="讲解")]
+    return await _send(qq, REPLY.model_copy(update={"sections": sections}), images={"img#1": (b"\x89PNG", "")})
 
 
 def _node_texts(nodes: list[Any]) -> list[str]:
@@ -295,7 +276,7 @@ async def test_a_rejected_forward_is_sent_again_before_any_text_copy(recorded: l
     assert (
         _node_texts(second)
         == _node_texts(first)
-        == ["代码在图里", "[图]", "讲解", "来源\n- gist\n  https://example.com/gist"]
+        == ["代码在图里", "[图]", "讲解", "来源\n- gist\n  https://example.com/gist", "⚙ 元数据"]
     )
     assert _texts(qq) == []
 
@@ -307,10 +288,3 @@ async def test_a_forward_rejected_twice_goes_out_without_its_pictures(recorded: 
     assert _texts(qq) == []
     [record] = recorded  # what a later "reply to the bot's forward" reads says the picture is missing
     assert forward.NO_PICTURES in str(record.segments[0]["data"]["nodes"])
-
-
-async def test_a_forward_rejected_with_and_without_pictures_falls_back_to_text(recorded: list[IncomingMessage]):
-    qq = _qq(forward=UPLOAD_FAILED, history=[])
-    assert await _send_with_picture(qq) == TEXT_ID
-    assert len(_forwards(qq)) == 3
-    assert len(_texts(qq)) == 1

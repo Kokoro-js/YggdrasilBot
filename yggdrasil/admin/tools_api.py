@@ -16,7 +16,6 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from yggdrasil.admin import settings_api
 from yggdrasil.admin.auth import Actor
 from yggdrasil.admin.common import Ok, change, conflict, not_found, unprocessable
 from yggdrasil.config import APP_CONFIG
@@ -27,6 +26,7 @@ from yggdrasil.llm.catalog import ModelCaps
 from yggdrasil.llm.registry import OPENAI_API_FORMATS
 from yggdrasil.runtime import SKILLS_CONFIG_KEY, TOOL_SECRETS_KEY, ProviderInfo, ToolSecretInfo
 from yggdrasil.settings import Settings, ToolName, effective_settings
+from yggdrasil.stores import settings as settings_store
 from yggdrasil.tools.provenance import (
     OPENAI_DEFAULT_BASE,
     PROVENANCE_MAX_BYTES,
@@ -842,7 +842,7 @@ def _save_global_tools_patch(existing_global: dict[str, Any], tools_patch: dict[
     merged["tools"] = merged_tools
     sparse = _sparse_diff(merged, base_defaults)
     clean_doc = sparse if isinstance(sparse, dict) else {}
-    settings_api.validate_doc(clean_doc, None)
+    settings_store.validate_doc(clean_doc, None)
     return clean_doc
 
 

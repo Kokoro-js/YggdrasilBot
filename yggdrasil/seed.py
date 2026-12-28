@@ -15,6 +15,14 @@ DEFAULT_TRIGGERS: list[dict] = [
         "priority": 10,
         "note": "回复一条消息并发送 tldr",
     },
+    # "xgg <X link>", or "xgg" as a reply to a message with one
+    {
+        "handler": "xcard",
+        "match_type": "regex",
+        "patterns": [r"^xgg(?![A-Za-z0-9_])"],
+        "priority": 10,
+        "note": "xgg <X 帖子链接>：翻译成中文卡片",
+    },
     # privacy (require @ / name so normal chatter doesn't trigger them)
     {
         "handler": "privacy.optout",
@@ -36,6 +44,15 @@ DEFAULT_TRIGGERS: list[dict] = [
         "patterns": ["忘记我"],
         "require_mention": True,
         "priority": 5,
+    },
+    # "@bot /clear" or "<name> /clear", alone or followed by a request
+    {
+        "handler": "context.clear",
+        "match_type": "regex",
+        "patterns": [r"^(?:[^\s/]+\s*)?/clear(?![A-Za-z0-9_])"],
+        "require_mention": True,
+        "priority": 5,
+        "note": "@bot /clear [请求]：不再带上此前的群聊",
     },
     # chat: @bot, reply to bot, or the bot's name in the text
     # (a superuser's private messages reach these too: ``triggers.index``)

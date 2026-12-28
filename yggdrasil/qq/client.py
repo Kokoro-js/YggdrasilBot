@@ -160,10 +160,13 @@ def client(bot: Bot) -> QQ:
 
 
 def connected() -> QQ | None:
-    """The client of a connected QQ bot (Milky first), or None."""
+    """The client of a connected QQ bot (Milky first), or None: also in a process that runs no bot."""
     import nonebot
 
-    bots = list(nonebot.get_bots().values())
+    try:
+        bots = list(nonebot.get_bots().values())
+    except ValueError:  # NoneBot was never initialized (the standalone console, the worker)
+        return None
     bots.sort(key=lambda b: b.adapter.get_name() != "Milky")
     for bot in bots:
         try:

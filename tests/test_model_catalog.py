@@ -50,3 +50,14 @@ def test_mythos_has_the_capabilities_of_the_fable_of_its_version_under_its_own_n
     caps = listed.lookup("cvp/claude-mythos-5-2")
     assert caps is not None
     assert caps.vision is False  # its own entry wins once the catalog has one
+
+
+def test_a_saved_twin_list_stands_in_for_the_built_in_one() -> None:
+    catalog = Catalog({"anthropic": {"models": {"claude-opus-5-5": _SEEING, "claude-fable-5-2": _SEEING}}})
+    twins = [("claude-opus-5-6", "claude-opus-5-5")]
+    caps = catalog.lookup("cvp/claude-opus-5-6", twins)
+    assert caps is not None
+    assert (caps.catalog_id, caps.context) == ("anthropic/claude-opus-5-6", 1_000_000)
+    assert catalog.resolve(["cvp/claude-opus-5-6"], {}, twins=twins)["cvp/claude-opus-5-6"]["vision"] is True
+    assert catalog.lookup("cvp/claude-opus-5-6") is None  # the built-in list doesn't know it
+    assert catalog.lookup("cvp/claude-mythos-5-2", twins) is None  # and the saved list is the whole list

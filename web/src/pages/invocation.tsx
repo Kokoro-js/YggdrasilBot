@@ -1,9 +1,22 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
-import { getInvocationOptions, getInvocationTranscriptOptions } from "@/client/@tanstack/react-query.gen";
+import { toast } from "sonner";
+import {
+  getInvocationOptions,
+  getInvocationTranscriptOptions,
+  stopInvocationMutation,
+} from "@/client/@tanstack/react-query.gen";
 import type { ModerationOut, VerdictOut } from "@/client/types.gen";
-import { ExternalLink, Meta, PageHeader, QueryState, SectionHeader, useGroupName } from "@/components/common";
+import {
+  ConfirmButton,
+  ExternalLink,
+  Meta,
+  PageHeader,
+  QueryState,
+  SectionHeader,
+  useGroupName,
+} from "@/components/common";
 import { ReplyView } from "@/components/qq";
 import { Code, ContextUsage, Facts, Transcript, fmtMs, fmtTokens } from "@/components/transcript";
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +61,10 @@ export function InvocationPage() {
     ...getInvocationTranscriptOptions({ path: { invocation_id: id } }),
     refetchInterval: (q) => (q.state.data?.live || running ? 3000 : false),
   });
+  const stop = useMutation({
+    ...stopInvocationMutation(),
+    onSuccess: () => toast.success("已请求终止"),
+  });
   const groupName = useGroupName();
   const d = detail.data;
   const t = transcript.data;
@@ -68,7 +85,22 @@ export function InvocationPage() {
       <PageHeader
         title="调用详情"
         description={<span className="font-mono">{id}</span>}
-        actions={d?.trace_url && <ExternalLink href={d.trace_url}>在 Grafana 打开</ExternalLink>}
+        actions={
+          <>
+            {d && running && (
+              <ConfirmButton
+                size="default"
+                title="终止这次调用？"
+                description="正在进行的模型请求和工具会被取消，不再发出回答，并告诉提问的人这次回答被管理员终止了。已经在发送途中的回答仍会发出。"
+                disabled={stop.isPending}
+                onConfirm={() => stop.mutate({ path: { invocation_id: d.id } })}
+              >
+                终止
+              </ConfirmButton>
+            )}
+            {d?.trace_url && <ExternalLink href={d.trace_url}>在 Grafana 打开</ExternalLink>}
+          </>
+        }
       />
       <QueryState isLoading={detail.isLoading} error={detail.error} variant="card" />
       {d && (

@@ -8,7 +8,7 @@ import {
   getSettingsSchemaOptions,
   putGlobalSettingsMutation,
 } from "@/client/@tanstack/react-query.gen";
-import { Disclosure, Field, JsonEditor, PageHeader, PendingButton, Pre, QueryState } from "@/components/common";
+import { Disclosure, Field, JsonObjectEditor, PageHeader, PendingButton, Pre, QueryState } from "@/components/common";
 import { QQConnectionCard } from "@/components/qq-connection";
 import { type JsonSchema, resolveSchema, SECTION_LABELS, SchemaObject, sparseDiff } from "@/components/schema-form";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ export function SettingsPage() {
   const globalQ = useQuery(getGlobalSettingsOptions());
   const save = useMutation({ ...putGlobalSettingsMutation(), onSuccess: () => toast.success("已保存，正在通知各进程热更新") });
   const [draft, setDraft] = useState<Record<string, unknown>>({});
-  const [raw, setRaw] = useState<unknown>({});
+  const [raw, setRaw] = useState<Record<string, unknown>>({});
   const [rawValid, setRawValid] = useState(true);
   const [rawReset, setRawReset] = useState(0);
 
@@ -117,13 +117,13 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent className="grid gap-3">
               <Field label="覆盖默认值的 JSON">
-                <JsonEditor value={raw} onChange={setRaw} rows={20} onValidityChange={setRawValid} resetKey={rawReset} />
+                <JsonObjectEditor value={raw} onChange={setRaw} rows={20} onValidityChange={setRawValid} resetKey={rawReset} />
               </Field>
               <div className="flex gap-2">
                 <PendingButton
                   pending={save.isPending}
-                  disabled={!rawValid || !isPlainObject(raw)}
-                  onClick={() => isPlainObject(raw) && save.mutate({ body: raw })}
+                  disabled={!rawValid}
+                  onClick={() => save.mutate({ body: raw })}
                 >
                   保存 JSON
                 </PendingButton>

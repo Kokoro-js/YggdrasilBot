@@ -11,6 +11,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from yggdrasil.db.models import (
     BotEvent,
+    ChatImage,
+    ChatImageBlob,
     DailyDigest,
     Feedback,
     GlossaryCandidate,
@@ -50,6 +52,8 @@ from yggdrasil.devtools.seed.data import (
     mface_segment,
 )
 from yggdrasil.devtools.seed.scenarios import Verdict, bot_reply, verdict_record
+from yggdrasil.gallery.collect import pictures, record
+from yggdrasil.gallery.pictures import shrink
 from yggdrasil.memory.common import fact_weight, topic_weight
 from yggdrasil.memory.digest import DigestDraft, DigestEvent, render_digest
 
@@ -136,6 +140,24 @@ async def add_stickers() -> None:
         s.add_all([broken, happy])
         await s.flush()
         s.add(StickerUsage(sticker_id=happy.id, group_id=TECH, count=5, last_seen=NOW))
+
+
+async def add_images() -> None:
+    """The pictures of the seeded chat in the picture index, cached but without vectors: no model made any."""
+    copies = {media.sha1: shrink(media.data) for media in MEDIA.values()}
+    async with get_session() as s:
+        rows = await s.execute(
+            select(Message.segments, Message.group_id, Message.qq_message_id, Message.sent_at).where(
+                Message.group_id.in_(GROUPS), Message.is_self.is_(False)
+            )
+        )
+        await record(s, [p for r in rows for p in pictures(r.segments, r.group_id, r.qq_message_id, r.sent_at)])
+        for image in await s.scalars(select(ChatImage).where(ChatImage.sha1.in_(copies))):
+            copy = copies[image.sha1]
+            image.width, image.height, image.frames = copy.width, copy.height, copy.frames
+            if image.status == "pending":
+                image.status = "cached"
+                s.add(ChatImageBlob(image_id=image.id, size=len(copy.data), data=copy.data))
 
 
 async def add_sticker_drops(chats: dict[int, Chat]) -> None:

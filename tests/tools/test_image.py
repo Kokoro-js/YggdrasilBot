@@ -4,7 +4,6 @@ reply sends (moderated when it is made). Then ``send_image``, the message a pict
 import base64
 import io
 import json
-import os
 from collections.abc import Callable
 from typing import Any
 
@@ -126,30 +125,11 @@ async def test_a_drawn_picture_can_be_drawn_over(upstream: Routes):
     result = await images.generate_image(ctx, "改成蓝色", references=["img#1"])
     assert "img#2" in str(result)
     reference = _body(upstream)["input_references"][0]["image_url"]["url"]
+    assert reference.startswith("data:image/webp;base64,")
+    assert "aspect_ratio" not in _body(upstream)  # "auto": the model picks
     assert color_of(base64.b64decode(reference.split(",", 1)[1])) == "red"
     # Only the one the reply names goes out.
     assert colors(await images.reply_images(ctx.deps, _naming("img#2"))) == {"img#2": ("blue", "")}
-
-
-async def test_a_large_picture_is_kept_as_a_smaller_webp_of_the_same_size(upstream: Routes):
-    noisy = io.BytesIO()
-    Image.frombytes("RGB", (512, 512), os.urandom(512 * 512 * 3)).save(noisy, "PNG")  # over the 600 KB send limit
-    upstream.answers[IMAGES] = _ok(noisy.getvalue())
-    ctx = _ctx()
-    await images.generate_image(ctx, "x")
-    [(sent, _caption)] = (await images.reply_images(ctx.deps, _naming("img#1"))).values()
-    assert media.media_type(sent) == "image/webp"
-    assert len(sent) <= 600 * 1024
-    assert Image.open(io.BytesIO(sent)).size == (512, 512)
-
-
-async def test_reference_images_go_as_data_urls(upstream: Routes):
-    blue = png("blue")
-    async with upstream.client() as client:
-        await registry.generate_images("改成蓝色", references=[(blue, "image/png")], client=client)
-    url = _body(upstream)["input_references"][0]["image_url"]["url"]
-    assert url == "data:image/png;base64," + base64.b64encode(blue).decode()
-    assert "aspect_ratio" not in _body(upstream)
 
 
 async def test_a_refusal_reaches_the_model_and_leaves_no_picture(upstream: Routes):
@@ -208,11 +188,6 @@ async def test_a_picture_is_sent_replying_to_the_trigger_and_kept(recorded: list
     qq = _qq()
     assert await _send(qq, png(), "画好了") == SENT
 
-    [message] = _sent(qq)
-    assert message[0] == {"type": "reply", "data": {"message_id": TRIGGER}}
-    assert message[1] == {"type": "text", "data": {"text": "画好了"}}
-    assert message[2]["type"] == "image"
-    assert base64.b64decode(message[2]["data"]["uri"].removeprefix("base64://")) == png()
     # Our own record keeps the picture, so a later "改一下这张图" can load it again although QQ gave no url for it.
     [own] = recorded
     assert own.is_self

@@ -6,6 +6,7 @@ import asyncio
 import collections
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 import fakeredis
@@ -17,7 +18,16 @@ from yggdrasil.sandbox import SandboxError, SandboxToolError, Session, Workspace
 from yggdrasil.sandbox import records as records_mod
 from yggdrasil.sandbox.backend import ExecResult
 from yggdrasil.sandbox.manager import Listener
-from yggdrasil.sandbox.state import LinkRecord, group_lock_key, index_key, keep_key, links_json, lock_key, ws_key
+from yggdrasil.sandbox.state import (
+    LinkRecord,
+    Mapping,
+    group_lock_key,
+    index_key,
+    keep_key,
+    links_json,
+    lock_key,
+    ws_key,
+)
 from yggdrasil.settings import ToolSettings
 
 WS = "topic"
@@ -249,6 +259,26 @@ async def test_aged_workspace_in_use_is_retired_not_destroyed(
     await b.close()
 
 
+async def test_the_lease_of_a_crashed_bot_expires_and_frees_the_workspace(fake_redis: fakeredis.FakeAsyncRedis) -> None:
+    now = 1000.0
+    records = records_mod.Records(lambda: fake_redis, clock=lambda: now)
+    pending = Mapping(GROUP, WS, "", "", None, "", created_at=now, last_used=now, expires_at=0.0, max_until=0.0)
+    await records.add_pending(pending)
+    live = replace(pending, claim="claim-1", max_until=now + 7200)
+
+    async def take() -> tuple[int, int]:
+        """How many use the workspace, and what taking its pod as idle says."""
+        m = await records.load(GROUP, WS)
+        assert m is not None
+        idle = await records.take_if_idle(m, max_active=0, mark_recreate=False, check_jobs=True, keep_record=True)
+        return m.active, idle
+
+    assert await records.set_claim(live, lease_id="crashed")  # the claim and its lease in one step
+    assert await take() == (1, 0)
+    now += records_mod.LEASE_TTL_S + 1  # no release_lease: the bot died
+    assert await take() == (0, 1)
+
+
 async def test_reset_and_destroy_respect_other_users(
     mgr: WorkspaceManager, kube: FakeKube, fake_redis: fakeredis.FakeAsyncRedis
 ) -> None:
@@ -260,11 +290,19 @@ async def test_reset_and_destroy_respect_other_users(
     claim = await _claim(fake_redis)
     assert "其他请求" in await a.reset()
     assert kube.claim_names() == [claim]
-    assert await fake_redis.hget(ws_key(GROUP, WS), "recreate") == "1"  # pyright: ignore[reportGeneralTypeIssues]
+    assert (await mgr.get(GROUP, WS)).recreate  # pyright: ignore[reportOptionalMemberAccess]
     await b.close()
     assert "已清空" in await a.reset()  # only A itself still uses it
     assert kube.claim_names() == []
-    await a.close()
+    await a.backend.working_dir()  # A goes on with a fresh pod
+    assert await _claim(fake_redis) not in (None, claim)
+    assert await _active(fake_redis) == 1
+    c = _session(mgr, "c")
+    await c.backend.working_dir()
+    assert "其他请求" in await c.reset()
+    await c.close()
+    await a.close()  # the last one out applies the pending recreate
+    assert kube.claim_names() == []
     # The workspace stays, empty: same name and description, a fresh pod on next use.
     info = await mgr.get(GROUP, WS)
     assert info is not None
@@ -670,8 +708,7 @@ async def test_extend_pushes_the_hard_cap_and_attach_honours_it(
 async def test_eviction_skips_a_workspace_whose_pod_is_being_created(
     mgr: WorkspaceManager, kube: FakeKube, fake_redis: fakeredis.FakeAsyncRedis
 ) -> None:
-    """A pending workspace another invocation is creating holds its lock: it is not evicted. And a created one is
-    counted in ``active`` together with its claim, never seen unused in between."""
+    """A pending workspace another invocation is creating holds its lock: it is not evicted."""
     cfg = ToolSettings(sandbox_max_workspaces_per_group=1)
     await reserve(mgr, WS, cfg=cfg)
     creating = _session(mgr, "creating", cfg=cfg)
@@ -686,15 +723,6 @@ async def test_eviction_skips_a_workspace_whose_pod_is_being_created(
     assert await _active(fake_redis) == 1
     await creating.close()
     await late.close()
-
-    m = await mgr.records.load(GROUP, WS)
-    assert m is not None
-    await mgr._retire(m, reason="test")  # pyright: ignore[reportPrivateUsage]
-    pending = await mgr.records.load(GROUP, WS)
-    assert pending is not None
-    created = await mgr._create(pending, cfg)  # pyright: ignore[reportPrivateUsage]
-    assert created.active == 1
-    assert await _active(fake_redis) == 1  # set with the claim, no separate increment
 
 
 async def test_own_allowance_only_covers_the_callers_own_pod(

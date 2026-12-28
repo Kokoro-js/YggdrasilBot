@@ -15,7 +15,7 @@ from yggdrasil.schema import BotReply
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
-ReviewStatus = Literal["pending", "approved", "rejected", "expired"]
+ReviewStatus = Literal["pending", "sending", "approved", "rejected", "expired"]
 
 
 class ReviewOut(BaseModel):

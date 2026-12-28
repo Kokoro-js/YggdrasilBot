@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import cve
 
 RECORD_API = "https://cveawg.mitre.org/api/cve/CVE-2026-0001"
@@ -106,17 +106,15 @@ RECORD = {
 
 async def test_cve_record_shows_scores_from_cna_and_adp() -> None:
     routes = Routes({RECORD_API: httpx.Response(200, json=RECORD)})
-    async with routes.client() as client:
-        result = await cve.record(client, httpx.URL("https://www.cve.org/CVERecord?id=cve-2026-0001"))
-        for other in (
-            "https://www.cve.org/CVERecord?id=not-a-cve",
-            "https://www.cve.org/CVERecord/SearchResults?query=frobnicator",
-            "https://www.cve.org/About/Overview",
-            "https://cve.org/",
-        ):
-            assert await cve.record(client, httpx.URL(other)) is None
+    result = await read(cve.record, "https://www.cve.org/CVERecord?id=cve-2026-0001", routes)
+    for other in (
+        "https://www.cve.org/CVERecord?id=not-a-cve",
+        "https://www.cve.org/CVERecord/SearchResults?query=frobnicator",
+        "https://www.cve.org/About/Overview",
+        "https://cve.org/",
+    ):
+        assert await ask(cve.record, other, routes) is None
     assert [str(r.url) for r in routes.seen] == [RECORD_API]
-    assert isinstance(result, Extracted)
     assert result.final_url == "https://www.cve.org/CVERecord?id=CVE-2026-0001"
     assert (result.title, result.via) == ("CVE-2026-0001 | CVE", "cve")
     text = result.text
@@ -184,9 +182,7 @@ async def test_cve_rejected_record_gives_the_reason() -> None:
         },
     }
     routes = Routes({RECORD_API: httpx.Response(200, json=rejected)})
-    async with routes.client() as client:
-        result = await cve.record(client, httpx.URL("https://cve.org/CVERecord?id=CVE-2026-0001"))
-    assert isinstance(result, Extracted)
+    result = await read(cve.record, "https://cve.org/CVERecord?id=CVE-2026-0001", routes)
     assert "状态 已拒绝（REJECTED）" in result.text
     assert "拒绝原因：This candidate is a duplicate of CVE-2026-0002." in result.text
     assert "由以下编号取代：CVE-2026-0002" in result.text
@@ -202,19 +198,15 @@ async def test_cve_reserved_id_and_missing_id() -> None:
             ),
         }
     )
-    async with reserved.client() as client:
-        result = await cve.record(client, httpx.URL("https://www.cve.org/CVERecord?id=CVE-2026-0001"))
-    assert isinstance(result, Extracted)
+    result = await read(cve.record, "https://www.cve.org/CVERecord?id=CVE-2026-0001", reserved)
     assert result.text.startswith("CVE-2026-0001\n状态：已预留（RESERVED）\n")
     assert "REDACTED" not in result.text
 
     unknown = Routes({RECORD_API: missing, ID_API: httpx.Response(404, json={"error": "CVE_ID_NOT_FOUND"})})
-    async with unknown.client() as client:
-        with pytest.raises(ToolError, match="CVE-2026-0001 不存在"):
-            await cve.record(client, httpx.URL("https://www.cve.org/CVERecord?id=CVE-2026-0001"))
+    with pytest.raises(ToolError, match="CVE-2026-0001 不存在"):
+        await ask(cve.record, "https://www.cve.org/CVERecord?id=CVE-2026-0001", unknown)
 
 
 async def test_cve_falls_back_when_the_api_is_down() -> None:
     routes = Routes({RECORD_API: httpx.Response(503, text="Service Unavailable")})
-    async with routes.client() as client:
-        assert await cve.record(client, httpx.URL("https://www.cve.org/CVERecord?id=CVE-2026-0001")) is None
+    assert await ask(cve.record, "https://www.cve.org/CVERecord?id=CVE-2026-0001", routes) is None

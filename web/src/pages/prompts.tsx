@@ -17,7 +17,7 @@ import {
   Empty,
   Field,
   Hint,
-  JsonEditor,
+  JsonObjectEditor,
   Meta,
   PageHeader,
   PendingButton,
@@ -40,7 +40,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { fmtTime, isPlainObject } from "@/lib/format";
+import { fmtTime } from "@/lib/format";
 
 export function PromptsPage() {
   const list = useQuery(listPromptsOptions());
@@ -142,6 +142,7 @@ function PromptEditor({ promptKey }: { promptKey: string }) {
   const [note, setNote] = useState("");
   const [activate, setActivate] = useState(true);
   const [vars, setVars] = useState<Record<string, unknown>>({});
+  const [varsValid, setVarsValid] = useState(true);
   const create = useMutation({ ...createPromptVersionMutation(),
       onSuccess: (v) => {
         toast.success(`已保存版本 v${v.id}`);
@@ -228,11 +229,12 @@ function PromptEditor({ promptKey }: { promptKey: string }) {
             </TabsContent>
             <TabsContent value="preview" className="grid gap-3">
               <Field label="示例变量" hint={d.variables.length ? `模板引用：${d.variables.join("、")}` : "模板没有引用变量"}>
-                <JsonEditor value={vars} rows={6} onChange={(v) => isPlainObject(v) && setVars(v)} />
+                <JsonObjectEditor value={vars} rows={6} onValidityChange={setVarsValid} onChange={setVars} />
               </Field>
               <div>
                 <PendingButton
                   pending={preview.isPending}
+                  disabled={!varsValid}
                   onClick={() => preview.mutate({ path: { key: promptKey }, body: { body, variables: vars } })}
                 >
                   渲染编辑器中的模板

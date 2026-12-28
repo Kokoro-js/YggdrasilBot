@@ -21,7 +21,6 @@ from yggdrasil.qq.model import (
     Node,
     Observed,
     Protocol,
-    Role,
     Sender,
     Sent,
 )
@@ -151,27 +150,23 @@ def incoming(
     self_id: int = 10000,
     message_id: int = 1,
     name: str = "",
-    role: Role = "member",
-    text: str | None = None,
     to_me: bool = False,
     reply: Message | None = None,
     time: int = 1760000000,
-    protocol: Protocol = "milky",
 ) -> Incoming:
-    """A message as a backend hands it over (``QQ.incoming``). A string is one text segment; ``text`` defaults to
+    """A message as a backend hands it over (``QQ.incoming``). A string is one text segment; its ``text`` is that of
     the text segments, stripped (an @bot at the start or end isn't part of it)."""
     segs = [text_seg(segments)] if isinstance(segments, str) else segments
-    if text is None:
-        text = "".join(s["data"]["text"] for s in segs if s["type"] == "text").strip()
+    text = "".join(s["data"]["text"] for s in segs if s["type"] == "text").strip()
     return Incoming(
         message_id=message_id,
         group_id=group_id,
-        sender=Sender(user_id, name, role),
+        sender=Sender(user_id, name),
         time=time,
         segments=segs,
         self_id=self_id,
         text=text,
         to_me=to_me,
         reply=reply,
-        protocol=protocol,
+        protocol="milky",
     )

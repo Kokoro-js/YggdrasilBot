@@ -1,43 +1,46 @@
-"""One triggered run (chat / tldr): plan, moderation, agent via :class:`RunExecutor`, delivery, bookkeeping."""
+"""One triggered run (chat / tldr). ``Invocator._run`` goes through it in order: decide what the run is made of,
+read the context, set the agent up, then hand over to ``pipeline.reply``."""
 
 import contextlib
-from datetime import timedelta
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Literal
 from uuid import UUID
 
-from pydantic_ai import Agent, Tool
+from pydantic_ai import Tool
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserContent
+from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart
 
-from yggdrasil.agent.context import build_context, build_followup_context
+from yggdrasil.agent import background
+from yggdrasil.agent.context import BuiltContext, build_context, build_followup_context
 from yggdrasil.agent.deps import Deps, Handles, OpsState, QuotedMessage
 from yggdrasil.agent.permissions import Role, may_recall, speaker_role
 from yggdrasil.agent.skills import at_hand, draw, skills_for
-from yggdrasil.agent.tools import action_tools, suite_enabled, tools_for
+from yggdrasil.agent.tools import action_tools, tools_for
 from yggdrasil.agent.tools import sandbox as sandbox_tools
 from yggdrasil.core.log import LOGGER
 from yggdrasil.core.metrics import INVOCATIONS
 from yggdrasil.delivery.send import react
-from yggdrasil.execution.runner import RunExecutor, RunPorts, RunSpec
+from yggdrasil.execution import recalls
+from yggdrasil.execution.runner import RunExecutor, RunPorts
+from yggdrasil.ingest.normalize import normalize
 from yggdrasil.llm.errors import describe
-from yggdrasil.llm.registry import Pinned, ResolvedModel, TaskNotConfigured, chat_model, pins
+from yggdrasil.llm.registry import Pinned, TaskNotConfigured, pins
 from yggdrasil.media import inline_images
-from yggdrasil.moderation.guard import moderate
+from yggdrasil.memory.search import find_by_qq_id
 from yggdrasil.ops import skill as ops_skill
-from yggdrasil.pipeline import plan, ratelimit, recalls, record, repeats
-from yggdrasil.pipeline import reply as reply_flow
+from yggdrasil.pipeline import plan, ratelimit, repeats
 from yggdrasil.pipeline import session as sessions
 from yggdrasil.pipeline.prompt import instructions, now_text, switch_note, workspace_rules
+from yggdrasil.pipeline.reply import notify_refusal, run_reply
 from yggdrasil.qq.client import QQ
-from yggdrasil.qq.model import Incoming
+from yggdrasil.qq.model import Incoming, Message, Sender
 from yggdrasil.qq.state import identity
 from yggdrasil.runtime import snapshot
 from yggdrasil.sandbox import Session, manager
-from yggdrasil.schema import BotReply
 from yggdrasil.settings import Settings
-from yggdrasil.transcript import store as transcripts
-from yggdrasil.transcript.capture import TranscriptRecorder
-from yggdrasil.transcript.notes import TraceNotes
 from yggdrasil.triggers.index import Resolved
 
 Handler = Literal["chat", "tldr"]
@@ -50,9 +53,31 @@ async def run(qq: QQ, incoming: Incoming, resolved: Resolved, handler: Handler, 
     group_id = incoming.group_id
     settings = snap.settings(group_id)
     role = speaker_role(incoming, snap.superusers)
-    superuser = role == "superuser"
-    user_id, message_id = incoming.user_id, incoming.message_id
-    repeat = None if superuser else repeats.key(incoming, resolved, handler, request_text)
+
+    async def start(watch: recalls.Watch) -> str:
+        return await Invocator(
+            qq, incoming, resolved, handler, request_text, settings, group_id, role, watch=watch
+        ).run()
+
+    repeat = repeats.key(incoming, resolved, handler, request_text)
+    await admitted(qq, incoming, handler, settings, start, superuser=role == "superuser", repeat=repeat)
+
+
+async def admitted(
+    qq: QQ,
+    incoming: Incoming,
+    handler: str,
+    settings: Settings,
+    start: Callable[[recalls.Watch], Awaitable[str]],
+    *,
+    superuser: bool,
+    repeat: str | None,
+) -> None:
+    """``start`` a run (it returns the run's status) once the limits let it: not a repeat of one just answered
+    (``repeat``, a key of ``pipeline.repeats``), within the rate limits, in a free slot, not recalled meanwhile."""
+    group_id, user_id, message_id = incoming.group_id, incoming.user_id, incoming.message_id
+    if superuser:
+        repeat = None
     if repeat is not None and not await repeats.first(repeat, settings.ratelimit.repeat_window_s):
         LOGGER.info("repeated {} request ignored user={} group={}", handler, user_id, group_id)
         INVOCATIONS.add(1, {"handler": handler, "outcome": "repeat"})
@@ -72,13 +97,11 @@ async def run(qq: QQ, incoming: Incoming, resolved: Resolved, handler: Handler, 
                     INVOCATIONS.add(1, {"handler": handler, "outcome": "busy"})
                     await react(qq, group_id, message_id, settings.interaction.ratelimited_emoji)
                     return
-                if watch.recalled:
+                if watch.stopped:
                     LOGGER.info("{} request recalled while queued user={} group={}", handler, user_id, group_id)
                     INVOCATIONS.add(1, {"handler": handler, "outcome": "cancelled"})
                     return
-                inv = Invocator(qq, incoming, resolved, handler, request_text, settings, group_id, role, watch=watch)
-                status = await inv.run()
-                answered = status not in ("failed", "cancelled")
+                answered = await start(watch) not in ("failed", "cancelled")
     finally:
         if repeat is not None and not answered:
             # Nothing came of it (rate limited, queue full, failed, recalled): asking again must work.
@@ -86,26 +109,31 @@ async def run(qq: QQ, incoming: Incoming, resolved: Resolved, handler: Handler, 
                 await repeats.forget(repeat)
 
 
-def default_ports(*, react_enabled: bool = True) -> RunPorts:
-    """Build default :class:`RunPorts` from module bindings so callers (and existing tests) get consistent wiring."""
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    """What a run is, decided before anything is read."""
 
-    async def _no_react(*_a: object, **_k: object) -> None:
-        return None
+    bot_id: int
+    answer: int | None  # the bot's message this request replies to
+    recallable: bool  # the asker may have it recalled
+    shape: plan.Shape
+    held: str | None  # what waits for this superuser's confirmation, when the request confirms
+    since: datetime | None  # the group's chat before this stays out (``agent.background``)
 
-    return RunPorts(
-        moderate=moderate,
-        react=react if react_enabled else _no_react,
-        start_row=record.start_row,
-        progress_row=record.progress_row,
-        finish_row=record.finish_row,
-        save_verdict=record.save_verdict,
-        save_transcript=transcripts.save_invocation,
-        add_tokens=ratelimit.add_tokens,
-    )
+
+@dataclass(frozen=True, slots=True)
+class _Setup:
+    """What the agent is set up with."""
+
+    system: str
+    tools: list[Tool[Deps]]
+    capabilities: list[AbstractCapability[Deps]]
+    history: list[ModelMessage] | None
+    workspace_rules: str
 
 
 class Invocator:
-    """Chat / tldr invocation orchestrator composing :class:`RunExecutor` and :mod:`yggdrasil.pipeline.plan`."""
+    """One chat / tldr run."""
 
     def __init__(
         self,
@@ -129,13 +157,8 @@ class Invocator:
         self.settings = settings
         self.group_id = group_id
         self.user_id = incoming.user_id
-        self.trigger_message_id = incoming.message_id
-        self.rule_id = resolved.rule_id
         self.role: Role = role
-        self.reply_qq_message_id: int | None = None
-        self.deps: Deps | None = None
-        self.sandbox: Session | None = None
-        self._keep: tuple[sessions.Setup, str] | None = None
+        self._sandbox: Session | None = None  # to close when the run ends
         self.exec = RunExecutor(
             qq,
             handler,
@@ -145,268 +168,107 @@ class Invocator:
             trigger_message_id=incoming.message_id,
             rule_id=resolved.rule_id,
             watch=watch,
-            ports=ports or default_ports(),
+            ports=ports,
         )
 
     @property
     def invocation_id(self) -> UUID | None:
         return self.exec.invocation_id
 
-    @invocation_id.setter
-    def invocation_id(self, value: UUID | None) -> None:
-        self.exec.invocation_id = value
-
-    @property
-    def meta(self) -> record.Meta:
-        return self.exec.meta
-
-    @property
-    def recorder(self) -> TranscriptRecorder:
-        return self.exec.recorder
-
-    @property
-    def notes(self) -> TraceNotes:
-        return self.exec.notes
-
-    @property
-    def watch(self) -> recalls.Watch:
-        return self.exec.watch
-
     async def run(self) -> str:
         """Run, record and return the status (``failed`` when it raised)."""
 
         async def _on_error(exc: Exception) -> None:
-            if not await reply_flow.notify_refusal(
-                self.qq,
-                group_id=self.group_id,
-                user_id=self.user_id,
-                trigger_message_id=self.trigger_message_id,
-                settings=self.settings,
-                exc=exc,
-            ):
-                await reply_flow.signal(
-                    self.exec, self.settings.interaction.failure_emoji, f"出错了：{describe(exc)[:300]}"
-                )
+            if not await notify_refusal(self.exec, exc):
+                await self.exec.signal(self.settings.interaction.failure_emoji, f"出错了：{describe(exc)[:300]}")
 
         async def _on_cleanup() -> None:
-            if self.sandbox is not None:
-                await self.sandbox.close()
+            if self._sandbox is not None:
+                await self._sandbox.close()
 
         return await self.exec.run(self._run, on_error=_on_error, on_cleanup=_on_cleanup)
 
-    # --- main flow ---------------------------------------------------------
     async def _run(self) -> str:
-        ident = await identity(self.qq)
-        persona = self.settings.persona.name
-        self.notes.bot = (ident.self_id, persona)
-        replied_bot_msg = self._replied_bot_message(ident.self_id)
-        recall_target = (
-            replied_bot_msg
-            if replied_bot_msg is not None
-            and self.group_id is not None
-            and await may_recall(self.role, self.user_id, self.group_id, replied_bot_msg)
-            else None
+        p = await self._plan()
+        s, notes = p.shape, self.exec.notes
+        notes.bot = (p.bot_id, self.settings.persona.name)
+        ctx = await (self._fresh_context(p) if s.session is None else self._followup_context(p, s.session))
+        invocation_id = await self.exec.start_row(self.request_text or ctx.trigger.text)
+        actions = action_tools(self.settings)
+        pinned = Pinned(frozenset(s.tools) | {tool.name for tool in actions}, sessions.SWITCH_MARK)
+        try:
+            model = self.exec.ports.model(s.route, pinned=pinned if s.switch else None)
+        except TaskNotConfigured:
+            LOGGER.warning("task {} has no model route; configure it in the dashboard", s.route)
+            await self.exec.signal(self.settings.interaction.failure_emoji, "这个功能还没有配置模型，处理不了。")
+            return await self.exec.finish("failed", f"任务 {s.route} 没有配置模型路由")
+
+        if s.sandbox and self.group_id is not None:
+            self._sandbox = manager().session(self.group_id, invocation_id=str(invocation_id), cfg=self.settings.tools)
+        setup = self._setup(s, actions, ctx.nonce)
+        deps = self._deps(p, ctx, str(invocation_id), setup.workspace_rules)
+        if notes.full:
+            notes.context = ctx.display
+        kept = sessions.Setup(s.route, setup.system, s.tools, s.sandbox, s.skills)
+        reply = self.incoming.reply
+        return await run_reply(
+            self.exec,
+            model=model,
+            tools=setup.tools,
+            capabilities=setup.capabilities,
+            instructions=setup.system,
+            prompt=await inline_images(
+                ctx, self.qq, self.group_id, self.user_id, s.route, self.settings.context.inline_images, notes
+            ),
+            deps=deps,
+            mod_text=f"{deps.request_text}\n{ctx.target.text if ctx.target is not ctx.trigger else ''}",
+            filter_text=f"{deps.request_text}\n{normalize(reply.segments).text if reply is not None else ''}",
+            history=setup.history,
+            nonce=ctx.nonce,
+            keep_session=partial(self._keep_session, invocation_id, kept, ctx.nonce),
         )
-        recall = None if replied_bot_msg is None else recall_target is not None
-        session = await self._session(replied_bot_msg)
-        s = plan.shape(
+
+    # --- deciding ------------------------------------------------------------
+    async def _plan(self) -> _Plan:
+        bot_id = (await identity(self.qq)).self_id
+        answer = self._replied_bot_message(bot_id)
+        since = await background.since(self.group_id) if self.group_id is not None else None
+        if (refused := await self._refused_request()) is not None:
+            since = datetime.fromtimestamp(self.incoming.time, UTC)
+            if self.incoming.reply != refused:
+                # The reply is to the notice: what it is about is the request that got no answer.
+                self.incoming, answer = replace(self.incoming, reply=refused), None
+        recallable = (
+            answer is not None
+            and self.group_id is not None
+            and await may_recall(self.role, self.user_id, self.group_id, answer)
+        )
+        shape = plan.shape(
             self.handler,
             self.settings,
             self.group_id,
             superuser=self.role == "superuser",
-            session=session,
-            suite=self._suite_enabled,
+            session=await self._session(answer, since),
+            suite=plan.suite_gate(self.settings, self.group_id),
             pins=pins,
         )
-        held = await ops_skill.held(s.skills, self.user_id, self.request_text or self.incoming.text)
-        if s.session is not None and replied_bot_msg is not None and self.group_id is not None:
-            ctx = await build_followup_context(
-                self.incoming,
-                self.settings,
-                self_id=ident.self_id,
-                bot_name=persona,
-                request_text=self.request_text,
-                handles=s.session.handles,
-                nonce=s.session.nonce,
-                answer_qq_id=replied_bot_msg,
-                seen_message_id=s.session.seen_message_id,
-                since=s.session.created_at - (_SEEN_SLACK if s.session.seen_message_id is not None else timedelta()),
-                now=now_text(),
-                recall=bool(recall),
-                workspace=s.sandbox,
-                held=held,
-            )
-            self.recorder.prior = s.session.messages
-            self.recorder.continued_from = str(s.session.invocation_id)
-        else:
-            ctx = await build_context(
-                self.incoming,
-                self.resolved,
-                self.settings,
-                self_id=ident.self_id,
-                bot_name=persona,
-                request_text=self.request_text,
-                now=now_text(),
-                workspace=s.sandbox,
-                recall=recall,
-                held=held,
-            )
-        await self.exec.start_row(self.request_text or ctx.trigger.text)
-        actions = action_tools(self.settings)
-        pinned = Pinned(frozenset(s.tools) | {tool.name for tool in actions}, sessions.SWITCH_MARK)
-        try:
-            resolved_model = chat_model(s.route, pinned=pinned if s.switch else None)
-        except TaskNotConfigured:
-            LOGGER.warning("task {} has no model route; configure it in the dashboard", s.route)
-            await self.exec.status_react(self.settings.interaction.failure_emoji)
-            return "failed"
+        held = await ops_skill.held(shape.skills, self.user_id, self.request_text or self.incoming.text)
+        return _Plan(bot_id, answer, recallable, shape, held, since)
 
-        mod_text = f"{ctx.request_text or ctx.trigger.text}\n{ctx.target.text if ctx.target is not ctx.trigger else ''}"
-        managing = ops_skill.ID in s.skills
-        quoted = (
-            QuotedMessage(ctx.target.qq_message_id, ctx.target.is_self, ctx.target.text)
-            if ctx.target is not ctx.trigger
-            else None
-        )
-        deps = Deps(
-            self.qq,
-            self.group_id,
-            self.user_id,
-            self.settings,
-            ctx.handles,
-            s.route,
-            recall_target=recall_target,
-            answer_message_id=replied_bot_msg,
-            self_id=ident.self_id,
-            trigger_message_id=self.trigger_message_id,
-            invocation_id=str(self.invocation_id) if self.invocation_id is not None else None,
-            request_text=ctx.request_text or ctx.trigger.text,
-            quoted_text="" if ctx.target is ctx.trigger or ctx.target.is_self else ctx.target.text,
-            notes=self.notes,
-            # In their private chat every word is the superuser's own and to the bot: calls run as in an ops run.
-            ops=OpsState(quoted=quoted, held=held, ask_first=self.group_id is not None) if managing else None,
-            speaker_role=self.role,
-        )
-        if self.notes.full:
-            self.notes.context = ctx.display
-
-        tools_cfg = self.settings.tools
-        suite = sandbox_tools.Suite()
-        if s.sandbox and self.group_id is not None:
-            self.sandbox = deps.sandbox = manager().session(
-                self.group_id,
-                invocation_id=deps.invocation_id,
-                cfg=tools_cfg,
-            )
-            suite = sandbox_tools.suite(exclude=frozenset() if tools_cfg.sandbox_delegate else frozenset({"delegate"}))
-            deps.workspace_rules = workspace_rules(tools_cfg, s.tools + s.added + suite.names)
-        system = (
-            s.session.setup.instructions
-            if s.session
-            else instructions(
-                self.handler,
-                self.settings,
-                self.group_id,
-                tools=s.upfront + suite.names,
-                sandbox=tools_cfg if s.sandbox else None,
-                draw=bool(s.drawing),
-                report=False,
-                nonce=ctx.nonce,
-            )
-        )
-        self._keep = (sessions.Setup(s.route, system, s.tools, s.sandbox, s.skills), ctx.nonce)
-        skill_tools, skill_texts = at_hand(s.skills) if s.switch else ([], [])
-        caps = [] if s.switch else skills_for(s.skills, s.drawing, extra={ops_skill.ID: ops_skill.capability})
-        agent = self._agent(
-            resolved_model,
-            tools=tools_for(s.upfront) + actions + suite.tools + skill_tools,
-            capabilities=suite.capabilities + caps,
-            instructions=system,
-            nonce=ctx.nonce,
-        )
-        prompt = await inline_images(
-            ctx, self.qq, self.group_id, self.user_id, s.route, self.settings.context.inline_images, self.notes
-        )
-        history = s.session.messages if s.session else None
-        if s.session and s.turning:
-            note = switch_note(
-                self.settings,
-                self.group_id,
-                tools=s.upfront + suite.names,
-                sandbox=tools_cfg if s.sandbox else None,
-                skills=skill_texts + ([draw.GENERATE_INSTRUCTIONS] if draw.GENERATE in s.added else []),
-                nonce=ctx.nonce,
-            )
-            history = [*s.session.messages, ModelRequest(parts=[SystemPromptPart(note)])]
-        return await self._execute(agent, prompt, deps, resolved_model, mod_text, history=history)
-
-    def _suite_enabled(self, handler: str) -> bool:
-        return suite_enabled(
-            self.settings,
-            handler,
-            self.group_id,
-            global_settings=snapshot().settings(),
-            configured=manager().configured,
-        )
-
-    def _agent(
-        self,
-        resolved_model: ResolvedModel,
-        *,
-        tools: list[Tool[Deps]],
-        capabilities: list[AbstractCapability[Deps]],
-        instructions: str,
-        nonce: str = "",
-    ) -> Agent[Deps, BotReply]:
-        return reply_flow.build_reply_agent(
-            resolved_model,
-            handler=self.handler,
-            record_handler=self.handler,
-            budget=reply_flow.budget_for(
-                self.settings, has_sandbox=self.sandbox is not None, route_limits=resolved_model.route_limits
-            ),
-            recorder=self.recorder,
-            tools=tools,
-            capabilities=capabilities,
-            instructions=instructions,
-            nonce=nonce,
-        )
-
-    async def _execute(
-        self,
-        agent: Agent[Deps, BotReply],
-        prompt: str | list[UserContent],
-        deps: Deps,
-        resolved_model: ResolvedModel,
-        mod_text: str,
-        *,
-        history: list[ModelMessage] | None = None,
-    ) -> str:
-        budget = reply_flow.budget_for(
-            self.settings, has_sandbox=self.sandbox is not None, route_limits=resolved_model.route_limits
-        )
-        outcome = await self.exec.execute(
-            RunSpec(
-                agent=agent,
-                prompt=prompt,
-                deps=deps,
-                model=resolved_model,
-                limits=reply_flow.usage_limits_for(budget, resolved_model.route_limits),
-                mod_text=mod_text,
-                history=history,
-                workspace=self.sandbox.backend if self.sandbox is not None else None,
-            )
-        )
-        self.deps = deps
-        return await reply_flow.conclude_reply(
-            self.exec,
-            mod_text=mod_text,
-            outcome=outcome,
-            deps=deps,
-            deliver=self.deliver,
-            get_reply_id=lambda: self.reply_qq_message_id,
-            keep_session=self._keep_session,
-        )
+    async def _refused_request(self) -> Message | None:
+        """The request this one replies to, directly or through the bot's notice, when the provider refused it. The
+        replied message itself when the history doesn't have the request (any more)."""
+        r = self.incoming.reply
+        if self.group_id is None or r is None:
+            return None
+        request_id = await background.refused_request(self.group_id, r.message_id)
+        if request_id is None or request_id == r.message_id:
+            return None if request_id is None else r
+        m = await find_by_qq_id(self.group_id, request_id)
+        if m is None:
+            return r
+        sender = Sender(m.user_id, m.sender_name)
+        return Message(m.qq_message_id, self.group_id, sender, int(m.sent_at.timestamp()), m.segments or [])
 
     def _replied_bot_message(self, self_id: int) -> int | None:
         r = self.incoming.reply
@@ -414,12 +276,12 @@ class Invocator:
             return None
         return r.message_id
 
-    async def _session(self, answer: int | None) -> sessions.Session | None:
+    async def _session(self, answer: int | None, since: datetime | None) -> sessions.Session | None:
         minutes = self.settings.context.continue_minutes
         if answer is None or self.group_id is None or minutes <= 0 or not self.settings.privacy.capture_llm_content:
             return None
         try:
-            found = await sessions.load(self.group_id, answer, timedelta(minutes=minutes))
+            found = await sessions.load(self.group_id, answer, timedelta(minutes=minutes), since)
         except Exception:
             LOGGER.exception("session lookup failed")
             return None
@@ -431,7 +293,7 @@ class Invocator:
             self.settings,
             self.group_id,
             superuser=self.role == "superuser",
-            suite=self._suite_enabled,
+            suite=plan.suite_gate(self.settings, self.group_id),
             pins=pins,
         ):
             LOGGER.info("invocation {} used tools this run can't have; starting over", found.invocation_id)
@@ -439,34 +301,127 @@ class Invocator:
         LOGGER.info("continuing the conversation of invocation {}", found.invocation_id)
         return found
 
-    async def _keep_session(self, messages: list[ModelMessage], handles: Handles) -> None:
-        if (
-            self._keep is None
-            or self.invocation_id is None
-            or self.group_id is None
-            or not self.settings.privacy.capture_llm_content
-        ):
-            return
-        from yggdrasil.memory.search import find_by_qq_id
+    # --- reading -------------------------------------------------------------
+    async def _fresh_context(self, p: _Plan) -> BuiltContext:
+        return await build_context(
+            self.incoming,
+            self.resolved,
+            self.settings,
+            self_id=p.bot_id,
+            bot_name=self.settings.persona.name,
+            request_text=self.request_text,
+            workspace=p.shape.sandbox,
+            recall=None if p.answer is None else p.recallable,
+            held=p.held,
+            since=p.since,
+        )
 
+    async def _followup_context(self, p: _Plan, session: sessions.Session) -> BuiltContext:
+        """What the request adds to the conversation of the answer it replies to."""
+        assert p.answer is not None  # a session is looked up by the answer
+        self.exec.recorder.prior = session.messages
+        self.exec.recorder.continued_from = str(session.invocation_id)
+        return await build_followup_context(
+            self.incoming,
+            self.settings,
+            self_id=p.bot_id,
+            bot_name=self.settings.persona.name,
+            request_text=self.request_text,
+            handles=session.handles,
+            nonce=session.nonce,
+            answer_qq_id=p.answer,
+            seen_message_id=session.seen_message_id,
+            since=session.created_at - (_SEEN_SLACK if session.seen_message_id is not None else timedelta()),
+            now=now_text(),
+            recall=p.recallable,
+            workspace=p.shape.sandbox,
+            held=p.held,
+        )
+
+    # --- setting up ----------------------------------------------------------
+    def _setup(self, s: plan.Shape, actions: list[Tool[Deps]], nonce: str) -> _Setup:
+        """The agent's instructions, tools and history. A run that goes on from a session repeats its instructions
+        and tools array to the byte, or the provider's cache of the conversation is lost."""
+        cfg = self.settings.tools
+        suite, rules = sandbox_tools.Suite(), ""
+        if self._sandbox is not None:
+            suite = sandbox_tools.suite(exclude=frozenset() if cfg.sandbox_delegate else frozenset({"delegate"}))
+            rules = workspace_rules(cfg, s.tools + s.added + suite.names)
+        names, sandbox = s.upfront + suite.names, cfg if s.sandbox else None
+        if s.session is not None:
+            system, history = s.session.setup.instructions, s.session.messages
+        else:
+            system, history = (
+                instructions(
+                    self.handler,
+                    self.settings,
+                    self.group_id,
+                    tools=names,
+                    sandbox=sandbox,
+                    draw=bool(s.drawing),
+                    report=False,
+                    nonce=nonce,
+                ),
+                None,
+            )
+        skill_tools, skill_texts = at_hand(s.skills) if s.switch else ([], [])
+        if s.session is not None and s.turning:
+            note = switch_note(
+                self.settings,
+                self.group_id,
+                tools=names,
+                sandbox=sandbox,
+                skills=skill_texts + ([draw.GENERATE_INSTRUCTIONS] if draw.GENERATE in s.added else []),
+                nonce=nonce,
+            )
+            history = [*s.session.messages, ModelRequest(parts=[SystemPromptPart(note)])]
+        skills = [] if s.switch else skills_for(s.skills, s.drawing, extra={ops_skill.ID: ops_skill.capability})
+        return _Setup(
+            system=system,
+            tools=tools_for(s.upfront) + actions + suite.tools + skill_tools,
+            capabilities=suite.capabilities + skills,
+            history=history,
+            workspace_rules=rules,
+        )
+
+    def _deps(self, p: _Plan, ctx: BuiltContext, invocation_id: str, workspace_rules: str) -> Deps:
+        about = ctx.target if ctx.target is not ctx.trigger else None  # the message the request is about
+        ops = None
+        if ops_skill.ID in p.shape.skills:
+            quoted = QuotedMessage(about.qq_message_id, about.is_self, about.text) if about is not None else None
+            # In their private chat every word is the superuser's own and to the bot: calls run as in an ops run.
+            ops = OpsState(quoted=quoted, held=p.held, ask_first=self.group_id is not None)
+        return Deps(
+            self.qq,
+            self.group_id,
+            self.user_id,
+            self.settings,
+            ctx.handles,
+            p.shape.route,
+            recall_target=p.answer if p.recallable else None,
+            answer_message_id=p.answer,
+            self_id=p.bot_id,
+            trigger_message_id=self.incoming.message_id,
+            invocation_id=invocation_id,
+            request_text=ctx.request_text or ctx.trigger.text,
+            quoted_text=about.text if about is not None and not about.is_self else "",
+            notes=self.exec.notes,
+            sandbox=self._sandbox,
+            workspace_rules=workspace_rules,
+            ops=ops,
+            speaker_role=self.role,
+            chat_since=p.since,
+        )
+
+    async def _keep_session(
+        self, invocation_id: UUID, setup: sessions.Setup, nonce: str, messages: list[ModelMessage], handles: Handles
+    ) -> None:
+        """Keep the conversation, so that a reply to this answer goes on from it."""
+        if self.group_id is None or not self.settings.privacy.capture_llm_content:
+            return
         try:
-            seen = await find_by_qq_id(self.group_id, self.trigger_message_id)
+            seen = await find_by_qq_id(self.group_id, self.incoming.message_id)
         except Exception:
             LOGGER.exception("trigger lookup failed")
             seen = None
-        setup, nonce = self._keep
-        await sessions.save(self.invocation_id, setup, messages, handles, nonce, seen.id if seen else None)
-
-    async def deliver(self, reply: BotReply) -> None:
-        self.meta.total_s = self.exec.elapsed()
-        self.reply_qq_message_id = await reply_flow.deliver_reply(
-            self.qq,
-            group_id=self.group_id,
-            user_id=self.user_id,
-            trigger_message_id=self.trigger_message_id,
-            settings=self.settings,
-            meta=self.meta,
-            recorder=self.recorder,
-            deps=self.deps,
-            reply=reply,
-        )
+        await sessions.save(invocation_id, setup, messages, handles, nonce, seen.id if seen else None)

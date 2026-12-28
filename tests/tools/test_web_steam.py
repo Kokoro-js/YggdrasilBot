@@ -5,6 +5,7 @@ import json
 import httpx
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import steam
 from yggdrasil.tools.web.model import API_USER_AGENT
@@ -97,9 +98,7 @@ def _routes(cn: dict | None = GAME, us: dict | None = None, item: httpx.Response
 
 async def test_steam_app_reads_facts_price_reviews_and_description() -> None:
     routes = _routes()
-    async with routes.client() as client:
-        result = await steam.app(client, httpx.URL("https://store.steampowered.com/app/4242/Skyward_Courier/?l=en"))
-    assert isinstance(result, Extracted)
+    result = await read(steam.app, "https://store.steampowered.com/app/4242/Skyward_Courier/?l=en", routes)
     assert (result.final_url, result.title, result.via, result.images) == (
         "https://store.steampowered.com/app/4242/",
         "Skyward Courier - Steam",
@@ -169,9 +168,7 @@ async def test_steam_app_urls_match_and_other_store_pages_fall_back() -> None:
 async def test_steam_app_not_sold_in_china_is_priced_in_the_us_store() -> None:
     us = {**GAME, "price_overview": {"discount_percent": 0, "final_formatted": "$19.99", "initial_formatted": "$19.99"}}
     routes = _routes(cn=None, us=us)
-    async with routes.client() as client:
-        result = await steam.app(client, httpx.URL("https://store.steampowered.com/app/4242/"))
-    assert isinstance(result, Extracted)
+    result = await read(steam.app, "https://store.steampowered.com/app/4242/", routes)
     assert "价格 $19.99（美区，国区不出售）" in result.text
     assert [r.url.params["cc"] for r in routes.seen if r.url.host == "store.steampowered.com"] == ["cn", "us"]
     countries = [
@@ -184,23 +181,18 @@ async def test_steam_app_not_sold_in_china_is_priced_in_the_us_store() -> None:
 
 async def test_steam_missing_app_or_unavailable_api_falls_back() -> None:
     routes = _routes(cn=None, us=None)
-    async with routes.client() as client:
-        assert await steam.app(client, httpx.URL("https://store.steampowered.com/app/4242/")) is None
+    assert await ask(steam.app, "https://store.steampowered.com/app/4242/", routes) is None
     down = Routes({APPDETAILS: httpx.Response(429), GET_ITEMS: httpx.Response(200, json={})})
-    async with down.client() as client:
-        assert await steam.app(client, httpx.URL("https://store.steampowered.com/app/4242/")) is None
+    assert await ask(steam.app, "https://store.steampowered.com/app/4242/", down) is None
     # A rate-limited store answers 200 with ``null``: no second region either.
     nulled = Routes({APPDETAILS: httpx.Response(200, json=None), GET_ITEMS: httpx.Response(500)})
-    async with nulled.client() as client:
-        assert await steam.app(client, httpx.URL("https://store.steampowered.com/app/4242/")) is None
+    assert await ask(steam.app, "https://store.steampowered.com/app/4242/", nulled) is None
     assert sum(r.url.host == "store.steampowered.com" for r in nulled.seen) == 1
 
 
 async def test_steam_failed_review_request_keeps_the_page_with_the_review_count() -> None:
     routes = _routes(item=httpx.Response(500))
-    async with routes.client() as client:
-        result = await steam.app(client, httpx.URL("https://store.steampowered.com/app/4242/"))
-    assert isinstance(result, Extracted)
+    result = await read(steam.app, "https://store.steampowered.com/app/4242/", routes)
     facts = result.text.splitlines()[1]
     assert facts.endswith("价格 ¥ 40.00（国区，-50%，原价 ¥ 80.00） · 用户评测 共 1.2万 篇")
     assert "简体中文评测" not in result.text

@@ -31,7 +31,7 @@ _SAFETY = re.compile(r"Safety:\s*(Safe|Unsafe|Controversial)", re.IGNORECASE)
 @dataclass(slots=True)
 class Verdict:
     stage: str
-    verdict: str  # Safe | Unsafe | Controversial | Skipped | Error
+    verdict: str  # Safe | Unsafe | Controversial | Skipped | Error | Filtered (by the input filter)
     score: float
     categories: list[str] = field(default_factory=list)
     action: Action = "pass"

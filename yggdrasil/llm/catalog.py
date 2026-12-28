@@ -9,10 +9,11 @@ their unaliased ids instead.
 """
 
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import httpx
+from pydantic import BaseModel, Field
 
 from yggdrasil.config import APP_CONFIG
 from yggdrasil.schema import ModelCaps
@@ -21,6 +22,8 @@ CATALOG_URL = "https://models.dev/api.json"
 _TTL_S = 3600
 # ``ModelCaps.catalog_id`` prefix for capabilities reported by the provider's own /models.
 UPSTREAM_PREFIX = "upstream:"
+# ``ModelCaps.catalog_id`` prefix for capabilities typed in by hand (``ManualCaps``).
+MANUAL_PREFIX = "manual:"
 # Same model listed by several providers: prefer the vendor's own entry.
 _FIRST_PARTY = (
     "anthropic",
@@ -34,9 +37,26 @@ _FIRST_PARTY = (
     "zhipuai",
     "minimax",
 )
-# Models the catalog leaves out, by the listed model they share everything with. Claude Mythos is Claude Fable for
-# verified organizations only, and models.dev lists what anyone can call.
-_TWINS = (("claude-mythos-", "claude-fable-"),)
+# Models the catalog leaves out, by the listed model they share everything with: (a part of the model id, what stands
+# in its place in the listed id). The console edits the list; this one holds until a list is saved there. Claude
+# Mythos is Claude Fable for verified organizations only, and models.dev lists what anyone can call.
+DEFAULT_TWINS: tuple[tuple[str, str], ...] = (("claude-mythos-", "claude-fable-"),)
+
+
+class ManualCaps(BaseModel):
+    """One model's capabilities as typed in the console; they stand in for whatever the catalogs say about it."""
+
+    vision: bool
+    pdf: bool
+    tools: bool
+    reasoning: bool
+    context: int | None = Field(default=None, gt=0)
+    output: int | None = Field(default=None, gt=0)
+    image_output: bool = False
+
+    def caps(self, model_id: str) -> ModelCaps:
+        return ModelCaps(catalog_id=f"{MANUAL_PREFIX}{model_id}", **self.model_dump())
+
 
 _cache: tuple[float, "Catalog"] | None = None
 
@@ -59,13 +79,13 @@ class Catalog:
                 if key not in self.bare or r < rank[key]:
                     self.bare[key], rank[key] = caps, r
 
-    def lookup(self, model_id: str) -> ModelCaps | None:
+    def lookup(self, model_id: str, twins: Sequence[tuple[str, str]] = DEFAULT_TWINS) -> ModelCaps | None:
         """Exact ``provider/model`` first, then the id with leading path segments stripped. A model the catalog
-        leaves out (``_TWINS``) has the capabilities of its listed twin, under its own name."""
+        leaves out (``twins``) has the capabilities of its listed twin, under its own name."""
         wanted = model_id.strip().lower()
         if hit := self._listed(wanted):
             return hit
-        for name, twin in _TWINS:
+        for name, twin in twins:
             if name in wanted and (hit := self._listed(wanted.replace(name, twin))):
                 return hit.model_copy(update={"catalog_id": hit.catalog_id.replace(twin, name)})
         return None
@@ -83,6 +103,7 @@ class Catalog:
         models: Iterable[str],
         aliases: Mapping[str, str],
         upstream: Mapping[str, Mapping[str, Any]] | None = None,
+        twins: Sequence[tuple[str, str]] = DEFAULT_TWINS,
     ) -> dict[str, dict[str, Any]]:
         """Capabilities per provider model id (JSON-ready); unmatched ids are left out.
 
@@ -93,12 +114,12 @@ class Catalog:
         out: dict[str, dict[str, Any]] = {}
         for mid in sorted({*models, *aliases}):
             if alias := aliases.get(mid, "").strip():
-                caps = self.lookup(alias)
+                caps = self.lookup(alias, twins)
             elif mid in upstream:
                 out[mid] = dict(upstream[mid])
                 continue
             else:
-                caps = self.lookup(mid)
+                caps = self.lookup(mid, twins)
             if caps:
                 out[mid] = caps.model_dump()
         return out

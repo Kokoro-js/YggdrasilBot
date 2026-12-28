@@ -5,10 +5,15 @@ import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from functools import wraps
 from typing import Any
 
 from pydantic_ai import Agent, RunContext, ToolReturn
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities.abstract import ValidatedToolArgs
+from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.tools import ToolDefinition
 
 from yggdrasil.agent.deps import Deps, Handle
 from yggdrasil.core.log import LOGGER
@@ -19,6 +24,7 @@ from yggdrasil.llm.streaming import drain_events
 from yggdrasil.media import ModelImage
 from yggdrasil.people import People, resolve
 from yggdrasil.prompts import render
+from yggdrasil.sandbox.errors import SandboxError
 from yggdrasil.tools.errors import ToolError
 from yggdrasil.transcript.capture import TranscriptRecorder
 
@@ -44,6 +50,18 @@ async def accounting(deps: Deps, name: str) -> AsyncIterator[None]:
         TOOL_DURATION.record(elapsed, {"tool": name})
 
 
+def _failure(deps: Deps, call_id: str | None, name: str, error: Exception) -> str:
+    """What the model reads in place of the result of a call of tool ``name`` that raised. The call is marked failed
+    in the record, and the run goes on."""
+    deps.notes.failed(call_id)
+    if isinstance(error, ToolError | SandboxError):  # written for the model
+        return f"[工具错误] {error}"
+    if isinstance(error, TaskNotConfigured):
+        return f"[工具不可用] {error}"
+    LOGGER.opt(exception=error).warning("tool {} failed", name)
+    return f"[工具错误] {type(error).__name__}: {str(error)[:200]}"
+
+
 def chat_tool[**P](name: str) -> Callable[[Callable[P, Awaitable[ToolResult]]], Callable[P, Awaitable[ToolResult]]]:
     def deco(fn: Callable[P, Awaitable[ToolResult]]) -> Callable[P, Awaitable[ToolResult]]:
         @wraps(fn)
@@ -53,20 +71,34 @@ def chat_tool[**P](name: str) -> Callable[[Callable[P, Awaitable[ToolResult]]], 
             try:
                 async with accounting(ctx.deps, name):
                     return await fn(*args, **kwargs)
-            except ToolError as e:
-                ctx.deps.notes.failed(ctx.tool_call_id)
-                return f"[工具错误] {e}"
-            except TaskNotConfigured as e:
-                ctx.deps.notes.failed(ctx.tool_call_id)
-                return f"[工具不可用] {e}"
             except Exception as e:
-                ctx.deps.notes.failed(ctx.tool_call_id)
-                LOGGER.opt(exception=e).warning("tool {} failed", name)
-                return f"[工具错误] {type(e).__name__}: {str(e)[:200]}"
+                return _failure(ctx.deps, ctx.tool_call_id, name, e)
 
         return wrapper
 
     return deco
+
+
+@dataclass
+class ToolFailures(AbstractCapability[Deps]):
+    """No tool call that raises ends the run: the model reads the failure and goes on, as ``chat_tool`` has it for
+    the bot's own tools. This covers the rest: tools not written with ``chat_tool``, and the harness file tools,
+    which report a workspace error themselves only once the working directory is known (prod, 2026-12-22:
+    ``ws_read_file`` before ``open_workspace`` ended the run with the very message that told the model what to do).
+
+    pydantic-ai keeps its own signals (``ModelRetry``, ``ToolFailed``, deferred calls) away from this hook. A call
+    recovered here has left the tool's wrappers as a success: the harness tools' metrics count it as ``ok``."""
+
+    async def on_tool_execute_error(
+        self,
+        ctx: RunContext[Deps],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: ValidatedToolArgs,
+        error: Exception,
+    ) -> Any:
+        return _failure(ctx.deps, call.tool_call_id, call.tool_name, error)
 
 
 _KIND_LABELS = {"image": "图片", "file": "文件", "forward": "合并转发", "card": "卡片", "url": "链接"}

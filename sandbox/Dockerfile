@@ -84,7 +84,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && node --version && npm --version
 
 RUN pip install --no-cache-dir --root-user-action=ignore \
-        numpy pandas scipy sympy matplotlib seaborn openpyxl xlrd pillow requests httpx \
+        numpy pandas scipy sympy matplotlib seaborn jieba openpyxl xlrd pillow requests httpx \
         beautifulsoup4 lxml pyyaml tabulate python-docx python-pptx pypdf \
         "ipykernel==${IPYKERNEL_VERSION}" "jupyter_client==${JUPYTER_CLIENT_VERSION}" \
         "matplotlib-inline==${MATPLOTLIB_INLINE_VERSION}" "playwright==${PLAYWRIGHT_VERSION}"

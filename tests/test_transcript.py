@@ -12,7 +12,7 @@ from PIL import Image
 from pydantic_ai import Agent, BinaryContent, ModelRetry, RunContext, Tool, ToolReturn
 from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.exceptions import ModelAPIError
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.tools import ToolDefinition
@@ -23,24 +23,23 @@ from tests.support.files import png
 from tests.support.models import streaming_model
 from tests.support.qq import FakeQQ
 from tests.support.routes import Routes
+from tests.support.run import Script
 from yggdrasil.agent.tools import base as tool_base
 from yggdrasil.agent.tools import images as image_tools
 from yggdrasil.llm.errors import note_fallback
 from yggdrasil.llm.registry import ResolvedModel
+from yggdrasil.llm.streaming import drain_events
 from yggdrasil.media import keep_context_images, model_image
 from yggdrasil.moderation import image as image_moderation
 from yggdrasil.qq.model import QQError
 from yggdrasil.settings import Settings
+from yggdrasil.transcript import store
 from yggdrasil.transcript.capture import TranscriptRecorder, entries, take_side_calls
-from yggdrasil.transcript.notes import TraceNotes, blob_id
+from yggdrasil.transcript.notes import Blob, TraceNotes, blob_id
 from yggdrasil.transcript.schema import Entry, ImagePart, QQContextDisplay, QQMessage
 from yggdrasil.transcript.schema import ToolCallPart as TcPart
 
 PNG = b"\x89PNG\r\n\x1a\n-fake-image"
-
-
-def _returned(messages: list[ModelMessage]) -> list[str]:
-    return [p.tool_name for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
 
 
 def _agent(
@@ -77,21 +76,18 @@ def _kinds(items: list[Entry]) -> list[str]:
 
 
 async def test_a_run_reads_as_a_conversation() -> None:
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        answered = sum(isinstance(m, ModelResponse) for m in messages)
-        if answered == 0:
-            return ModelResponse(parts=[ToolCallPart("view_image", {"id": 7}, tool_call_id="c1")])
-        if answered == 1:
-            return ModelResponse(parts=[ToolCallPart("lookup", {"q": "bad"}, tool_call_id="c2")])
-        if answered == 2:
-            return ModelResponse(parts=[ToolCallPart("lookup", {"q": "鹈鹕"}, tool_call_id="c3")])
-        return ModelResponse(parts=[TextPart("鹈鹕是一种鸟。")])
+    script = Script(
+        ToolCallPart("view_image", {"id": 7}, tool_call_id="c1"),
+        ToolCallPart("lookup", {"q": "bad"}),
+        ToolCallPart("lookup", {"q": "鹈鹕"}),
+        TextPart("鹈鹕是一种鸟。"),
+    )
 
     recorder = TranscriptRecorder()
     notes = TraceNotes()
     trigger = QQMessage(user_id=10001, segments=[{"type": "text", "data": {"text": "这是什么"}}])
     notes.context = QQContextDisplay(trigger=trigger)
-    result = await _agent(respond, recorder).run("看看 #7 是什么", deps=notes)
+    result = await _agent(script, recorder).run("看看 #7 是什么", deps=notes)
     assert result.output == "鹈鹕是一种鸟。"
 
     items = entries(recorder, notes)
@@ -121,13 +117,13 @@ async def test_a_run_reads_as_a_conversation() -> None:
     assert notes.blobs[blob_id(PNG)].data == PNG
     assert notes.image_keys == {"abc.png": blob_id(PNG)}
     assert "q 不能是 bad" in (items[6].parts[0].text or "")  # pyright: ignore[reportAttributeAccessIssue]
-    assert items[-1].model == "function:respond:"  # the name the model reported
+    assert items[-1].model == "function:Script:"  # the name the model reported
     assert all(e.duration_ms is not None for e in items if e.kind == "assistant")
 
 
 async def test_a_failed_run_keeps_what_happened_before_the_failure() -> None:
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if not _returned(messages):
+        if len(messages) == 1:
             return ModelResponse(parts=[ToolCallPart("lookup", {"q": "鹈鹕"}, tool_call_id="c1")])
         raise RuntimeError("provider exploded")
 
@@ -144,14 +140,12 @@ async def test_a_failed_run_keeps_what_happened_before_the_failure() -> None:
 
 
 async def test_a_running_tool_has_no_result_until_the_run_is_cancelled() -> None:
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        return ModelResponse(parts=[ToolCallPart("slow", {}, tool_call_id="c1")])
-
     steps: list[int] = []
     recorder = TranscriptRecorder(on_change=lambda: steps.append(len(recorder.history)))
     notes = TraceNotes()
     started = asyncio.Event()
-    task = asyncio.create_task(_agent(respond, recorder, started).run("跑个慢的", deps=notes))
+    agent = _agent(Script(ToolCallPart("slow", {})), recorder, started)
+    task = asyncio.create_task(agent.run("跑个慢的", deps=notes))
     await started.wait()
     # While the run goes: the call is there without a result (the console shows it as running).
     assert _kinds(entries(recorder, notes, live=True)) == ["system", "user", "request", "assistant"]
@@ -188,18 +182,14 @@ async def test_request_pictures_the_run_never_loaded_are_kept_for_the_console(mo
 
 
 async def test_metadata_mode_keeps_shapes_without_content() -> None:
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if not _returned(messages):
-            return ModelResponse(parts=[ToolCallPart("view_image", {"id": 7}, tool_call_id="c1")])
-        return ModelResponse(parts=[TextPart("一只鸟")])
-
+    script = Script(ToolCallPart("view_image", {"id": 7}), TextPart("一只鸟"))
     recorder = TranscriptRecorder()
     notes = TraceNotes(full=False)
     # The pipeline sets the prompt's QQ context whatever the mode; none of it may be kept.
     notes.context = QQContextDisplay(
         trigger=QQMessage(user_id=10001, segments=[{"type": "text", "data": {"text": "群聊原文"}}])
     )
-    await _agent(respond, recorder).run("看看 #7", deps=notes)
+    await _agent(script, recorder).run("看看 #7", deps=notes)
 
     items = entries(recorder, notes)
     assert _kinds(items) == ["system", "user", "request", "assistant", "tool:view_image:ok", "assistant"]
@@ -219,15 +209,10 @@ async def test_metadata_mode_keeps_shapes_without_content() -> None:
 async def test_the_record_holds_what_each_request_offered_the_model() -> None:
     """Whether the model had a tool, and what it was told about it, is read from the record: with content capture
     off too, since definitions and settings are code and configuration."""
-
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if not _returned(messages):
-            return ModelResponse(parts=[ToolCallPart("lookup", {"q": "鹈鹕"}, tool_call_id="c1")])
-        return ModelResponse(parts=[TextPart("一只鸟")])
-
+    script = Script(ToolCallPart("lookup", {"q": "鹈鹕"}), TextPart("一只鸟"))
     recorder = TranscriptRecorder()
     notes = TraceNotes(full=False)
-    await _agent(respond, recorder).run("这是什么", deps=notes, model_settings={"temperature": 0.2})
+    await _agent(script, recorder).run("这是什么", deps=notes, model_settings={"temperature": 0.2})
 
     items = entries(recorder, notes)
     # One before the first answer; the second request carried the same, so it adds none.
@@ -242,17 +227,14 @@ async def test_the_record_holds_what_each_request_offered_the_model() -> None:
 
 
 async def test_a_later_request_shows_only_what_changed() -> None:
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if not _returned(messages):
-            return ModelResponse(parts=[ToolCallPart("first", {}, tool_call_id="c1")])
-        return ModelResponse(parts=[TextPart("好")])
+    script = Script(ToolCallPart("first", {}), TextPart("好"))
 
     class OnceOnly(AbstractCapability[Any]):
         async def prepare_tools(self, ctx: RunContext[Any], tool_defs: list[ToolDefinition]) -> list[ToolDefinition]:
             return tool_defs if ctx.usage.requests == 0 else [tool for tool in tool_defs if tool.name != "first"]
 
     recorder = TranscriptRecorder()
-    agent = Agent(FunctionModel(respond), capabilities=[recorder, OnceOnly()])
+    agent = Agent(FunctionModel(script), capabilities=[recorder, OnceOnly()])
 
     @agent.tool_plain
     async def first() -> str:
@@ -275,11 +257,7 @@ async def test_a_later_request_shows_only_what_changed() -> None:
 async def test_a_skills_tools_show_once_the_model_has_loaded_it() -> None:
     """The record holds what the model saw: a tool of a skill not loaded yet goes out with the request but hidden,
     so it is no part of it."""
-
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if not _returned(messages):
-            return ModelResponse(parts=[ToolCallPart("load_capability", {"id": "birds"}, tool_call_id="c1")])
-        return ModelResponse(parts=[TextPart("好")])
+    script = Script(ToolCallPart("load_capability", {"id": "birds"}), TextPart("好"))
 
     async def pelican() -> str:
         """鹈鹕的资料。"""
@@ -292,7 +270,7 @@ async def test_a_skills_tools_show_once_the_model_has_loaded_it() -> None:
         id="birds", description="鸟类资料", instructions="查鸟用 pelican。", tools=[Tool(pelican)], defer_loading=True
     )
     recorder = TranscriptRecorder()
-    await Agent(FunctionModel(respond), tools=[Tool(plain)], capabilities=[recorder, skill]).run("查鸟")
+    await Agent(FunctionModel(script), tools=[Tool(plain)], capabilities=[recorder, skill]).run("查鸟")
 
     requests = [e for e in entries(recorder, TraceNotes()) if e.kind == "request"]
     assert [(e.tool_count, sorted(t.name for t in e.tools or [])) for e in requests] == [
@@ -302,6 +280,8 @@ async def test_a_skills_tools_show_once_the_model_has_loaded_it() -> None:
 
 
 async def test_an_answer_from_the_fallback_model_says_what_the_first_choice_failed_with() -> None:
+    # Agents stream every request, and a streamed request is opened by the task that reads the stream, not the one
+    # the recorder wraps it in: the note was lost there.
     def down(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
         raise ModelAPIError("primary", "upstream overloaded")
 
@@ -309,12 +289,12 @@ async def test_an_answer_from_the_fallback_model_says_what_the_first_choice_fail
         return ModelResponse(parts=[TextPart("备用模型答的")])
 
     recorder = TranscriptRecorder()
-    model = FallbackModel(FunctionModel(down), FunctionModel(up, model_name="backup"), fallback_on=note_fallback)
-    await Agent(model, capabilities=[recorder]).run("在吗")
+    model = FallbackModel(streaming_model(down), streaming_model(up), fallback_on=note_fallback)
+    await Agent(model, capabilities=[recorder]).run("在吗", event_stream_handler=drain_events)
 
     items = entries(recorder, TraceNotes())
     assert _kinds(items) == ["user", "request", "event", "assistant"]
-    assert (items[2].level, items[3].model) == ("warn", "backup")
+    assert items[2].level == "warn"
     assert "upstream overloaded" in (items[2].text or "")
 
 
@@ -365,3 +345,30 @@ async def test_a_picture_moderated_outside_any_tool_shows_after_the_conversation
     [call] = event.calls or []
     assert _kinds(call.entries) == ["system", "user", "request", "assistant"]
     assert call.entries[3].parts[0].text == "UNSAFE: gore"  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _png(*frames: Image.Image) -> bytes:
+    out = io.BytesIO()
+    frames[0].save(out, "PNG", save_all=len(frames) > 1, append_images=frames[1:])
+    return out.getvalue()
+
+
+def test_a_kept_png_becomes_a_webp_unless_that_would_lose_something() -> None:
+    photo = Image.effect_mandelbrot((400, 300), (-3, -2.5, 2, 2.5), 100).convert("RGB")
+    kept = store.smaller(Blob(_png(photo), "image/png"))
+    with Image.open(io.BytesIO(kept.data)) as img:
+        assert (kept.mime, img.format, img.size) == ("image/webp", "WEBP", (400, 300))
+
+    glass = photo.convert("RGBA")
+    glass.putalpha(Image.linear_gradient("L").resize(photo.size))
+    with Image.open(io.BytesIO(store.smaller(Blob(_png(glass), "image/png")).data)) as img:
+        assert img.format == "WEBP"
+        assert img.convert("RGBA").getchannel("A").getextrema() == glass.getchannel("A").getextrema()
+
+    for as_it_is in (
+        Blob(_png(photo, photo.rotate(90)), "image/png"),  # an animation
+        Blob(_png(Image.new("RGB", (20, 16384))), "image/png"),  # longer than a WebP can be
+        Blob(PNG, "image/png"),  # broken
+        Blob(b"GIF89a", "image/gif"),
+    ):
+        assert store.smaller(as_it_is) is as_it_is

@@ -2,8 +2,10 @@
 the archive does not have the post."""
 
 import httpx
+import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.web import Extracted, paginate
 from yggdrasil.tools.web.adapters import reddit
 
@@ -194,10 +196,8 @@ async def test_reddit_share_link_resolves_through_vxreddit_to_the_linked_comment
             TREE_API: archive_tree,
         }
     )
-    async with routes.client() as client:
-        result = await reddit.post(client, httpx.URL("https://www.reddit.com/r/Breadit/s/AbCd123"))
+    result = await read(reddit.post, "https://www.reddit.com/r/Breadit/s/AbCd123", routes)
     assert "Discordbot" in routes.seen[0].headers["User-Agent"]
-    assert isinstance(result, Extracted)
     text = result.text
     assert (
         "链接指向的评论及其回复（前几层是它所回复的评论）：\n\n"
@@ -209,44 +209,31 @@ async def test_reddit_share_link_resolves_through_vxreddit_to_the_linked_comment
     assert text.count("King Arthur bread flour.") == 1  # the linked comment is not repeated among the others
 
 
-async def test_reddit_falls_back_to_the_vxreddit_summary_without_comments() -> None:
-    routes = Routes(
-        {
-            POSTS_API: httpx.Response(200, json={"data": []}),
-            TREE_API: httpx.Response(200, json={"data": []}),
-            "https://vxreddit.com/comments/abc123": httpx.Response(200, html=VX_POST),
-        }
-    )
-    async with routes.client() as client:
-        result = await reddit.post(client, httpx.URL("https://www.reddit.com/r/Breadit/comments/abc123/x/"))
-    assert isinstance(result, Extracted)
-    assert result.final_url == "https://www.reddit.com/r/Breadit/comments/abc123/"
-    assert result.text.startswith("Show us your homemade bread\nr/Breadit · u/baker · 530 分 · 9 条评论\n")
-    assert "评论读不到" in result.text
-    assert result.text.endswith("\n\nFirst loaf after six weeks of practice.")
-    assert result.images == ["https://i.redd.it/img1.jpeg"]
-
-
-async def test_reddit_summary_tells_a_missing_post_from_an_unreachable_archive() -> None:
-    link = httpx.URL("https://www.reddit.com/r/Breadit/comments/abc123/")
-    for posts, wording in (
+@pytest.mark.parametrize(
+    ("posts", "wording"),
+    [
         (httpx.Response(200, json={"data": []}), "存档站 Arctic Shift 里也没有这个帖子"),
         (
             httpx.Response(422, json={"data": None, "error": "Timeout. Maybe slow down a bit"}),
             "存档站 Arctic Shift 暂时读不到",
         ),
-    ):
-        routes = Routes(
-            {
-                POSTS_API: posts,
-                TREE_API: httpx.Response(429, json={"error": "rate limited"}),
-                "https://vxreddit.com/comments/abc123": httpx.Response(200, html=VX_POST),
-            }
-        )
-        async with routes.client() as client:
-            result = await reddit.post(client, link)
-        assert isinstance(result, Extracted)
-        assert wording in result.text.splitlines()[2]
+    ],
+)
+async def test_reddit_falls_back_to_the_vxreddit_summary_without_comments(posts: httpx.Response, wording: str) -> None:
+    routes = Routes(
+        {
+            POSTS_API: posts,
+            TREE_API: httpx.Response(429, json={"error": "rate limited"}),
+            "https://vxreddit.com/comments/abc123": httpx.Response(200, html=VX_POST),
+        }
+    )
+    result = await read(reddit.post, "https://www.reddit.com/r/Breadit/comments/abc123/x/", routes)
+    assert result.final_url == "https://www.reddit.com/r/Breadit/comments/abc123/"
+    assert result.text.startswith("Show us your homemade bread\nr/Breadit · u/baker · 530 分 · 9 条评论\n")
+    assert wording in result.text.splitlines()[2]
+    assert "评论读不到" in result.text
+    assert result.text.endswith("\n\nFirst loaf after six weeks of practice.")
+    assert result.images == ["https://i.redd.it/img1.jpeg"]
 
 
 async def test_reddit_gives_up_when_neither_source_answers() -> None:
@@ -257,10 +244,9 @@ async def test_reddit_gives_up_when_neither_source_answers() -> None:
             "vxreddit.com": httpx.Response(200, html=VX_FAILED),
         }
     )
-    async with routes.client() as client:
-        assert await reddit.post(client, httpx.URL("https://www.reddit.com/r/Breadit/comments/abc123/")) is None
-        routes.seen.clear()
-        assert await reddit.post(client, httpx.URL("https://www.reddit.com/r/Breadit/s/Gone123")) is None
+    assert await ask(reddit.post, "https://www.reddit.com/r/Breadit/comments/abc123/", routes) is None
+    routes.seen.clear()
+    assert await ask(reddit.post, "https://www.reddit.com/r/Breadit/s/Gone123", routes) is None
     assert [r.url.host for r in routes.seen] == ["vxreddit.com"]  # an unresolved share link asks nothing else
 
 
@@ -268,8 +254,6 @@ async def test_reddit_post_survives_a_failed_comment_tree() -> None:
     routes = Routes(
         {POSTS_API: httpx.Response(200, json={"data": [POST]}), TREE_API: httpx.Response(500, text="Query timed out")}
     )
-    async with routes.client() as client:
-        result = await reddit.post(client, httpx.URL("https://www.reddit.com/r/Breadit/comments/abc123/"))
-    assert isinstance(result, Extracted)
+    result = await read(reddit.post, "https://www.reddit.com/r/Breadit/comments/abc123/", routes)
     assert "First loaf after **six weeks** of practice." in result.text
     assert result.text.endswith("（评论没能从存档读到）")

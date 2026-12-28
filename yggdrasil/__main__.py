@@ -205,10 +205,11 @@ def main() -> None:
         from yggdrasil import runtime
         from yggdrasil.agent.bridge import register_bridge
         from yggdrasil.db.session import init_engine
+        from yggdrasil.execution import tokens
         from yggdrasil.execution.record import fail_stale_running
+        from yggdrasil.gallery import collect as gallery_collect
         from yggdrasil.ingest.writer import WRITER
         from yggdrasil.moderation.review import expire_loop
-        from yggdrasil.pipeline import ratelimit
         from yggdrasil.pipeline.followup import run_followup
         from yggdrasil.pipeline.report import run_report
         from yggdrasil.readiness import wait_for_dependencies
@@ -231,8 +232,9 @@ def main() -> None:
             LOGGER.warning("marked {} orphaned running scheduled task(s) as failed", stale_sched)
         snap = await runtime.load()
         WRITER.register_hook(sticker_collect.ingest_hook)
+        WRITER.register_hook(gallery_collect.ingest_hook)
         register_bridge()
-        runner().configure(report=run_report, bill=ratelimit.add_tokens)
+        runner().configure(report=run_report, bill=tokens.add)
         configure_schedule(followup=run_followup)
         Agent.instrument_all(
             InstrumentationSettings(
@@ -248,6 +250,7 @@ def main() -> None:
                 ("gauges", _gauge_loop()),
                 ("sticker-drop", deliver_forever()),
                 ("scheduler", schedule_forever()),
+                ("chat-pictures", gallery_collect.FETCHER.run()),
             )
         )
         if manager().configured:

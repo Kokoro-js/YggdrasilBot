@@ -1,7 +1,6 @@
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import delete
 
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
@@ -54,23 +53,19 @@ async def test_a_request_is_answered_only_through_the_protocol_that_recorded_it(
         event_id = row.id
     milky = FakeQQ({"decide_request": None}, self_id=BOT, protocol="milky")
     onebot = FakeQQ({"decide_request": None}, self_id=BOT, protocol="onebot")
-    try:
-        monkeypatch.setattr(qq_client, "connected", lambda: milky)
-        with pytest.raises(events.EventError, match="OneBot"):
-            await events.decide_request(event_id, True, "qq:1")
-        assert milky.called("decide_request") == []
+    monkeypatch.setattr(qq_client, "connected", lambda: milky)
+    with pytest.raises(events.EventError, match="OneBot"):
+        await events.decide_request(event_id, True, "qq:1")
+    assert milky.called("decide_request") == []
 
-        monkeypatch.setattr(qq_client, "connected", lambda: onebot)
-        decided = await events.decide_request(event_id, True, "qq:1")  # still pending: the other protocol can
-        assert decided.status == "approved"
-        [call] = onebot.called("decide_request")
-        observed = call["observed"]
-        assert (observed.kind, observed.protocol, observed.group_id, observed.data) == (
-            "request.group.invite",
-            "onebot",
-            group_id,
-            {"flag": "abc", "comment": ""},
-        )
-    finally:
-        async with get_session() as s:
-            await s.execute(delete(BotEvent).where(BotEvent.group_id == group_id))
+    monkeypatch.setattr(qq_client, "connected", lambda: onebot)
+    decided = await events.decide_request(event_id, True, "qq:1")  # still pending: the other protocol can
+    assert decided.status == "approved"
+    [call] = onebot.called("decide_request")
+    observed = call["observed"]
+    assert (observed.kind, observed.protocol, observed.group_id, observed.data) == (
+        "request.group.invite",
+        "onebot",
+        group_id,
+        {"flag": "abc", "comment": ""},
+    )

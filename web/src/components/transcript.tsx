@@ -630,8 +630,9 @@ function BridgeSummary({ calls }: { calls: BridgeCall[] }) {
   );
 }
 
-/** One tool call from arguments to result (AI Elements "Tool"; shell tools as "Terminal"). */
-function ToolCard({ call, entry }: { call?: ToolCallPart; entry?: Entry }) {
+/** One tool call from arguments to result (AI Elements "Tool"; shell tools as "Terminal"). `writing`: the model is
+ * still writing the call, so it has not started. */
+function ToolCard({ call, entry, writing }: { call?: ToolCallPart; entry?: Entry; writing?: boolean }) {
   const { live } = useTranscript();
   const name = call?.name ?? entry?.name ?? "工具";
   const terminal = !!TERMINAL[name];
@@ -647,9 +648,11 @@ function ToolCard({ call, entry }: { call?: ToolCallPart; entry?: Entry }) {
         ? "pending"
         : undefined;
   const badge = !entry
-    ? live
-      ? "运行中"
-      : "没有结果"
+    ? writing
+      ? "正在写"
+      : live
+        ? "运行中"
+        : "没有结果"
     : outcome === "retry"
       ? "要求重试"
       : outcome === "cancelled"
@@ -749,6 +752,7 @@ function AssistantEntry({ entry, results }: { entry: Entry; results: Map<string,
       else blocks.push([p]);
     } else blocks.push(p);
   }
+  const chars = (entry.parts ?? []).reduce((n, p) => n + ("chars" in p ? (p.chars ?? 0) : 0), 0);
   return (
     <Message>
       <MessageContent className="gap-3">
@@ -760,6 +764,12 @@ function AssistantEntry({ entry, results }: { entry: Entry; results: Map<string,
           {entry.finish && !["stop", "tool_call", "end_turn", "toolUse", "tool_use"].includes(entry.finish) && (
             <Badge variant="outline">{entry.finish}</Badge>
           )}
+          {entry.partial && (
+            <Badge variant="secondary" className="gap-1">
+              <Spinner className="size-3" />
+              正在输出 · {chars.toLocaleString("zh-CN")} 字
+            </Badge>
+          )}
           <span className="ml-auto">
             <At at={entry.at} />
           </span>
@@ -769,7 +779,7 @@ function AssistantEntry({ entry, results }: { entry: Entry; results: Map<string,
             return (
               <Trace key={i}>
                 {b.map((call) => (
-                  <ToolCard key={call.id} call={call} entry={results.get(call.id)} />
+                  <ToolCard key={call.id} call={call} entry={results.get(call.id)} writing={!!entry.partial} />
                 ))}
               </Trace>
             );

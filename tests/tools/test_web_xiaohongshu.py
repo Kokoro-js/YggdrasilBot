@@ -2,15 +2,13 @@
 short links that keep the share token."""
 
 import json
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from urllib.parse import quote
 
 import httpx
 import pytest
 
 from tests.support.routes import Routes
-from yggdrasil.tools.ssrf import GuardedResponse
+from tests.support.web import ask, read
 from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import xiaohongshu
 from yggdrasil.tools.web.model import Unreadable
@@ -71,32 +69,9 @@ def note_page(note: dict) -> httpx.Response:
     return httpx.Response(200, html=page_html(state_js(json.dumps(note, ensure_ascii=False))))
 
 
-@pytest.fixture
-def pages(monkeypatch: pytest.MonkeyPatch) -> Routes:
-    """The web as the adapter's Chrome-impersonating page reads see it; redirects are followed, as the real reads
-    follow them, and ``seen`` holds every hop."""
-    routes = Routes()
-
-    @asynccontextmanager
-    async def impersonated_stream(
-        url: str, *, headers: dict[str, str] | None = None, **_: object
-    ) -> AsyncGenerator[GuardedResponse]:
-        resp = await routes.handle(httpx.Request("GET", url, headers=headers))
-        while resp.is_redirect:
-            url = str(httpx.URL(url).join(resp.headers["location"]))
-            resp = await routes.handle(httpx.Request("GET", url, headers=headers))
-        lowered = {k.lower(): v for k, v in resp.headers.items()}
-        yield GuardedResponse(url, resp.status_code, lowered, resp.charset_encoding, resp.aiter_bytes())
-
-    monkeypatch.setattr(xiaohongshu, "impersonated_stream", impersonated_stream)
-    return routes
-
-
-async def test_xiaohongshu_note_from_the_page_state(pages: Routes) -> None:
-    pages.answers[PAGE] = note_page(NOTE)
-    async with pages.client() as client:
-        result = await xiaohongshu.note(client, httpx.URL(LINK))
-    assert isinstance(result, Extracted)
+async def test_xiaohongshu_note_from_the_page_state(web_page: Routes) -> None:
+    web_page.answers[PAGE] = note_page(NOTE)
+    result = await read(xiaohongshu.note, LINK, web_page)
     assert (result.final_url, result.title, result.via) == (
         f"https://www.xiaohongshu.com/explore/{NOTE_ID}",
         "周末爬山路线分享 - 小红书",
@@ -117,10 +92,10 @@ async def test_xiaohongshu_note_from_the_page_state(pages: Routes) -> None:
     https = CDN.replace("http://", "https://")
     assert result.images == [f"{https}/1040g00000000000000{n}!nd_dft_wlteh_jpg_3" for n in range(1, 5)]
     # The page opens only with the share token: the query goes out as it came.
-    assert [str(r.url) for r in pages.seen] == [LINK]
+    assert [str(r.url) for r in web_page.seen] == [LINK]
 
 
-async def test_xiaohongshu_video_note_says_only_its_text_was_read(pages: Routes) -> None:
+async def test_xiaohongshu_video_note_says_only_its_text_was_read(web_page: Routes) -> None:
     video = {
         **NOTE,
         "type": "video",
@@ -129,10 +104,8 @@ async def test_xiaohongshu_video_note_says_only_its_text_was_read(pages: Routes)
         "imageList": [picture(1)],
         "video": {"capa": {"duration": 95}, "media": {"video": {"duration": 96}}},
     }
-    pages.answers[PAGE] = note_page(video)
-    async with pages.client() as client:
-        result = await xiaohongshu.note(client, httpx.URL(LINK))
-    assert isinstance(result, Extracted)
+    web_page.answers[PAGE] = note_page(video)
+    result = await read(xiaohongshu.note, LINK, web_page)
     assert result.title == "第一次用延时摄影拍日落 - 小红书"
     assert result.text.startswith("作者 山野小记 · ")
     assert "这是视频笔记，时长 1:35：只读到了标题和文字，看不到视频画面，也听不到视频里说了什么。" in result.text
@@ -208,12 +181,11 @@ RESTRICTED = json.dumps(
         ),
     ],
 )
-async def test_xiaohongshu_note_the_site_refuses_is_unreadable(pages: Routes, answers: dict, message: str) -> None:
+async def test_xiaohongshu_note_the_site_refuses_is_unreadable(web_page: Routes, answers: dict, message: str) -> None:
     # Unreadable, not gone: a link without its share token gets the same answer, and a remote fetcher may do better.
-    pages.answers.update(answers)
-    async with pages.client() as client:
-        with pytest.raises(Unreadable) as caught:
-            await xiaohongshu.note(client, httpx.URL(LINK))
+    web_page.answers.update(answers)
+    with pytest.raises(Unreadable) as caught:
+        await ask(xiaohongshu.note, LINK, web_page)
     assert f"小红书说「{message}」" in str(caught.value)
     assert "只有从小红书 App 的分享按钮复制的完整链接，未登录的访客才能打开" in str(caught.value)
 
@@ -235,10 +207,9 @@ async def test_xiaohongshu_note_the_site_refuses_is_unreadable(pages: Routes, an
         },
     ],
 )
-async def test_xiaohongshu_page_without_the_note_falls_back(pages: Routes, answers: dict) -> None:
-    pages.answers.update(answers)
-    async with pages.client() as client:
-        assert await xiaohongshu.note(client, httpx.URL(LINK)) is None
+async def test_xiaohongshu_page_without_the_note_falls_back(web_page: Routes, answers: dict) -> None:
+    web_page.answers.update(answers)
+    assert await ask(xiaohongshu.note, LINK, web_page) is None
 
 
 def test_xiaohongshu_drops_the_trailing_hashtags_the_topics_line_lists() -> None:
@@ -258,16 +229,16 @@ def test_xiaohongshu_drops_the_trailing_hashtags_the_topics_line_lists() -> None
     assert xiaohongshu.without_trailing_tags("#徒步", tags) == ""
 
 
-async def test_xiaohongshu_matches_note_urls_only(pages: Routes) -> None:
-    pages.answers.update({"www.xiaohongshu.com": note_page(NOTE), "www.rednote.com": note_page(NOTE)})
-    async with pages.client() as client:
+async def test_xiaohongshu_matches_note_urls_only(web_page: Routes) -> None:
+    web_page.answers.update({"www.xiaohongshu.com": note_page(NOTE), "www.rednote.com": note_page(NOTE)})
+    async with web_page.client() as client:
         for link in (
             LINK,
             f"https://www.xiaohongshu.com/explore/{NOTE_ID}?xsec_token={TOKEN}",
             f"https://www.rednote.com/explore/{NOTE_ID}/",
         ):
             assert isinstance(await xiaohongshu.note(client, httpx.URL(link)), Extracted), link
-        pages.seen.clear()
+        web_page.seen.clear()
         for link in (
             "https://www.xiaohongshu.com/explore",
             "https://www.xiaohongshu.com/explore/6a1b2c3d",
@@ -277,7 +248,7 @@ async def test_xiaohongshu_matches_note_urls_only(pages: Routes) -> None:
             f"https://www.xiaohongshu.com/explore/{NOTE_ID}/comments",
         ):
             assert await xiaohongshu.note(client, httpx.URL(link)) is None, link
-    assert pages.seen == []
+    assert web_page.seen == []
 
 
 async def test_xiaohongshu_short_link_keeps_the_share_token() -> None:

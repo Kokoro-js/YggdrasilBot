@@ -9,10 +9,8 @@ from yggdrasil import runtime
 from yggdrasil.admin.auth import Actor
 from yggdrasil.admin.common import Ok
 from yggdrasil.stores import triggers as triggers_store
-from yggdrasil.stores.triggers import HANDLERS, SCOPES, TriggerFields, TriggerIn, TriggerOut
+from yggdrasil.stores.triggers import HANDLERS, SCOPES, TriggerIn, TriggerOut
 from yggdrasil.triggers.index import MATCH_TYPES, ROLES, TARGETS, MatchInput, TriggerIndex
-
-__all__ = ["HANDLERS", "TriggerFields", "TriggerIn", "TriggerOut", "router"]
 
 router = APIRouter(prefix="/triggers", tags=["triggers"])
 

@@ -1,7 +1,6 @@
 """Tool refs into the chat history (``#<message id>[/<k>]``), resolved the same way by every tool, and refreshing
 expired QQ media URLs."""
 
-from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import httpx
@@ -9,7 +8,7 @@ import pytest
 from pydantic_ai import BinaryContent, ToolReturn
 
 from tests.support.agent import run_ctx
-from tests.support.db import insert_message, purge_groups
+from tests.support.db import insert_message
 from tests.support.files import png
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
@@ -29,10 +28,8 @@ def _img(ref: str) -> dict[str, Any]:
     return {"type": "image", "data": {"ref": ref, "url": url, "summary": "[图片]", "sticker": False, "sha1": ""}}
 
 
-@pytest.fixture(scope="module")
-async def ids(_db_engine: None) -> AsyncIterator[dict[str, int]]:
-    """The history rows, stored once for the module: its tests only read them."""
-    await purge_groups(GROUP, OTHER)
+@pytest.fixture
+async def ids() -> dict[str, int]:
     forward = {"forward_id": "res-1", "title": "群聊的聊天记录", "preview": [], "summary": "查看1条转发消息"}
     rows = {
         "two": (GROUP, [_img("a"), seg.text("看这个"), _img("b")], False),
@@ -45,11 +42,10 @@ async def ids(_db_engine: None) -> AsyncIterator[dict[str, int]]:
         # A photo sent as a group file (as QQ delivers it: a file segment, not an image).
         "photo_file": (GROUP, [_group_file("photo.jpg")], False),
     }
-    yield {
+    return {
         key: await insert_message(gid, user_id=3, segments=segs, recalled=recalled)
         for key, (gid, segs, recalled) in rows.items()
     }
-    await purge_groups(GROUP, OTHER)
 
 
 @pytest.mark.db

@@ -8,35 +8,30 @@ either ``mode=plain`` (with group ``@mention``) or ``mode=forward`` (with a shor
 import secrets
 from uuid import UUID
 
-from pydantic_ai import Agent, Tool
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ModelMessage, UserContent
 
 from yggdrasil.agent.deps import Deps, Handles
 from yggdrasil.agent.skills import draw
 from yggdrasil.agent.tools import tool_names, tools_for
 from yggdrasil.core.log import LOGGER
-from yggdrasil.execution.record import Meta
-from yggdrasil.execution.runner import RunExecutor, RunPorts, RunSpec
-from yggdrasil.llm.registry import ResolvedModel, TaskNotConfigured, chat_model
+from yggdrasil.execution import tokens
+from yggdrasil.execution.runner import RunExecutor, RunPorts
+from yggdrasil.llm.registry import TaskNotConfigured
 from yggdrasil.people import member_label
-from yggdrasil.pipeline import invoke, ratelimit
-from yggdrasil.pipeline import reply as reply_flow
+from yggdrasil.pipeline import ratelimit
 from yggdrasil.pipeline.prompt import instructions, now_text
+from yggdrasil.pipeline.reply import notify_refusal, run_reply
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.state import identity
 from yggdrasil.runtime import snapshot
 from yggdrasil.schedule import store
 from yggdrasil.schedule.runner import poke, send_task_text, should_quote_trigger
 from yggdrasil.schedule.store import TaskRecord, format_bj
-from yggdrasil.schema import BotReply
 from yggdrasil.settings import Settings
-from yggdrasil.transcript.capture import TranscriptRecorder
-from yggdrasil.transcript.notes import TraceNotes
 
 # Group-only tools excluded when a followup runs in a superuser's private chat (group_id is None).
 _GROUP_ONLY_TOOLS = frozenset(
-    {"search_history", "get_messages_around", "recent_chat", "lookup_glossary", "get_profile"}
+    {"search_history", "get_messages_around", "recent_chat", "search_images", "lookup_glossary", "get_profile"}
 )
 
 
@@ -45,11 +40,7 @@ async def run_followup(qq: QQ, task: TaskRecord, *, ports: RunPorts | None = Non
     snap = snapshot()
     settings = snap.settings(task.group_id)
     is_super = task.user_id in snap.superusers
-    if (
-        task.group_id is not None
-        and not is_super
-        and await ratelimit.tokens_exhausted(task.group_id, settings.ratelimit)
-    ):
+    if task.group_id is not None and not is_super and await tokens.exhausted(task.group_id, settings.ratelimit):
         notice = f"定时跟进「{task.title}」（{task.label}）已到时间，但本群今日用量已达上限，暂不自动查询。"
         try:
             await send_task_text(qq, task=task, text=notice, mention=True)
@@ -85,6 +76,10 @@ async def run_followup(qq: QQ, task: TaskRecord, *, ports: RunPorts | None = Non
         return status
 
 
+async def _no_reaction(*_: object) -> None:
+    """Followups post fresh messages and do not re-react to the original trigger message."""
+
+
 class FollowupInvocator:
     """Synthetic chat invocation for a due ``mode="followup"`` scheduled task.
 
@@ -98,8 +93,6 @@ class FollowupInvocator:
         self.group_id = task.group_id
         self.user_id = task.user_id
         self.trigger_message_id = should_quote_trigger(task) or 0
-        self.reply_qq_message_id: int | None = None
-        self.deps: Deps | None = None
         self.exec = RunExecutor(
             qq,
             "chat",
@@ -108,35 +101,16 @@ class FollowupInvocator:
             user_id=task.user_id,
             trigger_message_id=self.trigger_message_id,
             record_handler="followup",
-            ports=ports or invoke.default_ports(react_enabled=False),
+            ports=ports or RunPorts(react=_no_reaction),
         )
 
     @property
     def invocation_id(self) -> UUID | None:
         return self.exec.invocation_id
 
-    @property
-    def meta(self) -> Meta:
-        return self.exec.meta
-
-    @property
-    def recorder(self) -> TranscriptRecorder:
-        return self.exec.recorder
-
-    @property
-    def notes(self) -> TraceNotes:
-        return self.exec.notes
-
     async def run(self) -> str:
         async def _on_error(exc: Exception) -> None:
-            await reply_flow.notify_refusal(
-                self.qq,
-                group_id=self.group_id,
-                user_id=self.user_id,
-                trigger_message_id=self.trigger_message_id,
-                settings=self.settings,
-                exc=exc,
-            )
+            await notify_refusal(self.exec, exc)
 
         return await self.exec.run(
             self._run,
@@ -146,12 +120,12 @@ class FollowupInvocator:
         )
 
     async def _run(self) -> str:
-        task = self.task
+        task, notes = self.task, self.exec.notes
         ident = await identity(self.qq)
-        self.notes.bot = (ident.self_id, self.settings.persona.name)
-        await self.exec.start_row(f"[定时跟进 {task.label}] {task.title}")
+        notes.bot = (ident.self_id, self.settings.persona.name)
+        invocation_id = await self.exec.start_row(f"[定时跟进 {task.label}] {task.title}")
         try:
-            resolved_model = chat_model("chat")
+            model = self.exec.ports.model("chat")
         except TaskNotConfigured:
             LOGGER.warning("chat has no model route; scheduled followup {} failed", task.label)
             return "failed"
@@ -165,9 +139,9 @@ class FollowupInvocator:
             "chat",
             self_id=ident.self_id,
             trigger_message_id=self.trigger_message_id or None,
-            invocation_id=str(self.invocation_id) if self.invocation_id is not None else None,
+            invocation_id=str(invocation_id),
             request_text=f"{task.title}\n{task.prompt}".strip(),
-            notes=self.notes,
+            notes=notes,
         )
         tool_list = tool_names(self.settings.tools.enabled, "followup")
         if self.group_id is None:
@@ -178,9 +152,9 @@ class FollowupInvocator:
 
         nonce = secrets.token_hex(3)
         requester = await member_label(self.group_id, self.user_id)
-        prompt = build_followup_prompt(task, nonce=nonce, requester=requester, now=now_text())
-        agent = self._agent(
-            resolved_model,
+        return await run_reply(
+            self.exec,
+            model=model,
             tools=tools_for(upfront),
             capabilities=capabilities,
             instructions=instructions(
@@ -194,86 +168,22 @@ class FollowupInvocator:
                 followup=True,
                 nonce=nonce,
             ),
-            nonce=nonce,
-        )
-        mod_text = f"{task.title}\n{task.prompt}"
-        return await self._execute(agent, prompt, deps, resolved_model, mod_text)
-
-    def _agent(
-        self,
-        resolved_model: ResolvedModel,
-        *,
-        tools: list[Tool[Deps]],
-        capabilities: list[AbstractCapability[Deps]],
-        instructions: str,
-        nonce: str = "",
-    ) -> Agent[Deps, BotReply]:
-        return reply_flow.build_reply_agent(
-            resolved_model,
-            handler="chat",
-            record_handler="followup",
-            budget=reply_flow.budget_for(self.settings, has_sandbox=False, route_limits=resolved_model.route_limits),
-            recorder=self.recorder,
-            tools=tools,
-            capabilities=capabilities,
-            instructions=instructions,
-            nonce=nonce,
-        )
-
-    async def _execute(
-        self,
-        agent: Agent[Deps, BotReply],
-        prompt: str | list[UserContent],
-        deps: Deps,
-        resolved_model: ResolvedModel,
-        mod_text: str,
-        *,
-        history: list[ModelMessage] | None = None,
-    ) -> str:
-        budget = reply_flow.budget_for(self.settings, has_sandbox=False, route_limits=resolved_model.route_limits)
-        outcome = await self.exec.execute(
-            RunSpec(
-                agent=agent,
-                prompt=prompt,
-                deps=deps,
-                model=resolved_model,
-                limits=reply_flow.usage_limits_for(budget, resolved_model.route_limits),
-                mod_text=mod_text,
-                history=history,
-            )
-        )
-        self.deps = deps
-        return await reply_flow.conclude_reply(
-            self.exec,
-            mod_text=mod_text,
-            outcome=outcome,
+            prompt=build_followup_prompt(task, nonce=nonce, requester=requester, now=now_text()),
             deps=deps,
-            deliver=self.deliver,
-            get_reply_id=lambda: self.reply_qq_message_id,
+            mod_text=f"{task.title}\n{task.prompt}",
+            nonce=nonce,
+            announce=self._announce_forward if self.group_id is not None else None,
+            announce_forward_only=True,
+            mention_user_id=self.user_id if self.group_id is not None else None,
         )
 
-    async def deliver(self, reply: BotReply) -> None:
+    async def _announce_forward(self) -> None:
         # Forwards cannot quote or @mention: post a brief @mention lead-in first in groups.
-        if self.group_id is not None and reply.mode == "forward":
-            await send_task_text(
-                self.qq,
-                task=self.task,
-                text=f"定时跟进「{self.task.title}」（{self.task.label}），结果见下面。",
-                mention=True,
-            )
-        self.meta.total_s = self.exec.elapsed()
-        mention_id = self.user_id if (self.group_id is not None and reply.mode == "plain") else None
-        self.reply_qq_message_id = await reply_flow.deliver_reply(
+        await send_task_text(
             self.qq,
-            group_id=self.group_id,
-            user_id=self.user_id,
-            trigger_message_id=self.trigger_message_id,
-            settings=self.settings,
-            meta=self.meta,
-            recorder=self.recorder,
-            deps=self.deps,
-            reply=reply,
-            mention_user_id=mention_id,
+            task=self.task,
+            text=f"定时跟进「{self.task.title}」（{self.task.label}），结果见下面。",
+            mention=True,
         )
 
 

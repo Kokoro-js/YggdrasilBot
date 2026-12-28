@@ -77,11 +77,6 @@ def test_pdf_detected_by_magic_regardless_of_name() -> None:
     assert parse_document(text_pdf("magic"), "download").kind == "pdf"
 
 
-def test_corrupt_pdf_is_tool_error() -> None:
-    with pytest.raises(ToolError):
-        parse_document(b"%PDF-1.4\ngarbage", "x.pdf")
-
-
 def test_docx_via_markitdown() -> None:
     result = parse_document(_docx("第一段内容", "Second paragraph"), "report.docx")
     assert result.kind == "docx"
@@ -125,6 +120,7 @@ def test_text_is_clipped_on_line_boundary() -> None:
     ("data", "name"),
     [
         (b"", "empty.txt"),
+        (b"%PDF-1.4\ngarbage", "corrupt.pdf"),
         (b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "pic.png"),
         (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 32, "old.doc"),
         (bytes(range(256)) * 4, "blob.bin"),

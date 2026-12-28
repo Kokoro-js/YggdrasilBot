@@ -4,7 +4,7 @@ page."""
 import httpx
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted
+from tests.support.web import ask, read
 from yggdrasil.tools.web.adapters import v2ex
 
 TOPIC_API = "https://www.v2ex.com/api/topics/show.json"
@@ -39,9 +39,7 @@ REPLIES = [
 
 async def test_v2ex_topic_and_numbered_replies_from_the_api() -> None:
     routes = Routes({TOPIC_API: httpx.Response(200, json=[TOPIC]), REPLIES_API: httpx.Response(200, json=REPLIES)})
-    async with routes.client() as client:
-        result = await v2ex.topic(client, httpx.URL("https://v2ex.com/t/1000?p=2"))
-    assert isinstance(result, Extracted)
+    result = await read(v2ex.topic, "https://v2ex.com/t/1000?p=2", routes)
     assert (result.final_url, result.via) == ("https://www.v2ex.com/t/1000", "v2ex")
     assert result.title == "做了一个把 Markdown 转成图片的小工具 - V2EX"
     assert result.text == (
@@ -67,26 +65,24 @@ async def test_v2ex_topic_and_numbered_replies_from_the_api() -> None:
 
 async def test_v2ex_matches_topic_urls_on_every_host_only() -> None:
     routes = Routes({TOPIC_API: httpx.Response(200, json=[TOPIC]), REPLIES_API: httpx.Response(200, json=[])})
-    async with routes.client() as client:
-        for link in ("https://www.v2ex.com/t/1000", "https://jp.v2ex.com/t/1000/", "https://fast.v2ex.com/t/1000"):
-            assert isinstance(await v2ex.topic(client, httpx.URL(link)), Extracted), link
-        routes.seen.clear()
-        for link in (
-            "https://www.v2ex.com/",
-            "https://www.v2ex.com/go/create",
-            "https://www.v2ex.com/member/maker",
-            "https://www.v2ex.com/t/abc",
-            "https://www.v2ex.com/t/1000/edit",
-        ):
-            assert await v2ex.topic(client, httpx.URL(link)) is None, link
+    for link in ("https://www.v2ex.com/t/1000", "https://jp.v2ex.com/t/1000/", "https://fast.v2ex.com/t/1000"):
+        await read(v2ex.topic, link, routes)
+    routes.seen.clear()
+    for link in (
+        "https://www.v2ex.com/",
+        "https://www.v2ex.com/go/create",
+        "https://www.v2ex.com/member/maker",
+        "https://www.v2ex.com/t/abc",
+        "https://www.v2ex.com/t/1000/edit",
+    ):
+        assert await ask(v2ex.topic, link, routes) is None, link
     assert routes.seen == []
 
 
 async def test_v2ex_empty_topic_list_falls_back() -> None:
     # Missing topics and topics in nodes that need a login both answer [].
     routes = Routes({TOPIC_API: httpx.Response(200, json=[]), REPLIES_API: httpx.Response(200, json=[])})
-    async with routes.client() as client:
-        assert await v2ex.topic(client, httpx.URL("https://www.v2ex.com/t/999999999")) is None
+    assert await ask(v2ex.topic, "https://www.v2ex.com/t/999999999", routes) is None
 
 
 async def test_v2ex_topic_survives_failed_replies() -> None:
@@ -96,9 +92,7 @@ async def test_v2ex_topic_survives_failed_replies() -> None:
             REPLIES_API: httpx.Response(522, html="<title>v2ex.com | 522: Connection timed out</title>"),
         }
     )
-    async with routes.client() as client:
-        result = await v2ex.topic(client, httpx.URL("https://www.v2ex.com/t/1000"))
-    assert isinstance(result, Extracted)
+    result = await read(v2ex.topic, "https://www.v2ex.com/t/1000", routes)
     assert "一个把 Markdown 转成图片的小工具。" in result.text
     assert result.text.endswith("（回复没能读到，只有主题内容）")
 

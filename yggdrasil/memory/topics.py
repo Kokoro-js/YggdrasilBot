@@ -4,6 +4,10 @@ New messages after the watermark are given to the model together with the open
 topics; it answers with ops (continue an open topic / start a new one). Idle topics
 are closed (small ones archived: hidden from the agent, kept for the dashboard), and
 topics marked dirty by a recall are recomputed without the recalled messages.
+
+The provider's content filter reads the whole prompt and may refuse the messages only together with the open topics
+(2026-12-25: neither was refused alone). So a refused window is asked about again without the topics, then in smaller
+parts; the smallest part still refused is skipped, or the watermark would never get past it.
 """
 
 import re
@@ -12,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
-from pydantic_ai.exceptions import IncompleteToolCall, UnexpectedModelBehavior
+from pydantic_ai.exceptions import ContentFilterError, IncompleteToolCall, UnexpectedModelBehavior
 from sqlalchemy import ColumnElement, and_, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,7 +41,8 @@ MAX_DIRTY_PER_RUN = 10
 LINE_MAX_CHARS = 300
 TOPIC_CONTEXT_LINES = 3
 TITLE_MAX_CHARS = 60
-# A window whose ops don't fit in the model's output limit is retried with half the messages, down to this size.
+# A window whose ops don't fit in the model's output limit, or that is refused, is retried with half the messages, down
+# to this size.
 MIN_WINDOW_MESSAGES = 25
 # "：" or ":" between the parts of a title (not the one in "12:30").
 _TITLE_SEP = re.compile(r"(\s*(?:：|:(?!\d))\s*)")
@@ -211,17 +216,32 @@ async def _apply(
     return changed
 
 
-async def _segment_window(group_id: int, force: bool, limit: int) -> tuple[int, int, int] | None:
-    """Process up to ``limit`` messages after the watermark. Returns (messages, new, continued) or None if not due."""
+def _unread(group_id: int, after_id: int) -> tuple[ColumnElement[bool], ...]:
+    return Message.group_id == group_id, Message.recalled.is_(False), Message.id > after_id
+
+
+async def _skip_window(group_id: int, limit: int) -> int:
+    """Leave the next ``limit`` messages out of the topics. Returns how many there were."""
+    async with get_session() as session:
+        st = await pipeline_state(session, PIPELINE, group_id)
+        query = select(Message.id).where(*_unread(group_id, st.last_msg_id)).order_by(Message.id).limit(limit)
+        ids = (await session.scalars(query)).all()
+        LOGGER.warning("group {}: messages #{} to #{} refused by the model; skipped", group_id, ids[0], ids[-1])
+        st.last_msg_id = ids[-1]
+    return len(ids)
+
+
+async def _segment_window(
+    group_id: int, force: bool, limit: int, *, with_topics: bool = True
+) -> tuple[int, int, int] | None:
+    """Process up to ``limit`` messages after the watermark. Returns (messages, new, continued) or None if not due.
+    ``with_topics``: show the open topics, which the messages may continue."""
     snap = snapshot()
     mem = snap.settings(group_id).memory
     async with get_session() as session:
         st = await pipeline_state(session, PIPELINE, group_id)
         rows = await session.execute(
-            select(*VIEW_COLUMNS)
-            .where(Message.group_id == group_id, Message.recalled.is_(False), Message.id > st.last_msg_id)
-            .order_by(Message.id)
-            .limit(limit)
+            select(*VIEW_COLUMNS).where(*_unread(group_id, st.last_msg_id)).order_by(Message.id).limit(limit)
         )
         loaded = [MessageView(*r) for r in rows]
         window = [v for v in loaded if v.text.strip()]
@@ -233,7 +253,7 @@ async def _segment_window(group_id: int, force: bool, limit: int) -> tuple[int, 
                 select(Topic)
                 .where(Topic.group_id == group_id, Topic.status == "open")
                 .order_by(Topic.end_at.desc())
-                .limit(MAX_OPEN_TOPICS)
+                .limit(MAX_OPEN_TOPICS if with_topics else 0)
             )
         ).all()
         tails = {t.id: await _topic_messages(session, t, last=TOPIC_CONTEXT_LINES) for t in open_rows}
@@ -295,7 +315,11 @@ async def _recompute_dirty(group_id: int) -> tuple[int, int]:
                 topic={"id": topic.id, "title": llm.fence(topic.title), "summary": llm.fence(topic.summary)},
                 messages="\n".join(_line(v, people) for v in remaining),
             )
-            rewrite = await llm.run_structured(TASK, TopicRewrite, prompt)
+            try:
+                rewrite = await llm.run_structured(TASK, TopicRewrite, prompt)
+            except ContentFilterError:
+                # The old summary may tell what was recalled, so the topic goes; its messages stay in the history.
+                LOGGER.warning("group {}: rewriting topic {} was refused; deleted", group_id, topic.id)
         async with get_session() as session:
             await delete_vectors(session, "topic", [topic.id])
             if not remaining or rewrite is None:
@@ -347,7 +371,7 @@ async def consolidate_group(group_id: int, *, now: datetime | None = None) -> di
         pending = await session.scalar(
             select(func.count()).select_from(
                 select(Message.id)
-                .where(Message.group_id == group_id, Message.recalled.is_(False), Message.id > st.last_msg_id)
+                .where(*_unread(group_id, st.last_msg_id))
                 .limit(mem.topic_min_new_messages)
                 .subquery()
             )
@@ -356,7 +380,8 @@ async def consolidate_group(group_id: int, *, now: datetime | None = None) -> di
             select(exists().where(Topic.group_id == group_id, Topic.status == "open", Topic.end_at < idle_before))
         )
         dirty = await session.scalar(select(exists().where(Topic.group_id == group_id, Topic.dirty.is_(True))))
-    stats = {"messages": 0, "new": 0, "continued": 0, "recomputed": 0, "deleted": 0, "closed": 0, "archived": 0}
+    counted = ("messages", "new", "continued", "skipped", "recomputed", "deleted", "closed", "archived")
+    stats: dict[str, int] = dict.fromkeys(counted, 0)
     if not (pending or 0) >= mem.topic_min_new_messages and not idle and not dirty:
         return stats
     if not llm.available(TASK):
@@ -364,10 +389,21 @@ async def consolidate_group(group_id: int, *, now: datetime | None = None) -> di
     else:
         force = bool(idle and pending)
         limit = mem.topic_window_messages
+        with_topics = True
         windows = 0
         while windows < MAX_WINDOWS_PER_RUN:
             try:
-                done = await _segment_window(group_id, force, limit)
+                done = await _segment_window(group_id, force, limit, with_topics=with_topics)
+            except ContentFilterError:
+                if with_topics:
+                    with_topics = False
+                elif limit > MIN_WINDOW_MESSAGES:
+                    limit = max(MIN_WINDOW_MESSAGES, limit // 2)
+                else:
+                    stats["skipped"] += await _skip_window(group_id, limit)
+                    windows += 1
+                    limit, with_topics = mem.topic_window_messages, True
+                continue
             except (IncompleteToolCall, UnexpectedModelBehavior):
                 # M26: handle both truncated tool calls and prompted-output truncation/retry exhaustion.
                 if limit <= MIN_WINDOW_MESSAGES:
@@ -380,7 +416,7 @@ async def consolidate_group(group_id: int, *, now: datetime | None = None) -> di
             if done is None:
                 break
             windows += 1
-            force = False
+            force, with_topics = False, True
             stats["messages"] += done[0]
             stats["new"] += done[1]
             stats["continued"] += done[2]

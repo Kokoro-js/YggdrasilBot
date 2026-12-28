@@ -21,7 +21,6 @@ class KubeError(Exception):
 
     def __init__(self, status: int, message: str) -> None:
         super().__init__(f"kubernetes API {status}: {message}")
-        self.status = status
 
 
 class KubeClient:
@@ -108,8 +107,8 @@ class KubeClient:
             return None
         return self._check(response)
 
-    async def delete(self, path: str, *, propagation: str | None = "Background") -> bool:
-        body = {"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": propagation} if propagation else None
+    async def delete(self, path: str) -> bool:
+        body = {"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Background"}
         response = await self._request("DELETE", path, body=body)
         if response.status_code == 404:
             return False

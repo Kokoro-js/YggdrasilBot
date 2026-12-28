@@ -12,7 +12,7 @@ from sqlalchemy import func, select, update
 
 from yggdrasil.audit import audited_write
 from yggdrasil.core.log import LOGGER
-from yggdrasil.db.models import Invocation, ReviewItem
+from yggdrasil.db.models import ConfigAudit, Invocation, ReviewItem
 from yggdrasil.db.session import get_session
 from yggdrasil.delivery import private
 from yggdrasil.delivery.forward import send_forward
@@ -27,6 +27,8 @@ from yggdrasil.runtime import snapshot
 from yggdrasil.schema import BotReply
 
 pending_count = 0
+# Longer than any one send with its picture uploads and retries.
+_SEND_LIMIT = timedelta(minutes=15)
 
 
 class ReviewError(Exception):
@@ -144,8 +146,6 @@ async def decide(review_id: int, action: str, actor: str, edited_text: str | Non
                 await session.execute(
                     update(Invocation).where(Invocation.id == item.invocation_id).values(status="rejected")
                 )
-            from yggdrasil.db.models import ConfigAudit
-
             session.add(
                 ConfigAudit(
                     actor=actor,
@@ -162,6 +162,8 @@ async def decide(review_id: int, action: str, actor: str, edited_text: str | Non
             if qq is None:
                 raise ReviewError("bot 未连接，无法发送")
             item.status = "sending"
+            item.decided_by = actor
+            item.decided_at = datetime.now(UTC)
             group_id, user_id = item.group_id, item.user_id
             trigger_qq_message_id = item.trigger_qq_message_id
             reply_raw = dict(item.reply)
@@ -205,7 +207,7 @@ async def decide(review_id: int, action: str, actor: str, edited_text: str | Non
             await session.execute(
                 update(ReviewItem)
                 .where(ReviewItem.id == review_id, ReviewItem.status == "sending")
-                .values(status="pending")
+                .values(status="pending", decided_by=None, decided_at=None)
             )
         raise
 
@@ -261,10 +263,42 @@ async def expire_once() -> int:
     return len(inv_ids)
 
 
+async def settle_interrupted() -> int:
+    """Reviews whose send never reported back (the process died in it) count as approved: QQ may well have the
+    message, and sending it again could post it twice."""
+    async with get_session() as session:
+        res = await session.execute(
+            update(ReviewItem)
+            .where(ReviewItem.status == "sending", ReviewItem.decided_at < datetime.now(UTC) - _SEND_LIMIT)
+            .values(status="approved")
+            .returning(ReviewItem.id, ReviewItem.invocation_id, ReviewItem.decided_by)
+        )
+        settled = res.all()
+        for review_id, invocation_id, actor in settled:
+            LOGGER.warning("review R{} was cut off while sending; taken as sent", review_id)
+            if invocation_id is not None:
+                await session.execute(
+                    update(Invocation)
+                    .where(Invocation.id == invocation_id, Invocation.status == "review")
+                    .values(status="ok")
+                )
+            session.add(
+                ConfigAudit(
+                    actor=actor,
+                    entity="review",
+                    entity_id=str(review_id),
+                    action="approve",
+                    detail={"status": "approved", "interrupted": True},
+                )
+            )
+    return len(settled)
+
+
 async def expire_loop() -> None:
     while True:
         try:
             await expire_once()
+            await settle_interrupted()
         except asyncio.CancelledError:
             raise
         except Exception:

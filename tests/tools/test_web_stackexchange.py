@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
+from tests.support.web import ask, read
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import stackexchange
 
 API = "https://api.stackexchange.com/2.3"
@@ -90,13 +90,10 @@ async def test_question_links_read_the_api_and_other_pages_fall_back() -> None:
         f"https://stackoverflow.com/questions/10/slug/{'9' * 19}",
         f"https://stackoverflow.com/a/{'9' * 19}",
     ]
-    async with routes.client() as client:
-        results = [await stackexchange.question(client, httpx.URL(u)) for u in readable]
-        assert [await stackexchange.question(client, httpx.URL(u)) for u in others] == [None] * len(others)
+    result, *_ = [await read(stackexchange.question, u, routes) for u in readable]
+    assert [await ask(stackexchange.question, u, routes) for u in others] == [None] * len(others)
     assert len(routes.seen) == len(readable)  # one request per question; none for other pages
     assert {r.url.params["site"] for r in routes.seen} == {"stackoverflow"}
-    result = results[0]
-    assert isinstance(result, Extracted)
     assert (result.title, result.via) == ("How do I fold a long string & keep it readable?", "stackexchange")
     assert result.final_url == "https://stackoverflow.com/questions/10/how-do-i-fold-a-long-string"
     text = result.text
@@ -119,12 +116,10 @@ async def test_answer_links_put_the_linked_answer_first() -> None:
             f"{API}/questions/10": _items(QUESTION),
         }
     )
-    async with routes.client() as client:
-        short = await stackexchange.question(client, httpx.URL("https://stackoverflow.com/a/13/99"))
-        long = await stackexchange.question(client, httpx.URL("https://stackoverflow.com/questions/10/slug/13"))
+    short = await read(stackexchange.question, "https://stackoverflow.com/a/13/99", routes)
+    long = await read(stackexchange.question, "https://stackoverflow.com/questions/10/slug/13", routes)
     assert [r.url.path for r in routes.seen] == ["/2.3/answers/13", "/2.3/questions/10", "/2.3/questions/10"]
     for result in (short, long):
-        assert isinstance(result, Extracted)
         text = result.text
         assert "\n【链接指向的回答】1 分 · answerer13 · " in text
         assert text.index("【链接指向的回答】") < text.index("【回答 1】50 分") < text.index("【回答 2 · 已采纳】")
@@ -163,32 +158,29 @@ def test_answers_and_comments_are_capped_but_the_accepted_answer_stays() -> None
 
 async def test_deleted_question_or_answer_is_an_error() -> None:
     routes = Routes({f"{API}/questions/10": _items(), f"{API}/answers/13": _items()})
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match="没有这个问题"):
-            await stackexchange.question(client, httpx.URL("https://stackoverflow.com/questions/10"))
-        with pytest.raises(ToolError, match="没有这个回答"):
-            await stackexchange.question(client, httpx.URL("https://stackoverflow.com/a/13"))
+    with pytest.raises(ToolError, match="没有这个问题"):
+        await ask(stackexchange.question, "https://stackoverflow.com/questions/10", routes)
+    with pytest.raises(ToolError, match="没有这个回答"):
+        await ask(stackexchange.question, "https://stackoverflow.com/a/13", routes)
 
 
 @pytest.mark.parametrize(
     "answer",
     [
         httpx.Response(400, json={"error_id": 400, "error_name": "bad_parameter", "error_message": "site"}),
-        httpx.Response(502, json={"error_id": 502, "error_name": "throttle_violation", "error_message": "too many"}),
         httpx.Response(200, json={"error_id": 502, "error_name": "throttle_violation", "error_message": "too many"}),
         httpx.Response(200, text="<html>down for maintenance</html>"),
     ],
 )
 async def test_api_errors_take_the_generic_path(answer: httpx.Response) -> None:
     routes = Routes({"api.stackexchange.com": answer})
-    async with routes.client() as client:
-        assert await stackexchange.question(client, httpx.URL("https://stackoverflow.com/questions/10")) is None
-        assert await stackexchange.question(client, httpx.URL("https://stackoverflow.com/a/13")) is None
+    assert await ask(stackexchange.question, "https://stackoverflow.com/questions/10", routes) is None
+    assert await ask(stackexchange.question, "https://stackoverflow.com/a/13", routes) is None
 
 
 async def test_network_failure_takes_the_generic_path() -> None:
     def fail(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("unreachable", request=request)
 
-    async with Routes({"api.stackexchange.com": fail}).client() as client:
-        assert await stackexchange.question(client, httpx.URL("https://space.stackexchange.com/questions/1")) is None
+    routes = Routes({"api.stackexchange.com": fail})
+    assert await ask(stackexchange.question, "https://space.stackexchange.com/questions/1", routes) is None

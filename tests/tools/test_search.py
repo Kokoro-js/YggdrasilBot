@@ -8,6 +8,7 @@ from tests.support.agent import run_ctx
 from tests.support.routes import Routes
 from yggdrasil.agent.tools import web as web_tool
 from yggdrasil.runtime import SearchProviderInfo
+from yggdrasil.tools import search
 from yggdrasil.tools.errors import ToolError
 from yggdrasil.tools.search import SearchHit, web_search, web_search_engines, web_search_with_provider
 
@@ -53,15 +54,9 @@ EXA_PAYLOAD = {
 def _provider(
     kind: str, pid: int = 1, *, enabled: bool = True, limit: int | None = None, **params: Any
 ) -> SearchProviderInfo:
-    base = {
-        "searxng": "http://searxng:8080",
-        "exa": "https://api.exa.ai",
-        "deepseek": "https://api.deepseek.com",
-        "gemini": "https://generativelanguage.googleapis.com",
-    }
-    return SearchProviderInfo(
-        pid, f"{kind}{pid}", kind, base[kind], None if kind == "searxng" else "k", enabled, pid, limit, params
-    )
+    base = "http://searxng:8080" if kind == "searxng" else search.DEFAULT_BASE_URLS[kind]
+    key = None if kind == "searxng" else "k"
+    return SearchProviderInfo(pid, f"{kind}{pid}", kind, base, key, enabled, pid, limit, params)
 
 
 def _hosts(routes: Routes) -> list[str]:
@@ -164,13 +159,14 @@ async def test_pool_falls_through_failure_and_empty_in_priority_order() -> None:
     assert hits[0].url == "https://ys.mihoyo.com/"
 
 
-async def test_pool_skips_disabled_and_exhausted_providers() -> None:
+async def test_pool_skips_disabled_exhausted_and_x_search_providers() -> None:
     routes = Routes({"searxng": httpx.Response(200, json=SEARXNG_PAYLOAD)})
 
     async def reserve(p: SearchProviderInfo) -> bool:
         return p.monthly_limit is None
 
-    providers = [_provider("exa", 1, limit=1300), _provider("exa", 2, enabled=False), _provider("searxng", 3)]
+    unusable = [_provider("exa", 1, limit=1300), _provider("exa", 2, enabled=False)]
+    providers = [*unusable, _provider("x", 3), _provider("grok", 4), _provider("searxng", 5)]
     async with routes.client() as client:
         await web_search("q", providers, client=client, reserve=reserve)
     assert _hosts(routes) == ["searxng"]
@@ -186,17 +182,12 @@ async def test_no_results_anywhere_is_empty_but_all_failing_is_an_error() -> Non
             await web_search("q", [_provider("searxng"), _provider("exa", 2)], client=client, reserve=_always)
 
 
-@pytest.mark.parametrize(
-    ("query", "time_range", "providers"),
-    [("  ", None, [_provider("searxng")]), ("q", "decade", [_provider("searxng")]), ("q", None, [])],
-)
-async def test_invalid_arguments_are_rejected_before_request(
-    query: str, time_range: str | None, providers: list[SearchProviderInfo]
-) -> None:
+@pytest.mark.parametrize(("query", "providers"), [("  ", [_provider("searxng")]), ("q", [])])
+async def test_invalid_arguments_are_rejected_before_request(query: str, providers: list[SearchProviderInfo]) -> None:
     routes = Routes()
     async with routes.client() as client:
         with pytest.raises(ToolError):
-            await web_search(query, providers, time_range=time_range, client=client, reserve=_always)
+            await web_search(query, providers, client=client, reserve=_always)
     assert routes.seen == []
 
 
@@ -403,3 +394,16 @@ async def test_chat_web_search_tags_actual_engine_and_fallback(snapshot, monkeyp
 
     fell_back = str(await web_tool.web_search(ctx, "q", engine="deepseek"))
     assert fell_back.startswith("[搜索源: exa（已从 deepseek 回退）]\n\n1. 标题")
+
+
+async def test_the_model_can_ask_for_recent_pages_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[Any] = []
+
+    async def found(_query: str, _providers: Any, *, time_range: Any, **_: Any) -> tuple[list[SearchHit], None]:
+        asked.append(time_range)
+        return [], None
+
+    monkeypatch.setattr(search, "web_search_with_provider", found)
+    assert "去掉 time_range" in str(await web_tool.web_search(run_ctx(), "新闻", "week"))
+    assert await web_tool.web_search(run_ctx(), "新闻") == "没有搜索结果"
+    assert asked == ["week", None]

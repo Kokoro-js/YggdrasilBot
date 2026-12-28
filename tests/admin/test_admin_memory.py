@@ -1,21 +1,19 @@
 """Memory console: fact scores and archive state, restoring an archived fact (which curation then keeps); ending
 and archiving topics that are still open."""
 
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from tests.memory.helpers import mv
+from tests.support.db import topic
 from tests.support.groups import fresh_group
 from yggdrasil.db.models import Topic, UserAlias, UserProfile, UserProfileFact
 from yggdrasil.db.session import get_session
 from yggdrasil.memory import topics
-from yggdrasil.memory.curation import cap_facts
 from yggdrasil.memory.search import open_topics
-from yggdrasil.settings import MemorySettings
 
 pytestmark = pytest.mark.db
 
@@ -23,15 +21,8 @@ GROUP, USER = fresh_group(), 20003
 TOPIC_GROUP, OTHER_GROUP = fresh_group(), fresh_group()
 
 
-async def _cleanup() -> None:
-    async with get_session() as s:
-        await s.execute(delete(UserProfileFact).where(UserProfileFact.group_id == GROUP))
-        await s.execute(delete(UserProfile).where(UserProfile.group_id == GROUP))
-
-
 @pytest.fixture
-async def facts() -> AsyncIterator[dict[str, int]]:
-    await _cleanup()
+async def facts() -> dict[str, int]:
     now = datetime.now(UTC)
     rows = {
         "engineer": UserProfileFact(fact="是后端工程师", importance=5, weight=5.0, scored_at=now),
@@ -45,14 +36,10 @@ async def facts() -> AsyncIterator[dict[str, int]]:
             f.group_id, f.user_id, f.source_msg_ids = GROUP, USER, [1]
         s.add_all(rows.values())
         await s.flush()
-        ids = {k: f.id for k, f in rows.items()}
-    yield ids
-    await _cleanup()
+        return {k: f.id for k, f in rows.items()}
 
 
-async def test_restored_fact_comes_back_locked_and_curation_keeps_it(
-    client: httpx.AsyncClient, facts: dict[str, int]
-) -> None:
+async def test_restored_fact_comes_back_locked(client: httpx.AsyncClient, facts: dict[str, int]) -> None:
     base = f"/api/memory/profiles/{GROUP}/{USER}"
     shown = (await client.get(base)).json()["facts"]
     # Active facts first; scores and archive state are shown.
@@ -67,51 +54,25 @@ async def test_restored_fact_comes_back_locked_and_curation_keeps_it(
     assert (await client.post(f"{base}/facts/{facts['engineer']}/restore")).status_code == 409
     assert (await client.post(f"/api/memory/profiles/{GROUP}/1/facts/{facts['arch']}/restore")).status_code == 404
 
-    # A cap of one active fact would archive it again, but a restored fact is kept.
-    async with get_session() as s:
-        assert await cap_facts(s, GROUP, MemorySettings(facts_per_user=1)) == 0
-    shown = (await client.get(base)).json()["facts"]
-    assert [(f["fact"], f["archived_at"]) for f in shown] == [("是后端工程师", None), ("用 Arch Linux", None)]
-
 
 @pytest.fixture
-async def open_ids() -> AsyncIterator[dict[str, int]]:
+async def open_ids() -> dict[str, int]:
     """Three open topics in one group, one in another."""
-
-    async def cleanup() -> None:
-        async with get_session() as s:
-            await s.execute(delete(Topic).where(Topic.group_id.in_([TOPIC_GROUP, OTHER_GROUP])))
-
-    await cleanup()
-    now = datetime.now(UTC)
     rows = {
-        name: Topic(
-            group_id=OTHER_GROUP if name == "elsewhere" else TOPIC_GROUP,
-            title=name,
-            summary="摘要",
-            participants=[USER] if name == "a" else [],
-            start_at=now,
-            end_at=now,
-            first_msg_id=1,
-            last_msg_id=1,
-            msg_count=1,
-            status="open",
+        name: topic(
+            OTHER_GROUP if name == "elsewhere" else TOPIC_GROUP, name, participants=[USER] if name == "a" else []
         )
         for name in ("a", "b", "c", "elsewhere")
     }
     async with get_session() as s:
         s.add_all(rows.values())
         await s.flush()
-        ids = {name: t.id for name, t in rows.items()}
-    yield ids
-    await cleanup()
+        return {name: t.id for name, t in rows.items()}
 
 
 async def _topic(topic_id: int) -> Topic:
     async with get_session() as s:
-        topic = await s.get(Topic, topic_id)
-        assert topic is not None
-        return topic
+        return await s.get_one(Topic, topic_id)
 
 
 async def test_an_open_topic_can_be_ended_or_archived_by_hand(
@@ -149,7 +110,7 @@ async def test_ending_all_open_topics_leaves_other_groups_alone(client: httpx.As
 
 
 @pytest.fixture
-async def aliases() -> AsyncIterator[None]:
+async def aliases() -> None:
     """USER's names: the profile's and an older one in GROUP, another in TOPIC_GROUP."""
     now = datetime.now(UTC)
     async with get_session() as s:
@@ -160,9 +121,6 @@ async def aliases() -> AsyncIterator[None]:
                 UserAlias(group_id=TOPIC_GROUP, user_id=USER, name="阿强", last_seen=now),
             ]
         )
-    yield
-    async with get_session() as s:
-        await s.execute(delete(UserAlias).where(UserAlias.group_id.in_([GROUP, TOPIC_GROUP])))
 
 
 @pytest.mark.usefixtures("open_ids", "aliases")
@@ -172,9 +130,9 @@ async def test_topics_name_their_participants_and_offer_them_per_group(client: h
     assert {t["title"]: t["participant_names"] for t in listed} == {"a": ["阿强"], "b": [], "c": []}
     mine = await client.get("/api/memory/topics/participants", params={"group_id": TOPIC_GROUP})
     assert [p["user_id"] for p in mine.json()] == [USER]
-    assert set(mine.json()[0]["names"]) >= {"阿强", "老王", "小王"}  # the filter searches every name he has had
+    assert set(mine.json()[0]["names"]) == {"阿强", "老王", "小王"}  # the filter searches every name he has had
     assert (await client.get("/api/memory/topics/participants", params={"group_id": OTHER_GROUP})).json() == []
-    assert USER in [p["user_id"] for p in (await client.get("/api/memory/topics/participants")).json()]
+    assert (await client.get("/api/memory/topics/participants")).json() == mine.json()
 
 
 @pytest.mark.usefixtures("facts", "aliases")

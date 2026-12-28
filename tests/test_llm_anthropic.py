@@ -1,3 +1,4 @@
+import dataclasses
 import json
 from collections.abc import Callable
 from typing import Any
@@ -44,6 +45,16 @@ def _answer(request: httpx2.Request, call: tuple[str, dict[str, Any]] | None = N
     return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
 
 
+GATEWAY = ProviderInfo(1, "gw", "https://gw.example.com/v1", None, {}, True, (), api_format="anthropic")
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, handle: Callable[[httpx2.Request], httpx2.Response]) -> None:
+    """``GATEWAY`` answers every request with ``handle``."""
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+    client = AsyncAnthropic(api_key="k", base_url="https://gw.example.com", http_client=http)
+    monkeypatch.setattr(registry, "anthropic_client", lambda _p: client)
+
+
 async def _sent(monkeypatch: pytest.MonkeyPatch, model: str, thinking: ThinkingLevel | None) -> dict[str, Any]:
     """The body of the first request a structured-output agent on ``model`` sends through an Anthropic provider."""
     seen: list[dict[str, Any]] = []
@@ -52,38 +63,34 @@ async def _sent(monkeypatch: pytest.MonkeyPatch, model: str, thinking: ThinkingL
         seen.append(json.loads(request.content))
         return _answer(request)
 
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
-    client = AsyncAnthropic(api_key="k", base_url="https://gw.example.com", http_client=http)
-    monkeypatch.setattr(registry, "anthropic_client", lambda _p: client)
-    provider = ProviderInfo(1, "gw", "https://gw.example.com/v1", None, {}, True, (), api_format="anthropic")
-    agent = Agent(registry._build_model("chat", model, provider, False), output_type=BotReply)  # pyright: ignore[reportPrivateUsage]
+    _serve(monkeypatch, handle)
+    agent = Agent(registry._build_model("chat", model, GATEWAY, False), output_type=BotReply)  # pyright: ignore[reportPrivateUsage]
     await agent.run("hi", model_settings=ModelSettings(thinking=thinking) if thinking else ModelSettings())
     return seen[0]
 
 
+SUMMARY = {"type": "adaptive", "display": "summarized"}
+
+
 @pytest.mark.parametrize(
-    "model", ["cvp/claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-7", "claude-opus-4-6", "cvp/claude-sonnet-4-6"]
+    ("model", "level", "thinking"),
+    [
+        # Not recognized behind its prefix, a Claude 5 got {"type": "enabled", "budget_tokens": 2048} and no effort.
+        ("cvp/claude-opus-5-5", "low", SUMMARY),
+        ("claude-haiku-5-5", "low", SUMMARY),
+        ("claude-opus-4-7", "low", SUMMARY),
+        ("claude-opus-4-6", "low", SUMMARY),
+        ("cvp/claude-sonnet-4-6", "low", SUMMARY),
+        ("cvp/claude-opus-5-5", None, SUMMARY),  # thinks by default
+        ("claude-opus-4-7", None, None),  # does not
+    ],
 )
-async def test_claude_with_thinking_is_asked_for_a_summary(monkeypatch: pytest.MonkeyPatch, model: str):
-    body = await _sent(monkeypatch, model, "low")
-    assert body["thinking"]["display"] == "summarized"
-
-
-async def test_default_thinking_of_claude_5_comes_with_a_summary(monkeypatch: pytest.MonkeyPatch):
-    body = await _sent(monkeypatch, "cvp/claude-opus-5-5", None)
-    assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
-    assert "effort" not in body.get("output_config", {})
-
-
-async def test_a_model_that_does_not_think_by_default_gets_no_thinking_config(monkeypatch: pytest.MonkeyPatch):
-    assert "thinking" not in await _sent(monkeypatch, "claude-opus-4-7", None)
-
-
-async def test_a_gateway_prefixed_claude_5_is_recognized(monkeypatch: pytest.MonkeyPatch):
-    # Unrecognized, the level became {"type": "enabled", "budget_tokens": 2048} and no effort.
-    body = await _sent(monkeypatch, "cvp/claude-opus-5-5", "low")
-    assert body["thinking"]["type"] == "adaptive"
-    assert body["output_config"]["effort"] == "low"
+async def test_what_a_claude_is_asked_to_think(
+    monkeypatch: pytest.MonkeyPatch, model: str, level: ThinkingLevel | None, thinking: dict[str, str] | None
+):
+    body = await _sent(monkeypatch, model, level)
+    assert body.get("thinking") == thinking
+    assert body.get("output_config", {}).get("effort") == level
 
 
 async def test_structured_output_stays_prompted_for_a_recognized_claude(monkeypatch: pytest.MonkeyPatch):
@@ -116,13 +123,10 @@ async def test_a_pinned_run_sends_the_tools_array_as_it_was_and_defines_the_rest
         seen.append(request)
         return _answer(request, ("roll_dice", {"sides": 6}) if len(seen) == 2 else None)
 
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
-    client = AsyncAnthropic(api_key="k", base_url="https://gw.example.com", http_client=http)
-    monkeypatch.setattr(registry, "anthropic_client", lambda _p: client)
-    provider = ProviderInfo(1, "gw", "https://gw.example.com/v1", None, {}, True, (), api_format="anthropic")
+    _serve(monkeypatch, handle)
 
     def agent(pinned: registry.Pinned | None, tools: list[Callable[..., Any]]) -> Agent[None, BotReply]:
-        model = registry._build_model("tldr", "cvp/claude-mythos-5-2", provider, False, pinned)  # pyright: ignore[reportPrivateUsage]
+        model = registry._build_model("tldr", "cvp/claude-mythos-5-2", GATEWAY, False, pinned)  # pyright: ignore[reportPrivateUsage]
         return Agent(model, output_type=BotReply, instructions="总结", tools=tools)
 
     first = await agent(None, [read_page]).run("总结一下")
@@ -153,11 +157,8 @@ async def test_a_pinned_run_sends_the_tools_array_as_it_was_and_defines_the_rest
 
 
 async def test_a_pinned_run_without_its_system_message_fails_instead_of_losing_tools(monkeypatch: pytest.MonkeyPatch):
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(_answer))
-    client = AsyncAnthropic(api_key="k", base_url="https://gw.example.com", http_client=http)
-    monkeypatch.setattr(registry, "anthropic_client", lambda _p: client)
-    provider = ProviderInfo(1, "gw", "https://gw.example.com/v1", None, {}, True, (), api_format="anthropic")
-    model = registry._build_model("tldr", "cvp/claude-mythos-5-2", provider, False, PINNED)  # pyright: ignore[reportPrivateUsage]
+    _serve(monkeypatch, _answer)
+    model = registry._build_model("tldr", "cvp/claude-mythos-5-2", GATEWAY, False, PINNED)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(UserError, match="pinned tools"):
         await Agent(model, output_type=BotReply, tools=[read_page, roll_dice]).run("掷个骰子")
 
@@ -178,9 +179,11 @@ async def test_a_pinned_run_without_its_system_message_fails_instead_of_losing_t
 def test_which_routes_can_run_pinned(
     snapshot: Callable[..., runtime.Snapshot], models: tuple[str, str | None], api_format: str, expected: bool
 ):
-    provider = ProviderInfo(1, "gw", "https://gw.example.com/v1", None, {}, True, (), api_format=api_format)
+    provider = dataclasses.replace(GATEWAY, api_format=api_format)
     model, fallback = models
     route = runtime.Route("tldr", 1, model, {}, 1 if fallback else None, fallback, {})
     snapshot(providers={1: provider}, routes={"tldr": route})
     assert registry.pins("tldr") is expected
     assert registry.pins("chat") is False  # no route
+    snapshot(providers={1: dataclasses.replace(provider, enabled=False)})
+    assert registry.pins("tldr") is False  # no model to serve it

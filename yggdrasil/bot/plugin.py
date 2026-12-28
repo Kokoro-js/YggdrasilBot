@@ -16,15 +16,16 @@ from nonebot.adapters import Bot, Event
 from nonebot.message import event_preprocessor
 from nonebot.plugin import PluginMetadata
 
-from yggdrasil.backfill import request_backfill
+from yggdrasil.backfill import keep_quoted, request_backfill
 from yggdrasil.core.inflight import spawn as _spawn
 from yggdrasil.core.log import LOGGER
 from yggdrasil.core.metrics import INVOCATIONS, TRIGGERS_MATCHED
 from yggdrasil.delivery import private
 from yggdrasil.delivery.send import react
+from yggdrasil.execution import recalls
 from yggdrasil.ingest.normalize import normalize
 from yggdrasil.ingest.writer import WRITER, IncomingMessage
-from yggdrasil.pipeline import ratelimit, recalls
+from yggdrasil.pipeline import ratelimit
 from yggdrasil.qq import state as bot_state
 from yggdrasil.qq.client import QQ, client
 from yggdrasil.qq.model import Incoming
@@ -92,6 +93,13 @@ async def dispatch(qq: QQ, incoming: Incoming) -> Resolved | None:
     if group_id is not None:
         if not snap.group_enabled(group_id):
             return None
+        if incoming.reply_from_quote and incoming.reply is not None:
+            # Before the message itself, so the two are stored in the order they were said. A failure costs only
+            # the quoted message: this one is stored either way.
+            try:
+                await keep_quoted(group_id, incoming.reply, incoming.self_id)
+            except Exception as e:
+                LOGGER.warning("keeping quoted message {} failed: {!r}", incoming.reply.message_id, e)
         WRITER.submit(
             IncomingMessage(
                 group_id=group_id,
@@ -171,6 +179,25 @@ async def _chat(qq: QQ, incoming: Incoming, resolved: Resolved) -> None:
     from yggdrasil.pipeline.invoke import run
 
     await run(qq, incoming, resolved, "chat", resolved.args)
+
+
+async def _xcard(qq: QQ, incoming: Incoming, resolved: Resolved) -> None:
+    from yggdrasil.xcard.run import run
+
+    await run(qq, incoming, resolved)
+
+
+async def _clear(qq: QQ, incoming: Incoming, resolved: Resolved) -> None:
+    """The group's chat up to here stays out of its requests; what follows the command is one."""
+    from yggdrasil.agent import background
+
+    if incoming.group_id is None:
+        return
+    await background.cut(incoming.group_id, incoming.time)
+    if resolved.args or normalize(incoming.segments).attachments:
+        await _chat(qq, incoming, resolved)
+    else:
+        await _say(qq, incoming, "好，之后回答不再带上这条之前的群聊。以前的内容还在，要用就让我去搜。")
 
 
 async def _say(qq: QQ, incoming: Incoming, text: str) -> None:
@@ -270,10 +297,12 @@ async def _ops(qq: QQ, incoming: Incoming, resolved: Resolved) -> None:
         await run_ops(qq, incoming, resolved.args)
 
 
-# What a trigger rule's ``handler`` names (the console offers ``admin.triggers.HANDLERS``).
+# What a trigger rule's ``handler`` names (described for the console in ``stores.triggers.HANDLERS``).
 HANDLERS: dict[str, Callable[[QQ, Incoming, Resolved], Coroutine[Any, Any, None]]] = {
     "tldr": _tldr,
     "chat": _chat,
+    "xcard": _xcard,
+    "context.clear": _clear,
     "privacy.optout": _optout,
     "privacy.optin": _optin,
     "privacy.forget": _forget,

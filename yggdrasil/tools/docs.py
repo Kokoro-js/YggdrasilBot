@@ -33,6 +33,8 @@ _TEXT_EXTS = frozenset(
     ).split()
 )
 _MARKITDOWN_TEXT_EXTS = {".html": "html", ".htm": "html", ".xhtml": "html", ".csv": "csv", ".ipynb": "ipynb"}
+# Files :func:`parse_document` reads by their extension, except HTML pages.
+DOCUMENT_EXTS = _TEXT_EXTS | frozenset(".pdf .docx .pptx .xlsx .epub .zip .doc .xls .ppt .csv .ipynb".split())
 _OOXML_MARKERS = (("word/document.xml", "docx"), ("ppt/presentation.xml", "pptx"), ("xl/workbook.xml", "xlsx"))
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _IMAGE_MAGICS = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")

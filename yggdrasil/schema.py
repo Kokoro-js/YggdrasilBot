@@ -9,7 +9,8 @@ META_TITLE = "⚙ 元数据"
 
 
 class ModelCaps(BaseModel):
-    catalog_id: str  # models.dev "provider/model", or UPSTREAM_PREFIX + the provider's model id
+    # models.dev "provider/model"; UPSTREAM_PREFIX or MANUAL_PREFIX (yggdrasil.llm.catalog) + the provider's model id
+    catalog_id: str
     vision: bool
     pdf: bool
     tools: bool

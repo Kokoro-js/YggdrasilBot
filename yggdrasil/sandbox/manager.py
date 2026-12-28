@@ -719,10 +719,9 @@ class WorkspaceManager:
                 return "deferred"
             return "destroyed"
 
-    async def _create(self, m: Mapping, cfg: ToolSettings, *, lease_id: str | None = None) -> Mapping:
+    async def _create(self, m: Mapping, cfg: ToolSettings, *, lease_id: str) -> Mapping:
         """Create the pod of pending record ``m`` (under its workspace lock) and record it, already counting the
         caller in ``active`` (atomically with the claim, so no eviction sees it unused in between)."""
-        lease = lease_id or f"create-{link_id()}"
         await self._evict_for(m, cfg)
         now = time.time()
         if not await self.records.touch_pending(m.group_id, m.name, now):
@@ -751,7 +750,7 @@ class WorkspaceManager:
                 max_until=max_until,
                 active=1,
             )
-            if not await self.records.set_claim(new, lease_id=lease):
+            if not await self.records.set_claim(new, lease_id=lease_id):
                 raise WorkspaceMissing(f"工作区「{m.name}」在创建过程中被删除了。")
         except BaseException:
             try:

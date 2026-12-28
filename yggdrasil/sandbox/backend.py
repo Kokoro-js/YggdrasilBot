@@ -371,23 +371,16 @@ class SandboxdWorkspace:
         resolver: WorkspaceResolver,
         token: str,
         ref: WorkspaceRef | None = None,
-        root: str = DEFAULT_ROOT,
-        env: Mapping[str, str] | None = None,
         limits: CommandLimits | None = None,
         audit: Mapping[str, Any] | None = None,
         connect: Callable[[Endpoint], Connection] | None = None,
     ) -> None:
         if ref is not None and ref.provider != PROVIDER:
             raise ValueError(f"not a sandboxd workspace ref: {ref!r}")
-        if not posixpath.isabs(root) or posixpath.normpath(root) != root:
-            raise ValueError(f"root must be a normalized absolute path, got {root!r}")
         self._resolver = resolver
         self._metadata = (("authorization", f"Bearer {token}"),)
         self._headers = {"Authorization": f"Bearer {token}"}
         self._ref = ref
-        self._root = root
-        self._env = dict(env or {})
-        _validate_env(self._env)
         self._budget = CommandBudget(limits)
         self._audit = dict(audit or {})
         self._conn: Connection | None = None
@@ -403,11 +396,6 @@ class SandboxdWorkspace:
     def ref(self) -> WorkspaceRef | None:
         return self._ref
 
-    @property
-    def attached(self) -> bool:
-        """Whether the first operation has reached a sandbox (no I/O)."""
-        return self._conn is not None
-
     async def admit(self, timeout: float | None) -> tuple[float | None, str | None]:  # noqa: ASYNC109 - a budget
         """Attach, then count one model-issued command (``sh`` / ``py``) against the invocation budget: its
         effective timeout and the note to show when that was cut short. Run it with ``exec(..., audit=...)``."""
@@ -422,7 +410,7 @@ class SandboxdWorkspace:
 
     async def working_dir(self) -> str:
         await self._ensure()
-        return self._root
+        return DEFAULT_ROOT
 
     def _record_ref(self, ref: WorkspaceRef) -> None:
         if self._ref is None:
@@ -544,7 +532,7 @@ class SandboxdWorkspace:
     ) -> CommandResult:
         argv = shell_argv(command, shell)
         validate_timeout(timeout)
-        merged = {**self._env, **(env or {})}
+        merged = dict(env or {})
         _validate_env(merged)
         conn = await self._ensure()
         await self._touch()
@@ -754,7 +742,7 @@ class SandboxdWorkspace:
     async def read_bytes(self, path: str) -> bytes:
         """The whole file, up to ``READ_MAX_BYTES``; a larger one is refused before any of it is fetched."""
         path = _absolute(path)
-        rel = rest_path(self._root, path)
+        rel = rest_path(DEFAULT_ROOT, path)
         limit = READ_MAX_BYTES
         result = await self._script(_SCRIPT_READ, path, "cat" if rel is None else "", str(limit))
         if result.exit_code == 0:
@@ -787,9 +775,9 @@ class SandboxdWorkspace:
 
     async def write_bytes(self, path: str, data: bytes) -> None:
         path = _absolute(path)
-        rel = rest_path(self._root, path)
+        rel = rest_path(DEFAULT_ROOT, path)
         if rel is None:
-            raise PermissionError(13, f"只能写 {self._root} 下的文件", path)
+            raise PermissionError(13, f"只能写 {DEFAULT_ROOT} 下的文件", path)
         check = await self._script(_SCRIPT_WRITE_CHECK, path)
         self._raise_for(check, path, "write")
         mode = _decode(check.stdout).strip()
@@ -851,7 +839,7 @@ class SandboxdWorkspace:
         path = _absolute(path)
         parent = await self.realpath(posixpath.dirname(path))
         target = posixpath.join(parent, posixpath.basename(path))
-        if is_protected(self._root, target):
+        if is_protected(DEFAULT_ROOT, target):
             raise ValueError("cannot remove the workspace root or its ancestor")
         self._raise_for(await self._script(_SCRIPT_REMOVE, path), path, "remove")
 

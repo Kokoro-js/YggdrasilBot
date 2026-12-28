@@ -8,7 +8,7 @@ A caller that wants the numbers for its own run (the reply metadata) sets ``RUN_
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -21,13 +21,19 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
     ModelResponseStreamEvent,
+    PartDeltaEvent,
+    PartStartEvent,
+    TextPart,
+    TextPartDelta,
     ThinkingPart,
+    ThinkingPartDelta,
 )
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
+from yggdrasil.core.log import LOGGER
 from yggdrasil.core.metrics import LLM_OUTPUT_SPEED, LLM_REQUESTS, LLM_TOKENS, LLM_TTFT
 
 # A stream that says nothing is cut (owner, 2026-12-09): a request went out, the gateway answered 200, and nothing
@@ -35,6 +41,15 @@ from yggdrasil.core.metrics import LLM_OUTPUT_SPEED, LLM_REQUESTS, LLM_TOKENS, L
 # connection alive. Before the first event the route's next model takes over; later the request fails.
 FIRST_EVENT_S = 30.0  # from sending the request to the first event of the answer (thinking counts)
 IDLE_S = 60.0  # between two events of an answer
+# So is an answer that does not end (owner, 2026-12-19): one chat request wrote filler for 13 minutes, up to the
+# model's 128,000 output tokens, while the asker waited; a stream that keeps talking passes both limits above.
+TOTAL_S = 180.0  # from sending the request to the end of its answer
+# And an answer that turns into invisible characters ends where it is (owner, 2026-12-21): three chat answers in a
+# month were zero-width characters only (10,000 to 88,000 of them) up to the output limit, 134 s at the 16,000-token
+# cap. What is left is no valid answer, so the agent asks the model again at once. The longest such run in a normal
+# answer that month was 25.
+INVISIBLE_RUN = 200
+_INVISIBLE = frozenset("\u200b\u200c\u200d\u2060\ufeff")
 
 # Short outputs (a tool call, a one-word reply) end before the speed means anything, and a response a
 # proxy delivers in one burst after the first chunk would read as thousands of tokens per second.
@@ -98,20 +113,75 @@ def _has_streamed_thinking(response: StreamedResponse) -> bool:
     return False
 
 
+@dataclass(slots=True)
+class InFlight:
+    """One model request as its sender follows it (set ``IN_FLIGHT`` around the request): told of every event of
+    the answer, able to read the answer as far as it has come, and told why it was ended early."""
+
+    on_event: Callable[[], None]
+    response: StreamedResponse | None = None
+    cut: str | None = None
+
+
+IN_FLIGHT: ContextVar[InFlight | None] = ContextVar("ygg_in_flight", default=None)
+
+
+def _written(event: ModelResponseStreamEvent) -> str:
+    """The text or thinking ``event`` adds to the answer."""
+    if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart | ThinkingPart):
+        return event.part.content
+    if isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta | ThinkingPartDelta):
+        return event.delta.content_delta or ""
+    return ""
+
+
+def _invisible_run(run: int, text: str) -> int:
+    """How many invisible characters in a row the answer ends with once ``text`` follows ``run`` of them; stops
+    counting at ``INVISIBLE_RUN``."""
+    for ch in text:
+        run = run + 1 if ch in _INVISIBLE else 0
+        if run >= INVISIBLE_RUN:
+            break
+    return run
+
+
 async def _alive(
-    first: list[ModelResponseStreamEvent], events: AsyncIterator[ModelResponseStreamEvent], model: str
+    first: list[ModelResponseStreamEvent],
+    events: AsyncIterator[ModelResponseStreamEvent],
+    model: str,
+    deadline: float,
+    watch: InFlight | None,
 ) -> AsyncIterator[ModelResponseStreamEvent]:
-    """``first`` (the event already taken), then the rest of ``events``; ends the request when ``IDLE_S`` pass
-    without one."""
-    for event in first:
-        yield event
+    """``first`` (the event already taken), then the rest of ``events``, telling ``watch`` of each. Ends the request
+    when ``IDLE_S`` pass without one, or at ``deadline`` (loop time) when the answer is still going; ends the answer
+    where it is once it runs into ``INVISIBLE_RUN`` invisible characters."""
+    loop = asyncio.get_running_loop()
+    taken = iter(first)
+    invisible = 0
     while True:
-        try:
-            event = await asyncio.wait_for(anext(events), IDLE_S)
-        except StopAsyncIteration:
+        event = next(taken, None)
+        if event is None:
+            left = deadline - loop.time()
+            try:
+                if left <= 0:
+                    raise TimeoutError
+                event = await asyncio.wait_for(anext(events), min(IDLE_S, left))
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                if left > IDLE_S:
+                    raise ModelAPIError(model, f"流式输出中途停了 {IDLE_S:g} 秒，已中断") from None
+                raise ModelAPIError(model, f"单次请求 {TOTAL_S:g} 秒还没有写完，已中断") from None
+        invisible = _invisible_run(invisible, _written(event))
+        if invisible >= INVISIBLE_RUN:
+            LOGGER.warning("{}: the answer ran into {} invisible characters, ended there", model, INVISIBLE_RUN)
+            if watch is not None:
+                watch.cut = f"回答里连续出现 {INVISIBLE_RUN} 个不可见字符，已在这里截断"
+            if isinstance(events, AsyncGenerator):
+                await events.aclose()
             return
-        except TimeoutError:
-            raise ModelAPIError(model, f"流式输出中途停了 {IDLE_S:g} 秒，已中断") from None
+        if watch is not None:
+            watch.on_event()
         yield event
 
 
@@ -151,6 +221,8 @@ class MeteredModel(WrapperModel):
         run_context: RunContext[Any] | None = None,
     ) -> AsyncGenerator[StreamedResponse]:
         started = time.perf_counter()
+        deadline = asyncio.get_running_loop().time() + TOTAL_S
+        watch = IN_FLIGHT.get()
         async with AsyncExitStack() as stack:
             # The first event is waited for here, before the response is handed on: an error while the stream
             # opens is the only one a FallbackModel answers by trying its next model.
@@ -167,8 +239,11 @@ class MeteredModel(WrapperModel):
                         pass
             except TimeoutError:
                 raise ModelAPIError(self.model_name, f"{FIRST_EVENT_S:g} 秒内没有开始输出，已中断") from None
-            # What the agent iterates from here on: the same events, watched for silence.
-            response._event_iterator = _alive(first, events, self.model_name)  # pyright: ignore[reportPrivateUsage]
+            if watch is not None:
+                watch.response = response
+            # What the agent iterates from here on: the same events, watched for silence, for the deadline and
+            # for filler.
+            response._event_iterator = _alive(first, events, self.model_name, deadline, watch)  # pyright: ignore[reportPrivateUsage]
             yield response
         # The agent exits this context only after it has consumed the whole stream.
         self._record_usage(response.usage)

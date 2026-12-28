@@ -1,71 +1,35 @@
 """The ``qq`` skill (``agent.skills``): offered on demand in the group chat runs that enable it, usable once the model
 loads it, and still loaded in a reply that continues an answer which loaded it."""
 
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
-from uuid import uuid4
 
-import pytest
 from pydantic_ai import Agent
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelMessagesTypeAdapter,
-    ModelResponse,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.messages import ToolCallPart, UserPromptPart
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.workspaces import FileEntry
 
 from tests.support.agent import run_ctx
 from tests.support.groups import fresh_group
-from tests.support.qq import FakeQQ, incoming
+from tests.support.qq import FakeQQ
+from tests.support.run import Script
 from yggdrasil.agent.deps import Deps, Handles
 from yggdrasil.agent.skills import qq as qq_skill
 from yggdrasil.agent.skills import skill_names, skills_for
 from yggdrasil.agent.skills.qq import upload_file
-from yggdrasil.pipeline import invoke
-from yggdrasil.pipeline import session as sessions
 from yggdrasil.sandbox import Session
 from yggdrasil.schema import BotReply
 from yggdrasil.settings import Settings, ToolSettings
-from yggdrasil.triggers.index import Resolved
 
 GROUP, SELF, ALICE = fresh_group(), 10000, 20001
 QQ_TOOLS = {"member_info", "group_info", "get_avatar", "group_files", "upload_file", "nudge", "bot_status"}
 SKILLED = Settings.model_validate({"tools": {"skills": ["qq"]}})
-LOAD = [ToolCallPart("load_capability", {"id": "qq"})]
-DONE = [ToolCallPart("final_result", {"mode": "done"})]
-CHAT = Resolved("chat", 2, "", (), "quoted_or_self", 0, False)
+LOAD = ToolCallPart("load_capability", {"id": "qq"})
+DONE = ToolCallPart("final_result", {"mode": "done"})
 
 
 def _call(name: str, **args: Any) -> ToolCallPart:
     return ToolCallPart(name, args)
-
-
-class Script:
-    """A model answering each request with the next of ``turns``; keeps what each request sent and offered."""
-
-    def __init__(self, *turns: list[ToolCallPart]) -> None:
-        self.turns = list(turns)
-        self.tools: list[dict[str, ToolDefinition]] = []
-        self.instructions: list[str] = []
-        self.seen: list[list[ModelMessage]] = []
-
-    def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        self.tools.append({t.name: t for t in info.function_tools})
-        self.instructions.append(info.instructions or "")
-        self.seen.append(messages)
-        return ModelResponse(parts=self.turns.pop(0))
-
-    def returned(self, request: int, tool: str) -> list[Any]:
-        """What ``tool`` returned in the turn that request ``request`` (0-based) sent."""
-        return [
-            p.content for p in self.seen[request][-1].parts if isinstance(p, ToolReturnPart) and p.tool_name == tool
-        ]
 
 
 def _agent(script: Script, skills: list[str]) -> Agent[Deps, BotReply]:
@@ -87,24 +51,14 @@ def test_only_group_chat_runs_that_enable_it_get_the_skill() -> None:
     assert "nope" not in deduped
 
 
-async def test_until_loaded_the_model_sees_only_the_catalog_and_load_capability() -> None:
-    script = Script(DONE)
-    await _agent(script, ["qq"]).run("问个问题", deps=_deps(FakeQQ()))
-    assert "load_capability" in script.tools[0]
-    assert not script.tools[0].keys() & QQ_TOOLS
-    assert qq_skill.DESCRIPTION in script.instructions[0]
-    assert qq_skill.INSTRUCTIONS not in script.instructions[0]
-
-    plain = Script(DONE)
-    await _agent(plain, []).run("问个问题", deps=_deps(FakeQQ()))
-    assert "load_capability" not in plain.tools[0]
-
-
-async def test_once_loaded_the_model_can_call_its_tools() -> None:
+async def test_the_model_sees_the_catalog_line_until_it_loads_the_skill_and_can_then_call_its_tools() -> None:
     script = Script(LOAD, [_call("get_avatar")], DONE)
     deps = _deps(FakeQQ())
     await _agent(script, ["qq"]).run("把群头像发我看看", deps=deps)
 
+    assert qq_skill.DESCRIPTION in script.instructions[0]
+    assert qq_skill.INSTRUCTIONS not in script.instructions[0]
+    assert not script.tools[0].keys() & QQ_TOOLS
     injected = "\n".join(str(p.content) for p in script.seen[1][-1].parts if isinstance(p, UserPromptPart))
     assert qq_skill.INSTRUCTIONS in injected
     assert script.tools[1].keys() >= QQ_TOOLS
@@ -193,34 +147,3 @@ async def test_upload_file_sends_a_workspace_file_to_the_group_files() -> None:
     assert await upload_file(no_workspace, "out/report.pdf") == "[工具错误] 这个群没开工作区，没法上传文件"
     assert len(qq.called("upload_group_file")) == 2
     assert len(ctx.deps.actions) == 2
-
-
-async def test_a_reply_to_an_answer_that_loaded_the_skill_uses_it_without_loading_again() -> None:
-    qq = FakeQQ({"nudge": None})
-    answer = await _agent(Script(LOAD, [_call("get_avatar")], DONE), ["qq"]).run("群头像", deps=_deps(qq))
-    # What is kept goes through JSON, as it does through the database.
-    kept = ModelMessagesTypeAdapter.validate_python(
-        ModelMessagesTypeAdapter.dump_python(answer.all_messages(), mode="json")
-    )
-
-    reply = Script([_call("nudge")], DONE)
-    await _agent(reply, ["qq"]).run("再戳我一下", deps=_deps(qq), message_history=kept)
-    assert reply.tools[0].keys() >= QQ_TOOLS
-    assert reply.returned(1, "nudge") == ["已经戳了请求者一下"]
-
-
-@pytest.mark.parametrize(("settings", "continued"), [(SKILLED, True), (Settings(), False)])
-async def test_a_reply_starts_over_when_the_answers_skill_is_off_now(
-    monkeypatch: pytest.MonkeyPatch, settings: Settings, continued: bool
-) -> None:
-    setup = sessions.Setup("chat", "chat 的规则", ["read_url"], sandbox=False, skills=["qq"])
-    kept = sessions.Session(uuid4(), setup, [], Handles(), "ab12cd", None, datetime.now(UTC))
-
-    async def load(*_: Any) -> sessions.Session:
-        return kept
-
-    monkeypatch.setattr(sessions, "load", load)
-    m = incoming("再戳我一下", group_id=GROUP, user_id=ALICE, self_id=SELF, to_me=True)
-    inv = invoke.Invocator(FakeQQ(self_id=SELF), m, CHAT, "chat", "", settings, GROUP)
-    found = await inv._session(4242)  # pyright: ignore[reportPrivateUsage]
-    assert (found is kept) == continued

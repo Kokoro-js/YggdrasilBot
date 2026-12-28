@@ -401,6 +401,17 @@ export type BuiltinSkillPatchIn = {
 };
 
 /**
+ * CapsResult
+ */
+export type CapsResult = {
+    provider: ProviderOut;
+    /**
+     * Catalog Error
+     */
+    catalog_error?: string | null;
+};
+
+/**
  * CloseOpenOut
  */
 export type CloseOpenOut = {
@@ -692,6 +703,10 @@ export type Entry = {
      * Finish
      */
     finish?: string | null;
+    /**
+     * Partial
+     */
+    partial?: boolean | null;
     /**
      * Error
      */
@@ -1091,6 +1106,28 @@ export type GroupCount = {
 };
 
 /**
+ * GroupIn
+ */
+export type GroupIn = {
+    /**
+     * Name
+     */
+    name?: string;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Settings
+     *
+     * 省略则保留原有覆盖
+     */
+    settings?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+/**
  * GroupOut
  */
 export type GroupOut = {
@@ -1124,6 +1161,16 @@ export type GroupOut = {
      * Updated At
      */
     updated_at: string;
+};
+
+/**
+ * GroupRef
+ */
+export type GroupRef = {
+    /**
+     * Group Id
+     */
+    group_id: number;
 };
 
 /**
@@ -1201,6 +1248,45 @@ export type HitsDisplay = {
 };
 
 /**
+ * ImageOut
+ */
+export type ImageOut = {
+    /**
+     * Id
+     */
+    id: number;
+    status: ImageStatus;
+    /**
+     * Width
+     */
+    width: number | null;
+    /**
+     * Height
+     */
+    height: number | null;
+    /**
+     * Frames
+     */
+    frames: number | null;
+    /**
+     * Times
+     */
+    times: number;
+    /**
+     * First Sent
+     */
+    first_sent: string;
+    /**
+     * Similarity
+     */
+    similarity: number | null;
+    /**
+     * Sent
+     */
+    sent: Array<ImageSentOut>;
+};
+
+/**
  * ImagePart
  */
 export type ImagePart = {
@@ -1225,6 +1311,68 @@ export type ImagePart = {
      */
     bytes?: number;
 };
+
+/**
+ * ImageSentOut
+ */
+export type ImageSentOut = {
+    /**
+     * Message Id
+     */
+    message_id: number;
+    /**
+     * Group Id
+     */
+    group_id: number;
+    /**
+     * User Id
+     */
+    user_id: number;
+    /**
+     * Sender Name
+     */
+    sender_name: string;
+    /**
+     * Sent At
+     */
+    sent_at: string;
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * ImageStats
+ */
+export type ImageStats = {
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Indexed
+     */
+    indexed: number;
+    /**
+     * Pending
+     */
+    pending: number;
+    /**
+     * Failed
+     */
+    failed: number;
+    /**
+     * Cached
+     */
+    cached: number;
+    /**
+     * Cached Bytes
+     */
+    cached_bytes: number;
+};
+
+export type ImageStatus = 'pending' | 'cached' | 'evicted' | 'failed' | 'sticker';
 
 /**
  * ImagesDisplay
@@ -1661,6 +1809,53 @@ export type LockIn = {
 };
 
 /**
+ * ManualCaps
+ *
+ * One model's capabilities as typed in the console; they stand in for whatever the catalogs say about it.
+ */
+export type ManualCaps = {
+    /**
+     * Vision
+     */
+    vision: boolean;
+    /**
+     * Pdf
+     */
+    pdf: boolean;
+    /**
+     * Tools
+     */
+    tools: boolean;
+    /**
+     * Reasoning
+     */
+    reasoning: boolean;
+    /**
+     * Context
+     */
+    context?: number | null;
+    /**
+     * Output
+     */
+    output?: number | null;
+    /**
+     * Image Output
+     */
+    image_output?: boolean;
+};
+
+/**
+ * ManualCapsIn
+ */
+export type ManualCapsIn = {
+    /**
+     * Model
+     */
+    model: string;
+    caps: ManualCaps | null;
+};
+
+/**
  * Me
  */
 export type Me = {
@@ -1950,6 +2145,20 @@ export type PageGlossaryOut = {
      * Items
      */
     items: Array<GlossaryOut>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * Page[ImageOut]
+ */
+export type PageImageOut = {
+    /**
+     * Items
+     */
+    items: Array<ImageOut>;
     /**
      * Total
      */
@@ -2502,6 +2711,12 @@ export type ProviderOut = {
      */
     model_caps: {
         [key: string]: ModelCaps;
+    };
+    /**
+     * Manual Caps
+     */
+    manual_caps: {
+        [key: string]: ManualCaps;
     };
     /**
      * Created At
@@ -3581,7 +3796,7 @@ export type ToolItemOut = {
     /**
      * Id
      */
-    id: 'read_url' | 'web_search' | 'read_x' | 'search_x' | 'read_file' | 'view_image' | 'expand_forward' | 'check_provenance' | 'search_history' | 'get_messages_around' | 'recent_chat' | 'lookup_glossary' | 'get_profile' | 'render_mermaid' | 'render_markdown' | 'render_html' | 'generate_image' | 'sandbox';
+    id: 'read_url' | 'web_search' | 'read_x' | 'search_x' | 'read_file' | 'view_image' | 'expand_forward' | 'check_provenance' | 'search_history' | 'get_messages_around' | 'recent_chat' | 'search_images' | 'lookup_glossary' | 'get_profile' | 'render_mermaid' | 'render_markdown' | 'render_html' | 'generate_image' | 'sandbox';
     /**
      * Name
      */
@@ -4053,6 +4268,44 @@ export type TriggerTestOut = {
 };
 
 /**
+ * Twin
+ */
+export type Twin = {
+    /**
+     * Model
+     */
+    model: string;
+    /**
+     * Same As
+     */
+    same_as: string;
+};
+
+/**
+ * TwinsDoc
+ */
+export type TwinsDoc = {
+    /**
+     * Twins
+     */
+    twins: Array<Twin>;
+};
+
+/**
+ * TwinsResult
+ */
+export type TwinsResult = {
+    /**
+     * Twins
+     */
+    twins: Array<Twin>;
+    /**
+     * Catalog Error
+     */
+    catalog_error?: string | null;
+};
+
+/**
  * Usage
  */
 export type Usage = {
@@ -4202,38 +4455,6 @@ export type WorkspaceOut = {
      * Jobs
      */
     jobs: Array<string>;
-};
-
-/**
- * GroupIn
- */
-export type YggdrasilAdminGroupsGroupIn = {
-    /**
-     * Name
-     */
-    name?: string;
-    /**
-     * Enabled
-     */
-    enabled?: boolean;
-    /**
-     * Settings
-     *
-     * 省略则保留原有覆盖
-     */
-    settings?: {
-        [key: string]: unknown;
-    } | null;
-};
-
-/**
- * GroupIn
- */
-export type YggdrasilAdminMemoryGroupIn = {
-    /**
-     * Group Id
-     */
-    group_id: number;
 };
 
 export type GetMeData = {
@@ -4490,6 +4711,77 @@ export type SetProviderAliasesResponses = {
 };
 
 export type SetProviderAliasesResponse = SetProviderAliasesResponses[keyof SetProviderAliasesResponses];
+
+export type SetProviderManualCapsData = {
+    body: ManualCapsIn;
+    path: {
+        /**
+         * Provider Id
+         */
+        provider_id: number;
+    };
+    query?: never;
+    url: '/providers/{provider_id}/manual-caps';
+};
+
+export type SetProviderManualCapsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetProviderManualCapsError = SetProviderManualCapsErrors[keyof SetProviderManualCapsErrors];
+
+export type SetProviderManualCapsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CapsResult;
+};
+
+export type SetProviderManualCapsResponse = SetProviderManualCapsResponses[keyof SetProviderManualCapsResponses];
+
+export type GetModelTwinsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/model-catalog/twins';
+};
+
+export type GetModelTwinsResponses = {
+    /**
+     * Successful Response
+     */
+    200: TwinsDoc;
+};
+
+export type GetModelTwinsResponse = GetModelTwinsResponses[keyof GetModelTwinsResponses];
+
+export type SetModelTwinsData = {
+    body: TwinsDoc;
+    path?: never;
+    query?: never;
+    url: '/model-catalog/twins';
+};
+
+export type SetModelTwinsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetModelTwinsError = SetModelTwinsErrors[keyof SetModelTwinsErrors];
+
+export type SetModelTwinsResponses = {
+    /**
+     * Successful Response
+     */
+    200: TwinsResult;
+};
+
+export type SetModelTwinsResponse = SetModelTwinsResponses[keyof SetModelTwinsResponses];
 
 export type ListSearchProvidersData = {
     body?: never;
@@ -5013,7 +5305,7 @@ export type UpdateToolConfigData = {
         /**
          * Tool Id
          */
-        tool_id: 'read_url' | 'web_search' | 'read_x' | 'search_x' | 'read_file' | 'view_image' | 'expand_forward' | 'check_provenance' | 'search_history' | 'get_messages_around' | 'recent_chat' | 'lookup_glossary' | 'get_profile' | 'render_mermaid' | 'render_markdown' | 'render_html' | 'generate_image' | 'sandbox';
+        tool_id: 'read_url' | 'web_search' | 'read_x' | 'search_x' | 'read_file' | 'view_image' | 'expand_forward' | 'check_provenance' | 'search_history' | 'get_messages_around' | 'recent_chat' | 'search_images' | 'lookup_glossary' | 'get_profile' | 'render_mermaid' | 'render_markdown' | 'render_html' | 'generate_image' | 'sandbox';
     };
     query?: never;
     url: '/tools/{tool_id}';
@@ -5315,7 +5607,7 @@ export type DeleteGroupResponses = {
 export type DeleteGroupResponse = DeleteGroupResponses[keyof DeleteGroupResponses];
 
 export type UpsertGroupData = {
-    body: YggdrasilAdminGroupsGroupIn;
+    body: GroupIn;
     path: {
         /**
          * Group Id
@@ -5843,7 +6135,7 @@ export type ListReviewsData = {
         /**
          * Status
          */
-        status?: 'pending' | 'approved' | 'rejected' | 'expired' | null;
+        status?: 'pending' | 'sending' | 'approved' | 'rejected' | 'expired' | null;
         /**
          * Group Id
          */
@@ -6229,7 +6521,7 @@ export type CloseTopicResponses = {
 export type CloseTopicResponse = CloseTopicResponses[keyof CloseTopicResponses];
 
 export type ArchiveSmallTopicsData = {
-    body: YggdrasilAdminMemoryGroupIn;
+    body: GroupRef;
     path?: never;
     query?: never;
     url: '/memory/topics/archive-small';
@@ -6254,7 +6546,7 @@ export type ArchiveSmallTopicsResponses = {
 export type ArchiveSmallTopicsResponse = ArchiveSmallTopicsResponses[keyof ArchiveSmallTopicsResponses];
 
 export type CloseOpenTopicsData = {
-    body: YggdrasilAdminMemoryGroupIn;
+    body: GroupRef;
     path?: never;
     query?: never;
     url: '/memory/topics/close-open';
@@ -6779,6 +7071,36 @@ export type GetInvocationResponses = {
 
 export type GetInvocationResponse = GetInvocationResponses[keyof GetInvocationResponses];
 
+export type StopInvocationData = {
+    body?: never;
+    path: {
+        /**
+         * Invocation Id
+         */
+        invocation_id: string;
+    };
+    query?: never;
+    url: '/invocations/{invocation_id}/stop';
+};
+
+export type StopInvocationErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StopInvocationError = StopInvocationErrors[keyof StopInvocationErrors];
+
+export type StopInvocationResponses = {
+    /**
+     * Successful Response
+     */
+    200: Ok;
+};
+
+export type StopInvocationResponse = StopInvocationResponses[keyof StopInvocationResponses];
+
 export type GetInvocationTranscriptData = {
     body?: never;
     path: {
@@ -6925,8 +7247,10 @@ export type ListStickersData = {
         q?: string | null;
         /**
          * Order
+         *
+         * similar: by how close the picture is to q, instead of matching q against the tags
          */
-        order?: 'seen' | 'recent';
+        order?: 'seen' | 'recent' | 'similar';
         /**
          * Limit
          */
@@ -7086,6 +7410,112 @@ export type SetStickerEnabledResponses = {
 };
 
 export type SetStickerEnabledResponse = SetStickerEnabledResponses[keyof SetStickerEnabledResponses];
+
+export type SearchImagesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Q
+         *
+         * what the picture shows; without it (and like) the newest come first
+         */
+        q?: string | null;
+        /**
+         * Like
+         *
+         * id of a picture to find similar ones of
+         */
+        like?: number | null;
+        /**
+         * Group Id
+         */
+        group_id?: number | null;
+        /**
+         * User Id
+         */
+        user_id?: number | null;
+        /**
+         * Kind
+         */
+        kind?: 'photo' | 'sticker' | null;
+        /**
+         * Days
+         */
+        days?: number | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/images';
+};
+
+export type SearchImagesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SearchImagesError = SearchImagesErrors[keyof SearchImagesErrors];
+
+export type SearchImagesResponses = {
+    /**
+     * Successful Response
+     */
+    200: PageImageOut;
+};
+
+export type SearchImagesResponse = SearchImagesResponses[keyof SearchImagesResponses];
+
+export type ImageStatsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/images/stats';
+};
+
+export type ImageStatsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageStats;
+};
+
+export type ImageStatsResponse = ImageStatsResponses[keyof ImageStatsResponses];
+
+export type ChatImageData = {
+    body?: never;
+    path: {
+        /**
+         * Image Id
+         */
+        image_id: number;
+    };
+    query?: never;
+    url: '/images/{image_id}/image';
+};
+
+export type ChatImageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ChatImageError = ChatImageErrors[keyof ChatImageErrors];
+
+export type ChatImageResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
 
 export type ListWorkspacesData = {
     body?: never;

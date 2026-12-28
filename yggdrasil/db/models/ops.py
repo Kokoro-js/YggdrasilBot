@@ -95,7 +95,7 @@ class ReviewItem(Base):
     request_text: Mapped[str] = mapped_column(Text, default="")
     reply: Mapped[dict[str, Any]]  # serialized BotReply
     verdict: Mapped[dict[str, Any]]
-    status: Mapped[str] = mapped_column(Text, default="pending")  # pending | approved | rejected | expired
+    status: Mapped[str] = mapped_column(Text, default="pending")  # pending | sending | approved | rejected | expired
     decided_by: Mapped[str | None] = mapped_column(Text)
     decided_at: Mapped[datetime | None]
     expires_at: Mapped[datetime]
@@ -234,7 +234,9 @@ class Transcript(Base):
 
 
 class TranscriptBlob(Base):
-    """An image a transcript shows (prompt images, tool results, renders), stored once per content hash."""
+    """An image a transcript shows (prompt images, tool results, renders), stored once, under the hash of the bytes the
+    run had: a PNG is kept as WebP (``transcript.store.smaller``), so ``data`` need not hash to ``sha256``. Stickers
+    are not here: ``sticker_blobs`` has them (``transcript.store.blob`` looks in both)."""
 
     __tablename__ = "transcript_blobs"
 

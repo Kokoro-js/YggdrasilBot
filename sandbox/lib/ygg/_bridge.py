@@ -12,7 +12,8 @@ import json
 import os
 import re
 import sys
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from ygg._browser import Text
 
@@ -102,8 +103,8 @@ def _error_text(status: int, body: bytes) -> str:
     return f"工具桥返回 HTTP {status}" + (f"：{text[:500]}" if text else "")
 
 
-def _request(method: str, path: str, payload: Any = None) -> tuple[bytes, Any]:
-    """(body, headers) of a 200 answer; anything else raises BridgeError with the server's message."""
+def _open(method: str, path: str, payload: Any = None) -> Any:
+    """The open response of a 200 answer; anything else raises BridgeError with the server's message."""
     import urllib.error
     import urllib.request
 
@@ -117,8 +118,7 @@ def _request(method: str, path: str, payload: Any = None) -> tuple[bytes, Any]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     timed_out = f"工具桥 {TIMEOUT:g} 秒内没有回应"
     try:
-        with opener.open(req, timeout=TIMEOUT) as resp:
-            return resp.read(), resp.headers
+        return opener.open(req, timeout=TIMEOUT)
     except urllib.error.HTTPError as e:
         with e:
             raise BridgeError(_error_text(e.code, e.read()), e.code) from None
@@ -130,6 +130,28 @@ def _request(method: str, path: str, payload: Any = None) -> tuple[bytes, Any]:
         raise BridgeError(f"连不上工具桥 {url}：{e.reason}") from None
     except OSError as e:
         raise BridgeError(f"连不上工具桥 {url}：{e}") from None
+
+
+def _chunks(resp: Any) -> Iterator[bytes]:
+    """The body as it arrives; BridgeError when it breaks off."""
+    import http.client
+
+    while True:
+        try:
+            chunk = resp.read(1 << 20)
+        except (OSError, http.client.HTTPException) as e:
+            raise BridgeError(f"工具桥的回应中断了：{e or type(e).__name__}") from None
+        if not chunk:
+            if resp.length:  # http.client only notices this by itself when asked for the whole body
+                raise BridgeError(f"工具桥的回应中断了：还差 {resp.length} 字节")
+            return
+        yield chunk
+
+
+def _request(method: str, path: str, payload: Any = None) -> bytes:
+    """The whole body of a 200 answer."""
+    with _open(method, path, payload) as resp:
+        return b"".join(_chunks(resp))
 
 
 def _json(body: bytes) -> Any:
@@ -144,8 +166,7 @@ def _json(body: bytes) -> Any:
 
 def tools() -> list[dict[str, Any]]:
     """The bot tools this run may call: ``[{"name", "description", "parameters": <JSON schema>}]``."""
-    body, _ = _request("GET", "/v1/tools")
-    data = _json(body)
+    data = _json(_request("GET", "/v1/tools"))
     if not isinstance(data, dict) or not isinstance(data.get("tools"), list):
         raise BridgeError("工具桥返回了无法解析的工具列表")
     return data["tools"]
@@ -157,30 +178,35 @@ def tool(name: str, /, **args: Any) -> str:
     call limit reached, no or expired credentials)."""
     import urllib.parse
 
-    body, _ = _request("POST", f"/v1/tools/{urllib.parse.quote(name, safe='')}", args)
-    data = _json(body)
+    data = _json(_request("POST", f"/v1/tools/{urllib.parse.quote(name, safe='')}", args))
     if not isinstance(data, dict) or not isinstance(data.get("text"), str):
         raise BridgeError("工具桥返回了无法解析的结果")
     return Text(data["text"])
 
 
 def media(ref: str, dest: "str | os.PathLike[str] | None" = None) -> "pathlib.Path":
-    """Fetch the image or file behind a chat reference (``img#3``, ``file#2``, ``#<message id>[/k]``) into the
-    workspace; returns its ``pathlib.Path``. Default: ``/workspace/in/<file name>`` (``<stem>-2<suffix>``... when
-    taken); ``dest`` an existing directory (or ending in ``/``): that name inside it; else exactly ``dest``."""
+    """Fetch the image or file behind a chat reference (``img#3``, ``file#2``, ``#<message id>[/k]``), or the group's
+    stored chat (``chat?days=7``), into the workspace; returns its ``pathlib.Path``. Default:
+    ``/workspace/in/<file name>`` (``<stem>-2<suffix>``... when taken); ``dest`` an existing directory (or ending in
+    ``/``): that name inside it; else exactly ``dest``."""
     import pathlib
     import urllib.parse
 
-    body, headers = _request("POST", "/v1/media", {"ref": ref})
-    name = _safe_name(urllib.parse.unquote(headers.get(NAME_HEADER) or ""), ref)
-    if dest is None:
-        return _write_free(pathlib.Path(IN_DIR), name, body)
-    target = pathlib.Path(dest)
-    if target.is_dir() or os.fspath(dest).endswith(("/", os.sep)):
-        return _write_free(target, name, body)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(body)
-    return target
+    with _open("POST", "/v1/media", {"ref": ref}) as resp:
+        name = _safe_name(urllib.parse.unquote(resp.headers.get(NAME_HEADER) or ""), ref)
+        target = pathlib.Path(IN_DIR if dest is None else dest)
+        if dest is None or target.is_dir() or os.fspath(dest).endswith(("/", os.sep)):
+            path, f = _create_free(target, name)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path, f = target, target.open("wb")
+        try:
+            with f:
+                f.writelines(_chunks(resp))
+        except BaseException:
+            path.unlink(missing_ok=True)  # half a file must not pass for the whole
+            raise
+    return path
 
 
 def _safe_name(name: str, ref: str) -> str:
@@ -191,9 +217,9 @@ def _safe_name(name: str, ref: str) -> str:
     return name
 
 
-def _write_free(directory: "pathlib.Path", name: str, body: bytes) -> "pathlib.Path":
-    """Write ``body`` to ``directory/name``, or ``<stem>-2<suffix>``... when taken (claimed with O_EXCL, so
-    concurrent fetches never share a name)."""
+def _create_free(directory: "pathlib.Path", name: str) -> "tuple[pathlib.Path, BinaryIO]":
+    """Create ``directory/name``, or ``<stem>-2<suffix>``... when taken (claimed with O_EXCL, so concurrent fetches
+    never share a name)."""
     directory.mkdir(parents=True, exist_ok=True)
     first = directory / name
     stem, suffix = first.stem, first.suffix
@@ -205,9 +231,7 @@ def _write_free(directory: "pathlib.Path", name: str, body: bytes) -> "pathlib.P
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
         except FileExistsError:
             continue
-        with os.fdopen(fd, "wb") as f:
-            f.write(body)
-        return path
+        return path, os.fdopen(fd, "wb")
 
 
 # --- CLI (`ygg tool`, `ygg media`) -------------------------------------------------------------------------

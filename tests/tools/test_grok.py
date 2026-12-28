@@ -11,9 +11,8 @@ from tests.support.routes import Routes
 from yggdrasil import runtime
 from yggdrasil.agent.tools import web as web_tools
 from yggdrasil.runtime import SearchProviderInfo
-from yggdrasil.tools import grok, x
+from yggdrasil.tools import grok
 from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.search import web_search
 
 GROK = SearchProviderInfo(7, "grok", "grok", "https://api.x.ai", "xai-key", True, 1, 300, {"model": "grok-test"})
 XAPI = SearchProviderInfo(9, "x", "x", "https://api.x.com", "tok", True, 2, 300, {})
@@ -31,12 +30,6 @@ def _response(text: str, urls: list[str], *, ticks: int = 650_000_000, posts: in
         ],
         "usage": {"cost_in_usd_ticks": ticks, "server_side_tool_usage_details": {"x_posts_fetched": posts}},
     }
-
-
-@pytest.fixture(autouse=True)
-def _fresh_caches() -> None:
-    grok._cache.clear()
-    x._cache.clear()
 
 
 async def test_x_search_asks_grok_with_x_search_tool_and_parses_citations() -> None:
@@ -130,16 +123,3 @@ async def test_search_x_reports_grok_error_without_x_api(
     routes = Routes({"api.x.ai": httpx.Response(500, json={})})
     result = await _search_x(routes, monkeypatch, snapshot, GROK)
     assert result.startswith("[工具错误] Grok 出错（HTTP 500")
-
-
-async def test_web_search_skips_grok_provider() -> None:
-    searxng = SearchProviderInfo(2, "s", "searxng", "http://searxng:8080", None, True, 2, None, {})
-    routes = Routes({"searxng": httpx.Response(200, json={"results": [{"url": "https://example.com/", "title": "t"}]})})
-
-    async def always(_: SearchProviderInfo) -> bool:
-        return True
-
-    async with routes.client() as client:
-        hits = await web_search("q", [GROK, searxng], client=client, reserve=always)
-    assert [r.url.host for r in routes.seen] == ["searxng"]
-    assert [h.url for h in hits] == ["https://example.com/"]

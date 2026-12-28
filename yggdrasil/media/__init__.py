@@ -18,6 +18,7 @@ from pydantic_ai.messages import UserContent
 from yggdrasil.core.log import LOGGER
 from yggdrasil.core.telemetry import TRACER
 from yggdrasil.llm.registry import sees_images
+from yggdrasil.media.cache import cached
 from yggdrasil.media.handles import Handle, Handles
 from yggdrasil.qq.client import QQ
 from yggdrasil.qq.model import QQError
@@ -70,7 +71,8 @@ async def media_bytes(
     """Bytes + file name ("file" when there is none) of an image/file handle: an image the bot made this run from
     ``made`` (``Deps.made_images``), a picture it made or sent earlier from our blob store, else the segment's
     ``url``. A QQ attachment without a url (files never carry one), or whose url has expired (QQ signs media links
-    with an rkey that lasts hours), gets a working link from ``QQ.media_url`` once.
+    with an rkey that lasts hours), gets a working link from ``QQ.media_url`` once. A picture QQ no longer has (about
+    30 days after it was sent) comes from the bot's own copy, if that is still there.
 
     Handles registered by web tools carry a ``source`` (``x``, ...): their URLs come from third-party content and
     are fetched through the SSRF guard, never refreshed, with the ``referer`` the tool recorded. QQ attachment URLs
@@ -97,13 +99,20 @@ async def media_bytes(
                 raise
     what = "图片" if h.kind == "image" else "文件"
     gone = f"{what}链接已过期，也没能重新获取（可能太久了）" if url else f"拿不到{what}的下载地址"
+    cause: Exception | None = None
     try:
         fresh = await qq.media_url({"type": h.kind, "data": data}, group_id=group_id, user_id=user_id)
+        if fresh and fresh != url:
+            return await download(fresh, max_bytes), name
     except QQError as e:
-        raise ToolError(gone) from e
-    if not fresh or fresh == url:
-        raise ToolError(gone)
-    return await download(fresh, max_bytes), name
+        cause = e
+    except httpx.HTTPStatusError as e:
+        if not 400 <= e.response.status_code < 500:
+            raise
+        cause = e
+    if h.kind == "image" and (copy := await cached(str(data.get("sha1") or "").lower())) is not None:
+        return copy, name
+    raise ToolError(gone) from cause
 
 
 def is_image(blob: bytes) -> bool:

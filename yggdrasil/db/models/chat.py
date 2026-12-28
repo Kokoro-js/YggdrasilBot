@@ -106,9 +106,13 @@ class Sticker(Base):
 
 
 class StickerBlob(Base):
-    """The original image of a custom sticker (kept as sent, GIFs included); separate so listings stay light."""
+    """The original image of a custom sticker (kept as sent, GIFs included); separate so listings stay light.
+
+    Transcripts and the bot's own messages that show it name it by content sha256 and keep no copy of their own
+    (``transcript.store``): deleting a row takes the picture from them too."""
 
     __tablename__ = "sticker_blobs"
+    __table_args__ = (Index("ix_sticker_blobs_sha256", text("encode(sha256(data), 'hex')")),)
 
     sticker_id: Mapped[int] = mapped_column(ForeignKey("stickers.id", ondelete="CASCADE"), primary_key=True)
     data: Mapped[bytes] = mapped_column(LargeBinary)

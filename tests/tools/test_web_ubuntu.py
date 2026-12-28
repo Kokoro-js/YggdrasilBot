@@ -3,7 +3,7 @@
 import httpx
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted
+from tests.support.web import ask, read
 from yggdrasil.tools.web.adapters import ubuntu
 
 UBUNTU_CVE = {
@@ -62,10 +62,8 @@ async def test_ubuntu_cve_shows_priority_and_cvss_values() -> None:
             "https://ubuntu.com/security/releases.json": httpx.Response(200, json=UBUNTU_RELEASES),
         }
     )
-    async with routes.client() as client:
-        result = await ubuntu.cve(client, httpx.URL("https://ubuntu.com/security/CVE-2026-0001"))
-        assert await ubuntu.cve(client, httpx.URL("https://ubuntu.com/security/notices")) is None
-    assert isinstance(result, Extracted)
+    result = await read(ubuntu.cve, "https://ubuntu.com/security/CVE-2026-0001", routes)
+    assert await ask(ubuntu.cve, "https://ubuntu.com/security/notices", routes) is None
     assert (result.title, result.via) == ("CVE-2026-0001 | Ubuntu", "ubuntu")
     text = result.text
     assert text.startswith(

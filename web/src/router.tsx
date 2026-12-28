@@ -5,6 +5,7 @@ import { BansPage } from "@/pages/bans";
 import { EventsPage } from "@/pages/events";
 import { FeedbackPage } from "@/pages/feedback";
 import { GroupsPage } from "@/pages/groups";
+import { ImagesPage } from "@/pages/images";
 import { InvocationPage } from "@/pages/invocation";
 import { InvocationsPage } from "@/pages/invocations";
 import { JobPage } from "@/pages/job";
@@ -48,6 +49,7 @@ const routeTree = rootRoute.addChildren([
   page("/sandbox", SandboxPage),
   page("/sandbox/jobs/$id", JobPage),
   page("/stickers", StickersPage),
+  page("/images", ImagesPage),
   page("/bans", BansPage),
   page("/admins", AdminsPage),
 ]);

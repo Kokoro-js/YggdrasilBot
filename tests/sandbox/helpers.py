@@ -14,7 +14,14 @@ import pytest
 from pydantic_ai.workspaces import CommandResult, FileEntry
 
 from tests.support.groups import fresh_group
-from yggdrasil.sandbox.backend import Connection, Endpoint, ExecResult, SandboxdWorkspace, StaticResolver
+from yggdrasil.sandbox.backend import (
+    _SCRIPT_REALPATH,  # pyright: ignore[reportPrivateUsage]
+    Connection,
+    Endpoint,
+    ExecResult,
+    SandboxdWorkspace,
+    StaticResolver,
+)
 from yggdrasil.sandbox.manager import WorkspaceManager
 from yggdrasil.sandbox.text import TREE_SCRIPT
 from yggdrasil.settings import ToolSettings
@@ -128,6 +135,8 @@ class MemorySandboxd:
                 root = argv[4].rstrip("/") + "/"
                 rows = [f"f\t{len(v)}\t0\t{k.removeprefix(root)}" for k, v in sorted(fs.items()) if k.startswith(root)]
                 return ExecResult(0, "\n".join(rows).encode(), b"")
+            if list(argv[:3]) == ["/bin/sh", "-c", _SCRIPT_REALPATH]:
+                return ExecResult(0, argv[4].encode(), b"")
             if argv[-1].endswith("/NOTES.md"):
                 return ExecResult(0, fs[argv[-1]], b"") if argv[-1] in fs else ExecResult(1, b"", b"")
             return ExecResult(0, b"0\n", b"")
@@ -186,8 +195,20 @@ class Executed:
         self.exit_code, self.stdout, self.stderr = exit_code, stdout, b""
 
 
+class FakeStub:
+    """sandboxd's ``Execute``: ``answer(argv)`` gives what a command returns, or raises; every argv is kept."""
+
+    def __init__(self, answer: Callable[[list[str]], Executed]) -> None:
+        self.answer = answer
+        self.calls: list[list[str]] = []
+
+    async def Execute(self, request: Any, **_: Any) -> Executed:
+        self.calls.append(list(request.config.command))
+        return self.answer(self.calls[-1])
+
+
 def direct_workspace(
-    stub: Any, channel: FakeChannel | None = None, rest: Callable[[httpx.Request], httpx.Response] | None = None
+    stub: FakeStub, channel: FakeChannel | None = None, rest: Callable[[httpx.Request], httpx.Response] | None = None
 ) -> SandboxdWorkspace:
     """A ``SandboxdWorkspace`` wired straight to ``stub`` (its ``Execute``) and to ``rest`` (its file endpoint), with
     the real retry, probe and read code in between."""

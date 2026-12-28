@@ -1,6 +1,7 @@
-"""Import recent group history via ``QQ.history`` (throttled)."""
+"""Import recent group history via ``QQ.history`` (throttled), and keep a message known only from a quote."""
 
 import asyncio
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -16,6 +17,7 @@ from yggdrasil.runtime import snapshot
 
 _PAGE = 50
 _PAUSE_S = 1.5
+QUOTED_MAX_AGE_S = 7 * 86400
 _running: dict[int, asyncio.Task] = {}
 
 
@@ -64,6 +66,33 @@ async def _stored(group_id: int, page: list[qq_model.Message], self_id: int) -> 
     return stored
 
 
+def _row(group_id: int, m: qq_model.Message, self_id: int) -> IncomingMessage:
+    return IncomingMessage(
+        group_id=group_id,
+        user_id=m.sender.user_id,
+        qq_message_id=m.message_id,
+        message_seq=m.seq,
+        sent_at=datetime.fromtimestamp(m.time, UTC),
+        sender_name=m.sender.name,
+        segments=m.segments,
+        is_self=m.sender.user_id == self_id,
+    )
+
+
+async def keep_quoted(group_id: int, quoted: qq_model.Message, self_id: int) -> bool:
+    """Store ``quoted``, a message known only from the quote in a reply to it (``Incoming.reply_from_quote``), unless
+    it is stored already; whether it was. Only a recent one: a quote of something old says nothing about a gap in
+    what the bot has, and would stand alone in a month of its own."""
+    if not quoted.sender.user_id or time.time() - quoted.time > QUOTED_MAX_AGE_S:
+        return False
+    await WRITER.flush()  # the quoted message may have arrived a moment ago
+    if (await _stored(group_id, [quoted], self_id))(quoted):
+        return False
+    WRITER.submit(_row(group_id, quoted, self_id))
+    LOGGER.info("kept message {} in group {}: known only from a quote", quoted.message_id, group_id)
+    return True
+
+
 async def backfill(group_id: int, *, before: datetime | None = None) -> int:
     """Import up to ``memory.backfill_messages`` of history, skipping what is stored.
 
@@ -100,18 +129,7 @@ async def backfill(group_id: int, *, before: datetime | None = None) -> int:
                 continue
             if before is not None and m.time >= before.timestamp():
                 continue
-            WRITER.submit(
-                IncomingMessage(
-                    group_id=group_id,
-                    user_id=m.sender.user_id,
-                    qq_message_id=m.message_id,
-                    message_seq=m.seq,
-                    sent_at=datetime.fromtimestamp(m.time, UTC),
-                    sender_name=m.sender.name,
-                    segments=m.segments,
-                    is_self=m.sender.user_id == qq.self_id,
-                )
-            )
+            WRITER.submit(_row(group_id, m, qq.self_id))
             imported += 1
         oldest = min(batch, key=lambda m: m.time)
         if (oldest_time is not None and oldest.time >= oldest_time) or (before is not None and reached_known):

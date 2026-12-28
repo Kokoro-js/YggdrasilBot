@@ -1,8 +1,8 @@
 """Fixtures for ``read_url`` tests: the only file that names the internals of its fetch tiers.
 
-``web_page`` answers every request a read makes from a :class:`Routes`: the site adapters' and the browser service's
-httpx requests, and the plain-HTTP tier's impersonated GET. ``local_tier`` replaces all the local tiers with one
-outcome. Neither looks up DNS, and every test starts with an empty page cache."""
+``web_page`` answers every request a read makes from a :class:`Routes`: the httpx requests of the site adapters and the
+browser service, and the impersonated GETs of the plain-HTTP tier and the Xiaohongshu adapter. ``local_tier`` replaces
+all the local tiers with one outcome. Neither looks up DNS."""
 
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -13,11 +13,7 @@ import pytest
 from tests.support.routes import Routes
 from yggdrasil.tools.ssrf import GuardedResponse
 from yggdrasil.tools.web import Extracted, fetch
-
-
-@pytest.fixture(autouse=True)
-def _empty_page_cache() -> None:
-    fetch._cache.clear()
+from yggdrasil.tools.web.adapters import xiaohongshu
 
 
 def _skip_dns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -32,7 +28,7 @@ def _skip_dns(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def web_page(monkeypatch: pytest.MonkeyPatch) -> Routes:
     """The web as ``read_url`` sees it: add answers (by URL or host) to the returned routes. Unrouted requests get
-    a 404, and ``seen`` holds every request, the plain-HTTP tier's GETs included."""
+    a 404, and ``seen`` holds every request: the impersonated GETs too, with each redirect they follow."""
     _skip_dns(monkeypatch)
     routes = Routes()
     routes.install(monkeypatch)
@@ -42,10 +38,14 @@ def web_page(monkeypatch: pytest.MonkeyPatch) -> Routes:
         url: str, *, headers: dict[str, str] | None = None, **_: object
     ) -> AsyncGenerator[GuardedResponse]:
         resp = await routes.handle(httpx.Request("GET", url, headers=headers))
+        while resp.has_redirect_location:
+            url = str(httpx.URL(url).join(resp.headers["location"]))
+            resp = await routes.handle(httpx.Request("GET", url, headers=headers))
         lowered = {k.lower(): v for k, v in resp.headers.items()}
         yield GuardedResponse(url, resp.status_code, lowered, resp.charset_encoding, resp.aiter_bytes())
 
-    monkeypatch.setattr(fetch, "impersonated_stream", impersonated_stream)
+    for reader in (fetch, xiaohongshu):
+        monkeypatch.setattr(reader, "impersonated_stream", impersonated_stream)
     return routes
 
 

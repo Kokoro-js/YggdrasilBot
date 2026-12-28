@@ -3,8 +3,8 @@
 import { type DefaultError, type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { activatePromptVersion, addAdmin, archiveSmallTopics, archiveTopic, backfillGroup, cancelJob, cancelScheduledTask, closeOpenTopics, closeTopic, createBan, createCustomSkill, createEmbedSpace, createGlossaryTerm, createPromptVersion, createProvider, createSearchProvider, createTrigger, decideEvent, decideReview, deleteBan, deleteCustomSkill, deleteEmbedSpace, deleteGlossaryTerm, deleteGroup, deleteProfile, deleteProfileFact, deleteProvider, deleteQqMilky, deleteQqMilkyToken, deleteRoute, deleteSearchProvider, deleteTrigger, destroyAllWorkspaces, destroyWorkspace, getGlobalSettings, getGroupSettings, getInvocation, getInvocationTranscript, getJob, getJobTranscript, getMe, getProfile, getPrompt, getProviderBalance, getQqMilky, getSearchProviderBalance, getSettingsSchema, getSkillsOverview, getStats, getSticker, getToolsOverview, getTriggerMeta, handleFeedback, listAdmins, listBans, listCallers, listDigests, listEmbedSpaces, listEvents, listFeedback, listGlossary, listGroups, listInvocations, listJobs, listPipelines, listProfiles, listPrompts, listProviders, listReviews, listRoutes, listScheduledTasks, listSearchProviders, listStickerDrops, listStickers, listTopicParticipants, listTopics, listTriggers, listWorkspaces, lockGlossaryTerm, type Options, previewPrompt, putGlobalSettings, putGroupSettings, putQqMilky, reembedEmbedSpace, refreshProviderModels, removeAdmin, resetPrompt, restoreProfileFact, setProviderAliases, setStickerEnabled, stickerImage, testProvenanceTool, testProvider, testSearchProvider, testTrigger, transcriptBlob, updateBuiltinSkill, updateCustomSkill, updateGeneralToolPolicy, updateGlossaryTerm, updateProvider, updateSearchProvider, updateToolConfig, updateTrigger, upsertGroup, upsertRoute } from '../sdk.gen';
-import type { ActivatePromptVersionData, ActivatePromptVersionError, ActivatePromptVersionResponse, AddAdminData, AddAdminError, AddAdminResponse, ArchiveSmallTopicsData, ArchiveSmallTopicsError, ArchiveSmallTopicsResponse, ArchiveTopicData, ArchiveTopicError, ArchiveTopicResponse, BackfillGroupData, BackfillGroupError, BackfillGroupResponse, CancelJobData, CancelJobError, CancelJobResponse, CancelScheduledTaskData, CancelScheduledTaskError, CancelScheduledTaskResponse, CloseOpenTopicsData, CloseOpenTopicsError, CloseOpenTopicsResponse, CloseTopicData, CloseTopicError, CloseTopicResponse, CreateBanData, CreateBanError, CreateBanResponse, CreateCustomSkillData, CreateCustomSkillError, CreateCustomSkillResponse, CreateEmbedSpaceData, CreateEmbedSpaceError, CreateEmbedSpaceResponse, CreateGlossaryTermData, CreateGlossaryTermError, CreateGlossaryTermResponse, CreatePromptVersionData, CreatePromptVersionError, CreatePromptVersionResponse, CreateProviderData, CreateProviderError, CreateProviderResponse, CreateSearchProviderData, CreateSearchProviderError, CreateSearchProviderResponse, CreateTriggerData, CreateTriggerError, CreateTriggerResponse, DecideEventData, DecideEventError, DecideEventResponse, DecideReviewData, DecideReviewError, DecideReviewResponse, DeleteBanData, DeleteBanError, DeleteBanResponse, DeleteCustomSkillData, DeleteCustomSkillError, DeleteCustomSkillResponse, DeleteEmbedSpaceData, DeleteEmbedSpaceError, DeleteEmbedSpaceResponse, DeleteGlossaryTermData, DeleteGlossaryTermError, DeleteGlossaryTermResponse, DeleteGroupData, DeleteGroupError, DeleteGroupResponse, DeleteProfileData, DeleteProfileError, DeleteProfileFactData, DeleteProfileFactError, DeleteProfileFactResponse, DeleteProfileResponse, DeleteProviderData, DeleteProviderError, DeleteProviderResponse, DeleteQqMilkyData, DeleteQqMilkyResponse, DeleteQqMilkyTokenData, DeleteQqMilkyTokenResponse, DeleteRouteData, DeleteRouteError, DeleteRouteResponse, DeleteSearchProviderData, DeleteSearchProviderError, DeleteSearchProviderResponse, DeleteTriggerData, DeleteTriggerError, DeleteTriggerResponse, DestroyAllWorkspacesData, DestroyAllWorkspacesResponse, DestroyWorkspaceData, DestroyWorkspaceError, DestroyWorkspaceResponse, GetGlobalSettingsData, GetGlobalSettingsResponse, GetGroupSettingsData, GetGroupSettingsError, GetGroupSettingsResponse, GetInvocationData, GetInvocationError, GetInvocationResponse, GetInvocationTranscriptData, GetInvocationTranscriptError, GetInvocationTranscriptResponse, GetJobData, GetJobError, GetJobResponse, GetJobTranscriptData, GetJobTranscriptError, GetJobTranscriptResponse, GetMeData, GetMeResponse, GetProfileData, GetProfileError, GetProfileResponse, GetPromptData, GetPromptError, GetPromptResponse, GetProviderBalanceData, GetProviderBalanceError, GetProviderBalanceResponse, GetQqMilkyData, GetQqMilkyResponse, GetSearchProviderBalanceData, GetSearchProviderBalanceError, GetSearchProviderBalanceResponse, GetSettingsSchemaData, GetSettingsSchemaResponse, GetSkillsOverviewData, GetSkillsOverviewResponse, GetStatsData, GetStatsResponse, GetStickerData, GetStickerError, GetStickerResponse, GetToolsOverviewData, GetToolsOverviewResponse, GetTriggerMetaData, GetTriggerMetaResponse, HandleFeedbackData, HandleFeedbackError, HandleFeedbackResponse, ListAdminsData, ListAdminsResponse, ListBansData, ListBansResponse, ListCallersData, ListCallersResponse, ListDigestsData, ListDigestsError, ListDigestsResponse, ListEmbedSpacesData, ListEmbedSpacesResponse, ListEventsData, ListEventsError, ListEventsResponse, ListFeedbackData, ListFeedbackError, ListFeedbackResponse, ListGlossaryData, ListGlossaryError, ListGlossaryResponse, ListGroupsData, ListGroupsResponse, ListInvocationsData, ListInvocationsError, ListInvocationsResponse, ListJobsData, ListJobsError, ListJobsResponse, ListPipelinesData, ListPipelinesResponse, ListProfilesData, ListProfilesError, ListProfilesResponse, ListPromptsData, ListPromptsResponse, ListProvidersData, ListProvidersResponse, ListReviewsData, ListReviewsError, ListReviewsResponse, ListRoutesData, ListRoutesResponse, ListScheduledTasksData, ListScheduledTasksError, ListScheduledTasksResponse, ListSearchProvidersData, ListSearchProvidersResponse, ListStickerDropsData, ListStickerDropsError, ListStickerDropsResponse, ListStickersData, ListStickersError, ListStickersResponse, ListTopicParticipantsData, ListTopicParticipantsError, ListTopicParticipantsResponse, ListTopicsData, ListTopicsError, ListTopicsResponse, ListTriggersData, ListTriggersResponse, ListWorkspacesData, ListWorkspacesResponse, LockGlossaryTermData, LockGlossaryTermError, LockGlossaryTermResponse, PreviewPromptData, PreviewPromptError, PreviewPromptResponse, PutGlobalSettingsData, PutGlobalSettingsError, PutGlobalSettingsResponse, PutGroupSettingsData, PutGroupSettingsError, PutGroupSettingsResponse, PutQqMilkyData, PutQqMilkyError, PutQqMilkyResponse, ReembedEmbedSpaceData, ReembedEmbedSpaceError, ReembedEmbedSpaceResponse, RefreshProviderModelsData, RefreshProviderModelsError, RefreshProviderModelsResponse, RemoveAdminData, RemoveAdminError, RemoveAdminResponse, ResetPromptData, ResetPromptError, ResetPromptResponse, RestoreProfileFactData, RestoreProfileFactError, RestoreProfileFactResponse, SetProviderAliasesData, SetProviderAliasesError, SetProviderAliasesResponse, SetStickerEnabledData, SetStickerEnabledError, SetStickerEnabledResponse, StickerImageData, StickerImageError, TestProvenanceToolData, TestProvenanceToolError, TestProvenanceToolResponse, TestProviderData, TestProviderError, TestProviderResponse, TestSearchProviderData, TestSearchProviderError, TestSearchProviderResponse, TestTriggerData, TestTriggerError, TestTriggerResponse, TranscriptBlobData, TranscriptBlobError, UpdateBuiltinSkillData, UpdateBuiltinSkillError, UpdateBuiltinSkillResponse, UpdateCustomSkillData, UpdateCustomSkillError, UpdateCustomSkillResponse, UpdateGeneralToolPolicyData, UpdateGeneralToolPolicyError, UpdateGeneralToolPolicyResponse, UpdateGlossaryTermData, UpdateGlossaryTermError, UpdateGlossaryTermResponse, UpdateProviderData, UpdateProviderError, UpdateProviderResponse, UpdateSearchProviderData, UpdateSearchProviderError, UpdateSearchProviderResponse, UpdateToolConfigData, UpdateToolConfigError, UpdateToolConfigResponse, UpdateTriggerData, UpdateTriggerError, UpdateTriggerResponse, UpsertGroupData, UpsertGroupError, UpsertGroupResponse, UpsertRouteData, UpsertRouteError, UpsertRouteResponse } from '../types.gen';
+import { activatePromptVersion, addAdmin, archiveSmallTopics, archiveTopic, backfillGroup, cancelJob, cancelScheduledTask, chatImage, closeOpenTopics, closeTopic, createBan, createCustomSkill, createEmbedSpace, createGlossaryTerm, createPromptVersion, createProvider, createSearchProvider, createTrigger, decideEvent, decideReview, deleteBan, deleteCustomSkill, deleteEmbedSpace, deleteGlossaryTerm, deleteGroup, deleteProfile, deleteProfileFact, deleteProvider, deleteQqMilky, deleteQqMilkyToken, deleteRoute, deleteSearchProvider, deleteTrigger, destroyAllWorkspaces, destroyWorkspace, getGlobalSettings, getGroupSettings, getInvocation, getInvocationTranscript, getJob, getJobTranscript, getMe, getModelTwins, getProfile, getPrompt, getProviderBalance, getQqMilky, getSearchProviderBalance, getSettingsSchema, getSkillsOverview, getStats, getSticker, getToolsOverview, getTriggerMeta, handleFeedback, imageStats, listAdmins, listBans, listCallers, listDigests, listEmbedSpaces, listEvents, listFeedback, listGlossary, listGroups, listInvocations, listJobs, listPipelines, listProfiles, listPrompts, listProviders, listReviews, listRoutes, listScheduledTasks, listSearchProviders, listStickerDrops, listStickers, listTopicParticipants, listTopics, listTriggers, listWorkspaces, lockGlossaryTerm, type Options, previewPrompt, putGlobalSettings, putGroupSettings, putQqMilky, reembedEmbedSpace, refreshProviderModels, removeAdmin, resetPrompt, restoreProfileFact, searchImages, setModelTwins, setProviderAliases, setProviderManualCaps, setStickerEnabled, stickerImage, stopInvocation, testProvenanceTool, testProvider, testSearchProvider, testTrigger, transcriptBlob, updateBuiltinSkill, updateCustomSkill, updateGeneralToolPolicy, updateGlossaryTerm, updateProvider, updateSearchProvider, updateToolConfig, updateTrigger, upsertGroup, upsertRoute } from '../sdk.gen';
+import type { ActivatePromptVersionData, ActivatePromptVersionError, ActivatePromptVersionResponse, AddAdminData, AddAdminError, AddAdminResponse, ArchiveSmallTopicsData, ArchiveSmallTopicsError, ArchiveSmallTopicsResponse, ArchiveTopicData, ArchiveTopicError, ArchiveTopicResponse, BackfillGroupData, BackfillGroupError, BackfillGroupResponse, CancelJobData, CancelJobError, CancelJobResponse, CancelScheduledTaskData, CancelScheduledTaskError, CancelScheduledTaskResponse, ChatImageData, ChatImageError, CloseOpenTopicsData, CloseOpenTopicsError, CloseOpenTopicsResponse, CloseTopicData, CloseTopicError, CloseTopicResponse, CreateBanData, CreateBanError, CreateBanResponse, CreateCustomSkillData, CreateCustomSkillError, CreateCustomSkillResponse, CreateEmbedSpaceData, CreateEmbedSpaceError, CreateEmbedSpaceResponse, CreateGlossaryTermData, CreateGlossaryTermError, CreateGlossaryTermResponse, CreatePromptVersionData, CreatePromptVersionError, CreatePromptVersionResponse, CreateProviderData, CreateProviderError, CreateProviderResponse, CreateSearchProviderData, CreateSearchProviderError, CreateSearchProviderResponse, CreateTriggerData, CreateTriggerError, CreateTriggerResponse, DecideEventData, DecideEventError, DecideEventResponse, DecideReviewData, DecideReviewError, DecideReviewResponse, DeleteBanData, DeleteBanError, DeleteBanResponse, DeleteCustomSkillData, DeleteCustomSkillError, DeleteCustomSkillResponse, DeleteEmbedSpaceData, DeleteEmbedSpaceError, DeleteEmbedSpaceResponse, DeleteGlossaryTermData, DeleteGlossaryTermError, DeleteGlossaryTermResponse, DeleteGroupData, DeleteGroupError, DeleteGroupResponse, DeleteProfileData, DeleteProfileError, DeleteProfileFactData, DeleteProfileFactError, DeleteProfileFactResponse, DeleteProfileResponse, DeleteProviderData, DeleteProviderError, DeleteProviderResponse, DeleteQqMilkyData, DeleteQqMilkyResponse, DeleteQqMilkyTokenData, DeleteQqMilkyTokenResponse, DeleteRouteData, DeleteRouteError, DeleteRouteResponse, DeleteSearchProviderData, DeleteSearchProviderError, DeleteSearchProviderResponse, DeleteTriggerData, DeleteTriggerError, DeleteTriggerResponse, DestroyAllWorkspacesData, DestroyAllWorkspacesResponse, DestroyWorkspaceData, DestroyWorkspaceError, DestroyWorkspaceResponse, GetGlobalSettingsData, GetGlobalSettingsResponse, GetGroupSettingsData, GetGroupSettingsError, GetGroupSettingsResponse, GetInvocationData, GetInvocationError, GetInvocationResponse, GetInvocationTranscriptData, GetInvocationTranscriptError, GetInvocationTranscriptResponse, GetJobData, GetJobError, GetJobResponse, GetJobTranscriptData, GetJobTranscriptError, GetJobTranscriptResponse, GetMeData, GetMeResponse, GetModelTwinsData, GetModelTwinsResponse, GetProfileData, GetProfileError, GetProfileResponse, GetPromptData, GetPromptError, GetPromptResponse, GetProviderBalanceData, GetProviderBalanceError, GetProviderBalanceResponse, GetQqMilkyData, GetQqMilkyResponse, GetSearchProviderBalanceData, GetSearchProviderBalanceError, GetSearchProviderBalanceResponse, GetSettingsSchemaData, GetSettingsSchemaResponse, GetSkillsOverviewData, GetSkillsOverviewResponse, GetStatsData, GetStatsResponse, GetStickerData, GetStickerError, GetStickerResponse, GetToolsOverviewData, GetToolsOverviewResponse, GetTriggerMetaData, GetTriggerMetaResponse, HandleFeedbackData, HandleFeedbackError, HandleFeedbackResponse, ImageStatsData, ImageStatsResponse, ListAdminsData, ListAdminsResponse, ListBansData, ListBansResponse, ListCallersData, ListCallersResponse, ListDigestsData, ListDigestsError, ListDigestsResponse, ListEmbedSpacesData, ListEmbedSpacesResponse, ListEventsData, ListEventsError, ListEventsResponse, ListFeedbackData, ListFeedbackError, ListFeedbackResponse, ListGlossaryData, ListGlossaryError, ListGlossaryResponse, ListGroupsData, ListGroupsResponse, ListInvocationsData, ListInvocationsError, ListInvocationsResponse, ListJobsData, ListJobsError, ListJobsResponse, ListPipelinesData, ListPipelinesResponse, ListProfilesData, ListProfilesError, ListProfilesResponse, ListPromptsData, ListPromptsResponse, ListProvidersData, ListProvidersResponse, ListReviewsData, ListReviewsError, ListReviewsResponse, ListRoutesData, ListRoutesResponse, ListScheduledTasksData, ListScheduledTasksError, ListScheduledTasksResponse, ListSearchProvidersData, ListSearchProvidersResponse, ListStickerDropsData, ListStickerDropsError, ListStickerDropsResponse, ListStickersData, ListStickersError, ListStickersResponse, ListTopicParticipantsData, ListTopicParticipantsError, ListTopicParticipantsResponse, ListTopicsData, ListTopicsError, ListTopicsResponse, ListTriggersData, ListTriggersResponse, ListWorkspacesData, ListWorkspacesResponse, LockGlossaryTermData, LockGlossaryTermError, LockGlossaryTermResponse, PreviewPromptData, PreviewPromptError, PreviewPromptResponse, PutGlobalSettingsData, PutGlobalSettingsError, PutGlobalSettingsResponse, PutGroupSettingsData, PutGroupSettingsError, PutGroupSettingsResponse, PutQqMilkyData, PutQqMilkyError, PutQqMilkyResponse, ReembedEmbedSpaceData, ReembedEmbedSpaceError, ReembedEmbedSpaceResponse, RefreshProviderModelsData, RefreshProviderModelsError, RefreshProviderModelsResponse, RemoveAdminData, RemoveAdminError, RemoveAdminResponse, ResetPromptData, ResetPromptError, ResetPromptResponse, RestoreProfileFactData, RestoreProfileFactError, RestoreProfileFactResponse, SearchImagesData, SearchImagesError, SearchImagesResponse, SetModelTwinsData, SetModelTwinsError, SetModelTwinsResponse, SetProviderAliasesData, SetProviderAliasesError, SetProviderAliasesResponse, SetProviderManualCapsData, SetProviderManualCapsError, SetProviderManualCapsResponse, SetStickerEnabledData, SetStickerEnabledError, SetStickerEnabledResponse, StickerImageData, StickerImageError, StopInvocationData, StopInvocationError, StopInvocationResponse, TestProvenanceToolData, TestProvenanceToolError, TestProvenanceToolResponse, TestProviderData, TestProviderError, TestProviderResponse, TestSearchProviderData, TestSearchProviderError, TestSearchProviderResponse, TestTriggerData, TestTriggerError, TestTriggerResponse, TranscriptBlobData, TranscriptBlobError, UpdateBuiltinSkillData, UpdateBuiltinSkillError, UpdateBuiltinSkillResponse, UpdateCustomSkillData, UpdateCustomSkillError, UpdateCustomSkillResponse, UpdateGeneralToolPolicyData, UpdateGeneralToolPolicyError, UpdateGeneralToolPolicyResponse, UpdateGlossaryTermData, UpdateGlossaryTermError, UpdateGlossaryTermResponse, UpdateProviderData, UpdateProviderError, UpdateProviderResponse, UpdateSearchProviderData, UpdateSearchProviderError, UpdateSearchProviderResponse, UpdateToolConfigData, UpdateToolConfigError, UpdateToolConfigResponse, UpdateTriggerData, UpdateTriggerError, UpdateTriggerResponse, UpsertGroupData, UpsertGroupError, UpsertGroupResponse, UpsertRouteData, UpsertRouteError, UpsertRouteResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -205,6 +205,62 @@ export const setProviderAliasesMutation = (options?: Partial<Options<SetProvider
     const mutationOptions: UseMutationOptions<SetProviderAliasesResponse, SetProviderAliasesError, Options<SetProviderAliasesData>> = {
         mutationFn: async (fnOptions) => {
             const { data } = await setProviderAliases({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+/**
+ * Set Provider Manual Caps
+ *
+ * One model's capabilities typed in by hand: they win over its alias, the provider's own list and models.dev.
+ */
+export const setProviderManualCapsMutation = (options?: Partial<Options<SetProviderManualCapsData>>): UseMutationOptions<SetProviderManualCapsResponse, SetProviderManualCapsError, Options<SetProviderManualCapsData>> => {
+    const mutationOptions: UseMutationOptions<SetProviderManualCapsResponse, SetProviderManualCapsError, Options<SetProviderManualCapsData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await setProviderManualCaps({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+export const getModelTwinsQueryKey = (options?: Options<GetModelTwinsData>) => createQueryKey('getModelTwins', options);
+
+/**
+ * Get Model Twins
+ */
+export const getModelTwinsOptions = (options?: Options<GetModelTwinsData>) => queryOptions<GetModelTwinsResponse, DefaultError, GetModelTwinsResponse, ReturnType<typeof getModelTwinsQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await getModelTwins({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: getModelTwinsQueryKey(options)
+});
+
+/**
+ * Set Model Twins
+ *
+ * Replace the list and recompute every provider's capabilities with it.
+ */
+export const setModelTwinsMutation = (options?: Partial<Options<SetModelTwinsData>>): UseMutationOptions<SetModelTwinsResponse, SetModelTwinsError, Options<SetModelTwinsData>> => {
+    const mutationOptions: UseMutationOptions<SetModelTwinsResponse, SetModelTwinsError, Options<SetModelTwinsData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await setModelTwins({
                 ...options,
                 ...fnOptions,
                 throwOnError: true
@@ -1937,6 +1993,26 @@ export const getInvocationOptions = (options: Options<GetInvocationData>) => que
     queryKey: getInvocationQueryKey(options)
 });
 
+/**
+ * Stop Invocation
+ *
+ * Stop a running invocation: what it is doing (a model request, a tool) is cancelled, no answer goes out and
+ * the asker is told an admin stopped it. An answer that is already on its way still arrives.
+ */
+export const stopInvocationMutation = (options?: Partial<Options<StopInvocationData>>): UseMutationOptions<StopInvocationResponse, StopInvocationError, Options<StopInvocationData>> => {
+    const mutationOptions: UseMutationOptions<StopInvocationResponse, StopInvocationError, Options<StopInvocationData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await stopInvocation({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
 export const getInvocationTranscriptQueryKey = (options: Options<GetInvocationTranscriptData>) => createQueryKey('getInvocationTranscript', options);
 
 /**
@@ -2178,6 +2254,92 @@ export const setStickerEnabledMutation = (options?: Partial<Options<SetStickerEn
     };
     return mutationOptions;
 };
+
+export const searchImagesQueryKey = (options?: Options<SearchImagesData>) => createQueryKey('searchImages', options);
+
+/**
+ * Search Images
+ */
+export const searchImagesOptions = (options?: Options<SearchImagesData>) => queryOptions<SearchImagesResponse, SearchImagesError, SearchImagesResponse, ReturnType<typeof searchImagesQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await searchImages({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: searchImagesQueryKey(options)
+});
+
+export const searchImagesInfiniteQueryKey = (options?: Options<SearchImagesData>): QueryKey<Options<SearchImagesData>> => createQueryKey('searchImages', options, true);
+
+/**
+ * Search Images
+ */
+export const searchImagesInfiniteOptions = (options?: Options<SearchImagesData>) => {
+    const opts = infiniteQueryOptions<SearchImagesResponse, SearchImagesError, InfiniteData<SearchImagesResponse>, QueryKey<Options<SearchImagesData>>, number | Pick<QueryKey<Options<SearchImagesData>>[0], 'body' | 'headers' | 'path' | 'query'>>(
+    // @ts-ignore
+    {
+        queryFn: async ({ pageParam, queryKey, signal }) => {
+            // @ts-ignore
+            const page: Pick<QueryKey<Options<SearchImagesData>>[0], 'body' | 'headers' | 'path' | 'query'> = typeof pageParam === 'object' ? pageParam : {
+                query: {
+                    offset: pageParam
+                }
+            };
+            const params = createInfiniteParams(queryKey, page);
+            const { data } = await searchImages({
+                ...options,
+                ...params,
+                signal,
+                throwOnError: true
+            });
+            return data;
+        },
+        queryKey: searchImagesInfiniteQueryKey(options)
+    });
+    return opts as Omit<typeof opts, 'initialData'>;
+};
+
+export const imageStatsQueryKey = (options?: Options<ImageStatsData>) => createQueryKey('imageStats', options);
+
+/**
+ * Image Stats
+ */
+export const imageStatsOptions = (options?: Options<ImageStatsData>) => queryOptions<ImageStatsResponse, DefaultError, ImageStatsResponse, ReturnType<typeof imageStatsQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await imageStats({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: imageStatsQueryKey(options)
+});
+
+export const chatImageQueryKey = (options: Options<ChatImageData>) => createQueryKey('chatImage', options);
+
+/**
+ * Chat Image
+ *
+ * The picture: our copy, else through a fresh QQ link for as long as QQ has it.
+ */
+export const chatImageOptions = (options: Options<ChatImageData>) => queryOptions<unknown, ChatImageError, unknown, ReturnType<typeof chatImageQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await chatImage({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: chatImageQueryKey(options)
+});
 
 export const listWorkspacesQueryKey = (options?: Options<ListWorkspacesData>) => createQueryKey('listWorkspaces', options);
 

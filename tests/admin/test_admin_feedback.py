@@ -1,13 +1,11 @@
 """The feedback page's API against the local database: the list with the answer a remark is about, and handling."""
 
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import httpx
 import pytest
-from sqlalchemy import delete
 
 from tests.admin.helpers import ADMIN
 from tests.support.groups import fresh_group
@@ -28,7 +26,7 @@ class Rows:
 
 
 @pytest.fixture
-async def rows() -> AsyncIterator[Rows]:
+async def rows() -> Rows:
     def run(minutes: float, **kw: object) -> Invocation:
         created = NOW - timedelta(minutes=minutes)
         return Invocation(group_id=GROUP, user_id=20001, handler="tldr", status="ok", created_at=created, **kw)
@@ -55,11 +53,7 @@ async def rows() -> AsyncIterator[Rows]:
         )
         s.add_all([complaint, wish])
         await s.flush()
-        ids = Rows(answer.id, complaint.id, wish.id)
-    yield ids
-    async with get_session() as s:
-        await s.execute(delete(Feedback).where(Feedback.group_id == GROUP))
-        await s.execute(delete(Invocation).where(Invocation.group_id == GROUP))
+        return Rows(answer.id, complaint.id, wish.id)
 
 
 async def test_the_list_is_newest_first_and_links_the_answer_a_remark_is_about(

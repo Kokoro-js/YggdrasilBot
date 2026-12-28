@@ -1,7 +1,7 @@
 """Collected stickers: listing, details, the original image, enable/disable, and the sticker-drop decisions."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel
@@ -9,8 +9,10 @@ from sqlalchemy import ScalarSelect, func, or_, select
 
 from yggdrasil.admin.auth import Actor
 from yggdrasil.admin.common import Page, change, not_found
-from yggdrasil.db.models import Group, Sticker, StickerBlob, StickerDrop, StickerUsage
+from yggdrasil.admin.images import query_vector
+from yggdrasil.db.models import ChatImage, Group, Sticker, StickerBlob, StickerDrop, StickerUsage
 from yggdrasil.db.session import get_session
+from yggdrasil.gallery.search import searchable, similarity
 
 router = APIRouter(prefix="/stickers", tags=["stickers"])
 
@@ -108,11 +110,20 @@ async def list_stickers(
     flagged: bool | None = None,
     group_id: int | None = None,
     q: str | None = None,
-    order: Literal["seen", "recent"] = "seen",
+    order: Literal["seen", "recent", "similar"] = Query(
+        "seen", description="similar: by how close the picture is to q, instead of matching q against the tags"
+    ),
     limit: int = Query(60, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> Page[StickerOut]:
     cond = []
+    ordering: tuple[Any, ...] = (Sticker.seen_count.desc(), Sticker.id)
+    if order == "recent":
+        ordering = (Sticker.last_seen.desc(),)
+    if order == "similar" and q and q.strip():
+        ordering = (similarity(await query_vector(q.strip())).desc(), Sticker.id)
+        cond += [Sticker.kind == "image", *searchable()]
+        q = None
     if kind is not None:
         cond.append(Sticker.kind == kind)
     if status is not None:
@@ -136,11 +147,16 @@ async def list_stickers(
                 func.array_to_string(Sticker.emotions, " ").ilike(like),
             )
         )
-    ordering = (Sticker.last_seen.desc(),) if order == "recent" else (Sticker.seen_count.desc(), Sticker.id)
+    pictures = (ChatImage, ChatImage.sha1 == Sticker.ref)
     async with get_session() as s:
-        total = await s.scalar(select(func.count()).select_from(Sticker).where(*cond)) or 0
+        total = await s.scalar(select(func.count()).select_from(Sticker).outerjoin(*pictures).where(*cond)) or 0
         rows = await s.execute(
-            select(Sticker, _group_count()).where(*cond).order_by(*ordering).limit(limit).offset(offset)
+            select(Sticker, _group_count())
+            .outerjoin(*pictures)
+            .where(*cond)
+            .order_by(*ordering)
+            .limit(limit)
+            .offset(offset)
         )
         items = [_out(st, n) for st, n in rows.all()]
     return Page[StickerOut](items=items, total=total)

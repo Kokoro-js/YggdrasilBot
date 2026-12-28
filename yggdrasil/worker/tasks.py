@@ -16,6 +16,8 @@ from yggdrasil.core.log import LOGGER
 from yggdrasil.core.telemetry import TRACER
 from yggdrasil.db.partitions import ensure_partitions
 from yggdrasil.db.session import engine
+from yggdrasil.gallery import TASK as IMAGE_EMBEDDING
+from yggdrasil.gallery import index as gallery_index
 from yggdrasil.kv import redis_client
 from yggdrasil.memory import vectors
 from yggdrasil.memory.chunking import chunk_group
@@ -184,6 +186,32 @@ async def tag_stickers() -> dict[str, int]:
         except LockError:
             LOGGER.warning("tag_stickers: lock expired before release")
     LOGGER.info("tag_stickers: {}", stats)
+    return stats
+
+
+@broker.task(task_name="index_images", schedule=_cron("* * * * *"))
+async def index_images() -> dict[str, int]:
+    """Give new chat pictures their vectors, then keep the picture cache under ``gallery.cache_max_mb``."""
+    snap = snapshot()
+    if IMAGE_EMBEDDING not in snap.routes:
+        return {}
+    lock = redis_client().lock("ygg:job:index_images", timeout=1800, blocking=False)
+    if not await lock.acquire():
+        LOGGER.info("index_images: previous run still going; skipped")
+        return {}
+    try:
+        try:
+            embedded = await gallery_index.embed_pending()
+        finally:  # an embedding outage must not let the cache grow
+            evicted = await gallery_index.evict(snap.settings().gallery.cache_max_mb * 1024 * 1024)
+    finally:
+        try:
+            await lock.release()
+        except LockError:
+            LOGGER.warning("index_images: lock expired before release")
+    stats = {"embedded": embedded, "evicted": evicted}
+    if any(stats.values()):
+        LOGGER.info("index_images: {}", stats)
     return stats
 
 

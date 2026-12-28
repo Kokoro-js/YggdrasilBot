@@ -19,6 +19,7 @@ backlog drain over a few runs.
 from collections.abc import Collection, Sequence
 
 from pydantic import BaseModel, Field
+from pydantic_ai.exceptions import ContentFilterError
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -163,6 +164,11 @@ async def _score_topics(group_id: int, mem: MemorySettings, stats: dict[str, int
             scores = valid_topic_scores(result.scores, ids)
             if not scores:
                 raise NothingRated(f"none of the {len(ids)} topics shown")
+        except ContentFilterError:
+            # These stay unrated, but the older ones must not wait behind them.
+            stats["failed"] += 1
+            LOGGER.warning("group {}: rating {} topics was refused by the model", group_id, len(ids))
+            continue
         except Exception:
             # Nothing is marked: these topics come first again next run.
             stats["failed"] += 1

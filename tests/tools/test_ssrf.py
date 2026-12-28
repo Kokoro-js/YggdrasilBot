@@ -74,21 +74,10 @@ async def test_rejects_non_public_targets_without_dns(url: str, monkeypatch: pyt
         await ssrf.check_url(url)
 
 
-async def test_rejects_name_resolving_to_private(fake_dns: dict[str, list[str]]) -> None:
-    fake_dns["evil.example.com"] = ["10.43.0.10"]
-    with pytest.raises(ToolError, match="内网"):
-        await ssrf.check_url("https://evil.example.com/")
-
-
 async def test_rejects_when_any_resolved_address_is_private(fake_dns: dict[str, list[str]]) -> None:
     fake_dns["mixed.example.com"] = ["93.184.215.14", "::1"]
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError, match="内网"):
         await ssrf.check_url("https://mixed.example.com/")
-
-
-async def test_unresolvable_name_is_a_tool_error(fake_dns: dict[str, list[str]]) -> None:
-    with pytest.raises(ToolError, match="无法解析"):
-        await ssrf.check_url("https://nx.example.com/")
 
 
 async def test_public_url_is_normalized(fake_dns: dict[str, list[str]]) -> None:

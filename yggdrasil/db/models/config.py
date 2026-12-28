@@ -27,8 +27,10 @@ class Provider(Base, TimestampMixin):
     models_fetched_at: Mapped[datetime | None]
     # model id -> models.dev id, for ids the automatic prefix-stripping match can't resolve
     model_aliases: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
-    # model id -> yggdrasil.llm.catalog.ModelCaps, refreshed with the model list / on alias edits
+    # model id -> yggdrasil.llm.catalog.ModelCaps, refreshed with the model list and on alias, twin or manual edits
     model_caps: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    # model id -> yggdrasil.llm.catalog.ManualCaps typed in the console; wins over everything else for that id
+    manual_caps: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
     # model id -> ModelCaps as the provider's own /models reports them (OpenRouter); used for unaliased ids
     upstream_caps: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
     # optional key used only to read the account balance (OpenRouter management key); Fernet like api_key_enc
@@ -42,7 +44,7 @@ class SearchProvider(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(Identity(), primary_key=True)
     name: Mapped[str] = mapped_column(Text, unique=True)
-    kind: Mapped[str] = mapped_column(Text)  # yggdrasil.tools.search.KINDS
+    kind: Mapped[str] = mapped_column(Text)  # yggdrasil.admin.search_providers.SearchKind
     base_url: Mapped[str] = mapped_column(Text)
     api_key_enc: Mapped[bytes | None] = mapped_column(LargeBinary)
     enabled: Mapped[bool] = mapped_column(default=True)
@@ -143,9 +145,10 @@ class Ban(Base):
 
 
 class SettingsDoc(Base, TimestampMixin):
-    """Settings rows: ``global`` (the global document, validated by yggdrasil.settings.Settings) and ``qq.milky``
+    """Settings rows: ``global`` (the global document, validated by yggdrasil.settings.Settings), ``qq.milky``
     (the console-configured Milky connection ``{url, token_enc}``, the token Fernet-encrypted with YGG_SECRET_KEY;
-    managed only by ``admin.qq``)."""
+    managed only by ``admin.qq``) and ``llm.twins`` (models the capability catalog leaves out and the listed model
+    each one goes by, see ``stores.providers.load_twins``)."""
 
     __tablename__ = "settings"
 

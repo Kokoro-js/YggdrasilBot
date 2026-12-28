@@ -5,7 +5,8 @@ a group's ``groups.settings`` is deep-merged over it. The dashboard renders form
 from ``Settings.model_json_schema()``, so every field here is editable.
 """
 
-from typing import Any, Literal, Self
+import re
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -22,6 +23,7 @@ ToolName = Literal[
     "search_history",
     "get_messages_around",
     "recent_chat",
+    "search_images",
     "lookup_glossary",
     "get_profile",
     "render_mermaid",
@@ -93,10 +95,35 @@ class ModerationCategoryRule(BaseModel):
     action: Literal["pass", "review", "drop"] = "review"
 
 
+class InputFilterSettings(BaseModel):
+    """Regular expressions that refuse a request before any model reads it."""
+
+    enabled: bool = Field(default=True, description="输入过滤的开关，和风险打分审核互不影响")
+    patterns: list[Annotated[str, Field(json_schema_extra={"format": "regex"})]] = Field(
+        default_factory=list,
+        description="正则（忽略大小写）。逐行匹配提问的人发的内容和他引用的消息（不看群聊上下文、画像、链接内容），"
+        "任意一行命中任意一条就拒答，不调用模型。ops 指令不过滤；群设置里填了就整个取代全局的列表",
+    )
+    detail: str = Field(default="", description="拒答消息里附带的说明；留空则只说触发了过滤、拒绝回答")
+
+    @field_validator("patterns")
+    @classmethod
+    def _patterns(cls, v: list[str]) -> list[str]:
+        patterns = [p for p in (p.strip() for p in v) if p]
+        for p in patterns:
+            try:
+                matches_nothing = re.search(p, "", re.IGNORECASE)
+            except re.error as e:
+                raise ValueError(f"正则 {p!r} 无法编译: {e}") from e
+            if matches_nothing:
+                raise ValueError(f"正则 {p!r} 能匹配空行，会拦下所有请求")
+        return patterns
+
+
 class ModerationSettings(BaseModel):
-    enabled: bool = True
-    check_input: bool = True
-    check_output: bool = True
+    enabled: bool = Field(default=True, description="风险打分审核（审核模型给输入和输出打分）的总开关")
+    check_input: bool = Field(default=True, description="给输入打分")
+    check_output: bool = Field(default=True, description="给输出打分，包括画出来的图")
     default_rule: ModerationCategoryRule = Field(default_factory=ModerationCategoryRule)
     category_rules: dict[str, ModerationCategoryRule] = Field(
         default_factory=lambda: {
@@ -169,6 +196,7 @@ class ToolSettings(BaseModel):
             "search_history",
             "get_messages_around",
             "recent_chat",
+            "search_images",
             "lookup_glossary",
             "get_profile",
             "render_mermaid",
@@ -179,6 +207,7 @@ class ToolSettings(BaseModel):
         description="启用的工具；sandbox 表示整套工作区工具（sh、py、文件读改、后台任务等，只在群聊 chat 生效）；"
         "read_x 读 X 帖子（先走免费的 FxTwitter，读不到再用 X API）；"
         "search_x 搜 X 上的动态（优先用搜索源里的 Grok，没有或失败时用 X API，都按条计费）；"
+        "search_images 按画面内容找群里发过的图和表情包（需要配置 image_embedding 路由）；"
         "generate_image 画图（需要配置 image 路由，按张计费，默认不开）",
     )
     skills: list[str] = Field(
@@ -443,18 +472,24 @@ class StickerDropSettings(BaseModel):
     min_new_messages: int = Field(
         default=60, ge=1, description="上次判断之后群里新增这么多条消息（不算 bot 的）才再判断一次；每 5 分钟检查一次"
     )
-    daily_max: int = Field(default=20, ge=0, description="每个群每天最多发几张（Asia/Shanghai 零点重置）")
+    daily_max: int = Field(default=60, ge=0, description="每个群每天最多发几张（Asia/Shanghai 零点重置）")
     min_gap_minutes: int = Field(default=15, ge=0, description="两张之间至少间隔多少分钟")
     active_within_minutes: int = Field(
         default=5, ge=1, description="群里最后一条消息在这么多分钟以内才发（聊天已经冷了就不发）"
     )
     # Prod replay (main group, 2026-11-14..19, 1800-2800 messages a day): 27-40 checks a day passed
-    # min_new_messages, the model put 84 % of them at 0.4 or more; with 0.7 that makes ~17 a day (15-19), a fifth of
-    # the days reaching daily_max.
+    # min_new_messages, the model put 84 % of them at 0.4 or more; with 0.7 that makes ~17 a day (15-19).
+    # Owner, 2026-12-20: a fit above 0.6 goes out without the dice, and the cap went from 20 to 60. In the week
+    # before, 23 of the 35 picks the dice dropped had a fit above 0.6.
     min_fit: float = Field(
         default=0.4, ge=0, le=1, description="决策模型判断「最后几条适合用表情接话」的概率至少要这么高"
     )
-    chance: float = Field(default=0.7, ge=0, le=1, description="通过以上条件后真正发出的概率")
+    chance: float = Field(
+        default=0.7, ge=0, le=1, description="适合度不高于 sure_fit 时，通过以上条件后真正发出的概率（掷骰子）"
+    )
+    sure_fit: float = Field(
+        default=0.6, ge=0, le=1, description="适合度高于这个值就不掷骰子，直接发；设为 1 则每次都掷"
+    )
     candidates: int = Field(
         default=50,
         ge=2,
@@ -469,8 +504,18 @@ class StickerDropSettings(BaseModel):
     context_messages: int = Field(default=30, ge=5, le=100, description="给模型看的最近消息条数")
 
 
+class GallerySettings(BaseModel):
+    """The searchable index of the pictures members send (only the global document applies)."""
+
+    cache_max_mb: int = Field(
+        default=1024,
+        ge=0,
+        description="群图片缓存的上限（MB，只看全局设置）：存压缩过的图，满了先删最久没出现的。QQ 大约 30 天后删图，"
+        "之后只能看缓存里的；缓存也删掉的图仍能搜到谁在什么时候发过。需要配置 image_embedding 路由",
+    )
+
+
 class PrivacySettings(BaseModel):
-    log_message_content: bool = False
     capture_llm_content: bool = Field(
         default=True,
         description="保存提示词、思考、工具参数和结果、图片原文：控制台的对话记录和 trace 都用它；关闭后只记结构和用量",
@@ -499,6 +544,7 @@ class Settings(BaseModel):
     persona: PersonaSettings = Field(default_factory=PersonaSettings)
     interaction: InteractionSettings = Field(default_factory=InteractionSettings)
     moderation: ModerationSettings = Field(default_factory=ModerationSettings)
+    input_filter: InputFilterSettings = Field(default_factory=InputFilterSettings)
     ratelimit: RateLimitSettings = Field(default_factory=RateLimitSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     tools: ToolSettings = Field(default_factory=ToolSettings)
@@ -507,6 +553,7 @@ class Settings(BaseModel):
     ops: OpsSettings = Field(default_factory=OpsSettings)
     events: EventSettings = Field(default_factory=EventSettings)
     sticker_drop: StickerDropSettings = Field(default_factory=StickerDropSettings)
+    gallery: GallerySettings = Field(default_factory=GallerySettings)
 
 
 def _merge_model(model: type[BaseModel], base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -524,16 +571,6 @@ def _merge_model(model: type[BaseModel], base: dict[str, Any], override: dict[st
             and isinstance(out.get(key), dict)
         ):
             out[key] = _merge_model(ann, out[key], value)
-        else:
-            out[key] = value
-    return out
-
-
-def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    out = dict(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key] = deep_merge(out[key], value)
         else:
             out[key] = value
     return out

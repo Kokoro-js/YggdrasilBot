@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import httpx
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted
+from tests.support.web import ask, read
 from yggdrasil.tools.web.adapters import polymarket
 
 EVENTS_API = "https://gamma-api.polymarket.com/events"
@@ -55,18 +55,16 @@ NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 
 async def test_polymarket_event_lists_markets_by_probability() -> None:
     routes = Routes({EVENTS_API: httpx.Response(200, json=[EVENT])})
-    async with routes.client() as client:
-        result = await polymarket.event(client, httpx.URL("https://polymarket.com/zh/event/widget-2-released-by"))
-        for other in (
-            "https://polymarket.com/",
-            "https://polymarket.com/sports/live",
-            "https://polymarket.com/zh/markets",
-            "https://polymarket.com/profile/someone",
-            "https://polymarket.com/event/a/b/c",
-        ):
-            assert await polymarket.event(client, httpx.URL(other)) is None
+    result = await read(polymarket.event, "https://polymarket.com/zh/event/widget-2-released-by", routes)
+    for other in (
+        "https://polymarket.com/",
+        "https://polymarket.com/sports/live",
+        "https://polymarket.com/zh/markets",
+        "https://polymarket.com/profile/someone",
+        "https://polymarket.com/event/a/b/c",
+    ):
+        assert await ask(polymarket.event, other, routes) is None
     assert [r.url.params["slug"] for r in routes.seen] == ["widget-2-released-by"]
-    assert isinstance(result, Extracted)
     assert result.final_url == "https://polymarket.com/event/widget-2-released-by"
     assert (result.title, result.via) == ("Widget 2 released by...? | Polymarket", "polymarket")
     text = result.text
@@ -96,9 +94,7 @@ async def test_polymarket_market_in_the_url_comes_first_with_its_rules() -> None
 async def test_polymarket_market_link_finds_its_event() -> None:
     market = {**_market("widget-2-march", "March 31", "0.6"), "events": [{"slug": "widget-2-released-by"}]}
     routes = Routes({MARKETS_API: httpx.Response(200, json=[market]), EVENTS_API: httpx.Response(200, json=[EVENT])})
-    async with routes.client() as client:
-        result = await polymarket.event(client, httpx.URL("https://www.polymarket.com/market/widget-2-march"))
-    assert isinstance(result, Extracted)
+    result = await read(polymarket.event, "https://www.polymarket.com/market/widget-2-march", routes)
     assert result.final_url == "https://polymarket.com/event/widget-2-released-by"
     assert [str(r.url.copy_with(query=None)) for r in routes.seen] == [MARKETS_API, EVENTS_API]
     assert "你链接的市场：Widget 2 released by March 31?" in result.text
@@ -146,12 +142,10 @@ async def test_polymarket_caps_long_market_lists() -> None:
 
 async def test_polymarket_falls_back_when_the_api_has_nothing() -> None:
     routes = Routes({EVENTS_API: httpx.Response(200, json=[]), MARKETS_API: httpx.Response(200, json=[])})
-    async with routes.client() as client:
-        assert await polymarket.event(client, httpx.URL("https://polymarket.com/event/no-such-event")) is None
-        assert await polymarket.event(client, httpx.URL("https://polymarket.com/market/no-such-market")) is None
+    assert await ask(polymarket.event, "https://polymarket.com/event/no-such-event", routes) is None
+    assert await ask(polymarket.event, "https://polymarket.com/market/no-such-market", routes) is None
     broken = Routes({EVENTS_API: httpx.Response(503, text="upstream down")})
-    async with broken.client() as client:
-        assert await polymarket.event(client, httpx.URL("https://polymarket.com/event/widget-2-released-by")) is None
+    assert await ask(polymarket.event, "https://polymarket.com/event/widget-2-released-by", broken) is None
 
 
 async def test_polymarket_survives_odd_fields() -> None:
