@@ -13,9 +13,10 @@ from urllib.parse import urlparse
 
 import httpx
 
-from yggdrasil.config import APP_CONFIG
-from yggdrasil.llm.registry import OPENAI_API_FORMATS
-from yggdrasil.runtime import ProviderInfo, ToolSecretInfo, snapshot
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.runtime import ProviderInfo, ToolSecretInfo, snapshot
+
+OPENAI_API_FORMATS = frozenset({"openai", "openai_responses"})
 
 OPENAI_DEFAULT_BASE = "https://api.openai.com/v1"
 PROVENANCE_TIMEOUT_S = 30.0

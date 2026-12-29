@@ -1,3 +1,4 @@
+import dataclasses
 from typing import Any, cast
 
 import httpx
@@ -5,15 +6,17 @@ import pytest
 
 from tests.support.routes import Routes
 from tests.support.web import read
-from yggdrasil.agent.deps import Handle
-from yggdrasil.media import media_bytes
-from yggdrasil.runtime import SearchProviderInfo
+from yggdrasil.core.errors import ToolError
+from yggdrasil.core.runtime import SearchProviderInfo
+from yggdrasil.domain.media import media_bytes
+from yggdrasil.runs.agent.deps import Handle
 from yggdrasil.tools import x
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.tools.quota import monthly_usage
 from yggdrasil.tools.web.adapters import x_post
 
 PID = "100000000000000003"
 API = SearchProviderInfo(9, "x", "x", "https://api.x.com", "tok", True, 1, 300, {})
+USED_UP = dataclasses.replace(API, monthly_limit=0)
 
 FX_THREAD: dict[str, Any] = {
     "code": 200,
@@ -130,16 +133,6 @@ def _hosts(routes: Routes) -> list[str]:
     return [r.url.host for r in routes.seen]
 
 
-class Quota:
-    def __init__(self, allow: bool = True) -> None:
-        self.allow = allow
-        self.calls = 0
-
-    async def __call__(self, _: SearchProviderInfo) -> bool:
-        self.calls += 1
-        return self.allow
-
-
 @pytest.mark.parametrize(
     ("ref", "expected"),
     [
@@ -168,12 +161,12 @@ def test_fx_thread_formats_post_quote_poll_note_and_conversation() -> None:
     assert "see https://example.com/report" in text
     assert "投票（共 10 票）：\n- Yes：7\n- No：3" in text
     assert "社区笔记：The chart is from 2019." in text
-    # Images are numbered across the post and its quote, in Post.images() order.
+    # Images are numbered across the post and its quote, in x.images() order.
     assert "- 图 1：图片（a chart）" in text
     assert "- 图 2：视频封面，时长 1:23" in text
     assert "> 作者：Carol（@carol）" in text
     assert "> - 图 3：图片" in text
-    assert [m.url for m in post.images()] == [
+    assert [m.url for m in x.images(post)] == [
         "https://pbs.twimg.com/media/AAA.jpg?name=large",
         "https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/v.jpg",
         "https://pbs.twimg.com/media/BBB.png?name=large",
@@ -207,67 +200,65 @@ def test_fx_deleted_quote_is_named() -> None:
     assert "引用的帖子：帖子已删除" in x.format_post(post)
 
 
-async def test_read_post_falls_back_to_api_when_fxtwitter_fails() -> None:
+async def test_read_post_falls_back_to_api_when_fxtwitter_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes(
         {
             "api.fxtwitter.com": httpx.Response(503, text="<html>Just a moment...</html>"),
             "api.x.com": httpx.Response(200, json=API_POST),
         }
     )
-    quota = Quota()
-    async with routes.client() as client:
-        post = await x.read_post(PID, API, client=client, reserve=quota)
+    routes.install(monkeypatch)
+    post = await x.read_post(PID, API)
 
     fx_request, api_request = routes.seen
     assert fx_request.headers["user-agent"].startswith("yggdrasil-bot/")
     assert (api_request.url.host, api_request.url.path) == ("api.x.com", f"/2/tweets/{PID}")
     assert api_request.headers["authorization"] == "Bearer tok"
     assert "note_tweet" in api_request.url.params["tweet.fields"]
-    assert quota.calls == 1
+    assert await monthly_usage(API.id) == 1
     assert post.via == "x-api"
 
 
-async def test_read_post_trusts_fxtwitter_gone_answer() -> None:
+async def test_read_post_trusts_fxtwitter_gone_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes({"api.fxtwitter.com": httpx.Response(404, json={"code": 404, "status": None, "thread": None})})
-    quota = Quota()
-    async with routes.client() as client:
-        with pytest.raises(x.PostGone):
-            await x.read_post(PID, API, client=client, reserve=quota)
+    routes.install(monkeypatch)
+    with pytest.raises(x.PostGone):
+        await x.read_post(PID, API)
     assert _hosts(routes) == ["api.fxtwitter.com"]
-    assert quota.calls == 0
+    assert await monthly_usage(API.id) == 0
 
 
-@pytest.mark.parametrize(("api", "allow", "message"), [(None, True, "没有配置 X API"), (API, False, "额度已用完")])
+@pytest.mark.parametrize(("api", "message"), [(None, "没有配置 X API"), (USED_UP, "额度已用完")])
 async def test_read_post_without_api_budget_reports_why(
-    api: SearchProviderInfo | None, allow: bool, message: str
+    monkeypatch: pytest.MonkeyPatch, api: SearchProviderInfo | None, message: str
 ) -> None:
     routes = Routes({"api.fxtwitter.com": httpx.Response(500)})
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match=message):
-            await x.read_post(PID, api, client=client, reserve=Quota(allow))
+    routes.install(monkeypatch)
+    with pytest.raises(ToolError, match=message):
+        await x.read_post(PID, api)
     assert _hosts(routes) == ["api.fxtwitter.com"]
 
 
-async def test_read_post_is_cached() -> None:
+async def test_read_post_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes({"api.fxtwitter.com": httpx.Response(200, json=FX_THREAD)})
-    async with routes.client() as client:
-        first = await x.read_post(PID, None, client=client)
-        second = await x.read_post(PID, None, client=client)
+    routes.install(monkeypatch)
+    first = await x.read_post(PID, None)
+    second = await x.read_post(PID, None)
     assert len(routes.seen) == 1
     assert second is first
 
 
 def test_api_post_uses_long_text_expands_links_and_resolves_includes() -> None:
     post = x.parse_api_post(API_POST)
-    assert post.text == "full long text with https://example.com/full"
-    assert (post.author, post.handle, post.replying_to) == ("Alice", "alice", "bob")
-    assert (post.likes, post.reposts, post.quotes, post.replies, post.views) == (5, 4, 3, 2, None)
+    assert post.blocks[0].text == "full long text with https://example.com/full"
+    assert (post.author, post.handle, post.reply_to, post.when) == ("Alice", "alice", "bob", "2026-10-28 23:39")
+    assert {c.label: c.shown for c in post.counts} == {"赞": "5", "转发": "4", "引用": "3", "回复": "2"}
     assert [(m.kind, m.url, m.duration_s) for m in post.media] == [
         ("photo", "https://pbs.twimg.com/media/CCC.jpg?name=large", None),
         ("video", "https://pbs.twimg.com/v.jpg", 61.0),
     ]
     assert post.quote is not None
-    assert (post.quote.handle, post.quote.text) == ("carol", "quoted")
+    assert (post.quote.handle, post.quote.blocks[0].text) == ("carol", "quoted")
 
 
 def test_api_short_post_drops_media_links() -> None:
@@ -278,7 +269,7 @@ def test_api_short_post_drops_media_links() -> None:
             "urls": [{"url": "https://t.co/pic", "expanded_url": "https://x.com/a/photo/1", "media_key": "3_1"}]
         },
     }
-    assert x.parse_api_post({"data": data}).text == "look"
+    assert x.parse_api_post({"data": data}).blocks[0].text == "look"
 
 
 def test_api_missing_post_is_gone_with_api_detail() -> None:
@@ -287,18 +278,17 @@ def test_api_missing_post_is_gone_with_api_detail() -> None:
         x.parse_api_post(payload)
 
 
-async def test_search_news_request_parse_and_cache() -> None:
+async def test_search_news_request_parse_and_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes({"api.x.com": httpx.Response(200, json=NEWS)})
-    quota = Quota()
-    async with routes.client() as client:
-        stories = await x.search_news(API, "chips", hours=9999, n=5, client=client, reserve=quota)
-        again = await x.search_news(API, "chips", hours=9999, n=5, client=client, reserve=quota)
+    routes.install(monkeypatch)
+    stories = await x.search_news(API, "chips", hours=9999, n=5)
+    again = await x.search_news(API, "chips", hours=9999, n=5)
 
     params = routes.seen[0].url.params
     assert (routes.seen[0].url.path, params["query"], params["max_results"]) == ("/2/news/search", "chips", "5")
     assert params["max_age_hours"] == str(x.NEWS_MAX_HOURS)
     assert "cluster_posts_results" in params["news.fields"]
-    assert (len(routes.seen), quota.calls, again) == (1, 1, stories)
+    assert (len(routes.seen), await monthly_usage(API.id), again) == (1, 1, stories)
     assert [s.name for s in stories] == ["Chip export rules change"]
     text = x.format_news(stories)
     assert "1. Chip export rules change（更新于北京时间 10-28 10:58）" in text
@@ -311,14 +301,16 @@ async def test_search_news_request_parse_and_cache() -> None:
 
 
 @pytest.mark.parametrize(("hours", "windowed"), [(6, True), (x.POSTS_MAX_HOURS, False)])
-async def test_search_posts_excludes_reposts_and_limits_window(hours: int, windowed: bool) -> None:
+async def test_search_posts_excludes_reposts_and_limits_window(
+    monkeypatch: pytest.MonkeyPatch, hours: int, windowed: bool
+) -> None:
     payload = {
         "data": [{"id": PID, "text": "hello", "author_id": "11", "public_metrics": {"like_count": 1}}],
         "includes": {"users": [{"id": "11", "name": "Alice", "username": "alice"}]},
     }
     routes = Routes({"api.x.com": httpx.Response(200, json=payload)})
-    async with routes.client() as client:
-        posts = await x.search_posts(API, "from:alice", hours=hours, client=client)
+    routes.install(monkeypatch)
+    posts = await x.search_posts(API, "from:alice", hours=hours)
 
     params = routes.seen[0].url.params
     assert params["query"] == "from:alice -is:retweet"
@@ -337,14 +329,17 @@ async def test_search_posts_excludes_reposts_and_limits_window(hours: int, windo
         (503, {}, "HTTP 503"),
     ],
 )
-async def test_api_errors_are_tool_errors(status: int, body: dict[str, Any], message: str) -> None:
-    async with Routes({"api.x.com": httpx.Response(status, json=body)}).client() as client:
-        with pytest.raises(ToolError, match=message):
-            await x.api_get(API, "/2/news/search", {"query": "a"}, client=client)
+async def test_api_errors_are_tool_errors(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any], message: str
+) -> None:
+    Routes({"api.x.com": httpx.Response(status, json=body)}).install(monkeypatch)
+    with pytest.raises(ToolError, match=message):
+        await x.api_get(API, "/2/news/search", {"query": "a"})
 
 
-async def test_read_url_adapter_returns_post_with_images() -> None:
+async def test_read_url_adapter_returns_post_with_images(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes({"api.fxtwitter.com": httpx.Response(200, json=FX_THREAD)})
+    routes.install(monkeypatch)
     result = await read(x_post.post, f"https://twitter.com/alice/status/{PID}?s=20", routes)
 
     assert [r.url.path for r in routes.seen] == [f"/2/thread/{PID}"]

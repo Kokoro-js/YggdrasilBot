@@ -5,7 +5,7 @@ import asyncio
 import sys
 
 import yggdrasil.devtools.seed as package
-from yggdrasil.config import APP_CONFIG
+from yggdrasil.core.config import APP_CONFIG
 from yggdrasil.devtools.seed.data import GROUPS
 
 
@@ -19,7 +19,7 @@ async def _main(only_reset: bool) -> None:
         await package.seed()
         sys.stdout.write(f"seeded groups {', '.join(map(str, GROUPS))}: chat, stickers, memory, invocations, jobs\n")
     try:
-        from yggdrasil import runtime
+        from yggdrasil.core import runtime
 
         await runtime.publish_change("seed")  # a running console reloads its group list
     except Exception:  # nothing is listening

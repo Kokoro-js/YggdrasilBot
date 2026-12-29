@@ -15,10 +15,10 @@ from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
+from yggdrasil.core.runtime import ProviderInfo
 from yggdrasil.llm.catalog import ModelCaps
 from yggdrasil.llm.registry import display_name
 from yggdrasil.llm.streaming import RUN_STATS, MeteredModel, RequestStat, RunStats
-from yggdrasil.runtime import ProviderInfo
 
 
 def _provider(caps: dict[str, ModelCaps]) -> ProviderInfo:

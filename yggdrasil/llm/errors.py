@@ -15,6 +15,10 @@ _DETAIL_KEYS = ("refusal_category", "refusal", "block_reason")
 _SUB_CHARS = 400
 
 
+class UpstreamError(Exception):
+    """A direct provider HTTP call (images, decisions) failed or refused."""
+
+
 @dataclass(frozen=True, slots=True)
 class Refusal:
     """The provider's content filter stopped the answer."""

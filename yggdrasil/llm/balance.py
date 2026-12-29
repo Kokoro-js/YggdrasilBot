@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel
 
-from yggdrasil.config import APP_CONFIG
+from yggdrasil.core.config import APP_CONFIG
 
 type BalanceKind = Literal["deepseek", "openrouter", "new-api", "x"]
 
@@ -44,40 +44,22 @@ class BalanceError(Exception):
     """The balance API failed (HTTP error, network error, unexpected body)."""
 
 
-def detect_kind(base_url: str) -> Literal["deepseek", "openrouter", "new-api"]:
-    """Balance API of an LLM provider (the X API is a search provider, see :func:`x_balance`)."""
-    host = (urlsplit(base_url).hostname or "").lower()
-    if host == "api.deepseek.com":
-        return "deepseek"
-    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
-        return "openrouter"
-    return "new-api"
-
-
 async def fetch_balance(
-    base_url: str,
-    api_key: str | None,
-    *,
-    balance_key: str | None = None,
-    headers: Mapping[str, str] | None = None,
-    client: httpx.AsyncClient | None = None,
+    base_url: str, api_key: str | None, *, balance_key: str | None, headers: Mapping[str, str]
 ) -> BalanceOut:
     """Balance of an OpenAI-compatible provider, dispatched on its base URL."""
-    match detect_kind(base_url):
-        case "deepseek":
-            return await deepseek_balance(api_key, headers=headers, client=client)
-        case "openrouter":
-            return await openrouter_balance(base_url, api_key, balance_key, headers=headers, client=client)
-        case "new-api":
-            return await newapi_balance(base_url, api_key, headers=headers, client=client)
+    host = (urlsplit(base_url).hostname or "").lower()
+    if host == "api.deepseek.com":
+        return await deepseek_balance(api_key, headers)
+    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+        return await _openrouter_balance(base_url, api_key, balance_key, headers)
+    return await _newapi_balance(base_url, api_key, headers)
 
 
-async def deepseek_balance(
-    api_key: str | None, *, headers: Mapping[str, str] | None = None, client: httpx.AsyncClient | None = None
-) -> BalanceOut:
+async def deepseek_balance(api_key: str | None, headers: Mapping[str, str] | None = None) -> BalanceOut:
     if not api_key:
         raise BalanceUnsupported("未配置 API key，无法查询 DeepSeek 余额")
-    data = await _get_json(DEEPSEEK_BALANCE_URL, api_key, headers, client)
+    data = await _get_json(DEEPSEEK_BALANCE_URL, api_key, headers)
     infos = data.get("balance_infos")
     if not isinstance(infos, list):
         raise BalanceError("DeepSeek 余额响应缺少 balance_infos")
@@ -97,18 +79,13 @@ async def deepseek_balance(
     )
 
 
-async def openrouter_balance(
-    base_url: str,
-    api_key: str | None,
-    balance_key: str | None,
-    *,
-    headers: Mapping[str, str] | None = None,
-    client: httpx.AsyncClient | None = None,
+async def _openrouter_balance(
+    base_url: str, api_key: str | None, balance_key: str | None, headers: Mapping[str, str]
 ) -> BalanceOut:
     """Account credits with a management key, else the API key's own limit and usage."""
     base = base_url.rstrip("/")
     if balance_key:
-        data = _data(await _get_json(f"{base}/credits", balance_key, headers, client))
+        data = _data(await _get_json(f"{base}/credits", balance_key, headers))
         total, usage = _num(data.get("total_credits")), _num(data.get("total_usage"))
         if total is None or usage is None:
             raise BalanceError("OpenRouter /credits 响应缺少 total_credits / total_usage")
@@ -125,7 +102,7 @@ async def openrouter_balance(
         )
     if not api_key:
         raise BalanceUnsupported("未配置 API key 或余额查询 key，无法查询 OpenRouter 余额")
-    data = _data(await _get_json(f"{base}/key", api_key, headers, client))
+    data = _data(await _get_json(f"{base}/key", api_key, headers))
     limit, remaining = _num(data.get("limit")), _num(data.get("limit_remaining"))
     amounts: list[BalanceAmount] = []
     if limit is not None:
@@ -144,11 +121,11 @@ async def openrouter_balance(
     )
 
 
-async def x_balance(base_url: str, api_key: str | None, *, client: httpx.AsyncClient | None = None) -> BalanceOut:
+async def x_balance(base_url: str, api_key: str | None) -> BalanceOut:
     """X API pay-per-use credits (``GET /2/usage/credits``, app bearer token)."""
     if not api_key:
         raise BalanceUnsupported("未配置 Bearer Token，无法查询 X API 余额")
-    data = _data(await _get_json(f"{base_url.rstrip('/')}/2/usage/credits", api_key, None, client))
+    data = _data(await _get_json(f"{base_url.rstrip('/')}/2/usage/credits", api_key))
     total = _num(data.get("total_balance"))
     if total is None:
         raise BalanceError("X API 余额响应缺少 total_balance")
@@ -170,22 +147,16 @@ async def x_balance(base_url: str, api_key: str | None, *, client: httpx.AsyncCl
     )
 
 
-async def newapi_balance(
-    base_url: str,
-    api_key: str | None,
-    *,
-    headers: Mapping[str, str] | None = None,
-    client: httpx.AsyncClient | None = None,
-) -> BalanceOut:
+async def _newapi_balance(base_url: str, api_key: str | None, headers: Mapping[str, str]) -> BalanceOut:
     """Remaining quota of a new-api token via its OpenAI-style billing endpoints."""
     if not api_key:
         raise BalanceUnsupported("未配置 API key，无法查询余额")
     base = base_url.rstrip("/")
-    sub = await _get_json(f"{base}/dashboard/billing/subscription", api_key, headers, client, probe=True)
+    sub = await _get_json(f"{base}/dashboard/billing/subscription", api_key, headers, probe=True)
     hard_limit = _num(sub.get("hard_limit_usd"))
     if hard_limit is None:
         raise BalanceUnsupported("该 provider 不支持余额查询（不是 new-api 网关）")
-    usage = await _get_json(f"{base}/dashboard/billing/usage", api_key, headers, client)
+    usage = await _get_json(f"{base}/dashboard/billing/usage", api_key, headers)
     cents = _num(usage.get("total_usage"))
     if cents is None:
         raise BalanceError("new-api /dashboard/billing/usage 响应缺少 total_usage")
@@ -209,21 +180,13 @@ async def newapi_balance(
 
 
 async def _get_json(
-    url: str,
-    key: str,
-    headers: Mapping[str, str] | None,
-    client: httpx.AsyncClient | None,
-    *,
-    probe: bool = False,
+    url: str, key: str, headers: Mapping[str, str] | None = None, *, probe: bool = False
 ) -> dict[str, Any]:
     """GET a JSON object with a bearer key. ``probe``: 404/405 or a non-JSON body mean "no such API"."""
     request_headers = {"User-Agent": APP_CONFIG.llm_user_agent, **(headers or {}), "Authorization": f"Bearer {key}"}
     try:
-        if client is None:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as owned:
-                resp = await owned.get(url, headers=request_headers)
-        else:
-            resp = await client.get(url, headers=request_headers, timeout=_TIMEOUT)
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            resp = await client.get(url, headers=request_headers)
     except httpx.HTTPError as e:
         raise BalanceError(f"余额查询请求失败: {type(e).__name__}") from e
     if probe and resp.status_code in (404, 405):

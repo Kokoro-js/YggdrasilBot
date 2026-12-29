@@ -6,9 +6,9 @@ from pydantic_ai import RunContext
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
-from yggdrasil.agent.deps import Deps, Handles
+from yggdrasil.core.settings import Settings
 from yggdrasil.qq.client import QQ
-from yggdrasil.settings import Settings
+from yggdrasil.runs.agent.deps import Deps, Handles
 
 
 def run_ctx(

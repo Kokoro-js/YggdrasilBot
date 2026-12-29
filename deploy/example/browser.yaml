@@ -1,4 +1,4 @@
-# Browser service (browser/Dockerfile, yggdrasil.browser): real Google Chrome, headed under Xvfb, for read_url's
+# Browser service (browser/Dockerfile, yggdrasil.tools.browser): real Google Chrome, headed under Xvfb, for read_url's
 # browser tier (YGG_BROWSER_URL). patchright keeps one warm profile; nodriver starts a fresh Chrome per escalation.
 # Pages are untrusted: every request is SSRF-checked in the service, and networkpolicy.yaml keeps the pod off the
 # cluster and the LAN.

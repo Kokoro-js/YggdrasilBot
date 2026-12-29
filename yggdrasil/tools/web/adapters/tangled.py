@@ -4,8 +4,8 @@ import re
 
 import httpx
 
-from yggdrasil.tools.web.adapters.common import raw_file
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult
+from yggdrasil.tools.web.adapters.common import API_HEADERS, raw_file
+from yggdrasil.tools.web.model import AdapterResult
 
 _TANGLED_BLOB_RE = re.compile(r"^/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$")
 
@@ -18,4 +18,4 @@ async def blob(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     owner, repo, ref, path = match.groups()
     raw = f"https://tangled.org/{owner}/{repo}/raw/{ref}/{path}"
     # Tangled turns away browser user agents without a browser TLS fingerprint, but serves honest clients.
-    return await raw_file(client, raw, f"{owner}/{repo}: {path}", "tangled", {"User-Agent": API_USER_AGENT})
+    return await raw_file(client, raw, f"{owner}/{repo}: {path}", "tangled", API_HEADERS)

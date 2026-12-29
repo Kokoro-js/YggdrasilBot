@@ -5,8 +5,8 @@ import pypdfium2 as pdfium
 import pytest
 
 from tests.support.files import text_pdf
+from yggdrasil.core.errors import ToolError
 from yggdrasil.tools.docs import parse_document
-from yggdrasil.tools.errors import ToolError
 
 
 def _blank_pdf(pages: int) -> bytes:

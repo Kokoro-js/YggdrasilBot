@@ -1567,10 +1567,6 @@ export type JobDetail = {
      */
     id: string;
     /**
-     * Kind
-     */
-    kind: string;
-    /**
      * Group Id
      */
     group_id: number;
@@ -1603,22 +1599,9 @@ export type JobDetail = {
      */
     ended_at: string | null;
     /**
-     * Progress
-     */
-    progress: string;
-    /**
      * Error
      */
     error: string;
-    /**
-     * Model
-     */
-    model: string;
-    usage: JobUsageOut | null;
-    /**
-     * Links
-     */
-    links: Array<JobLinkOut>;
     /**
      * Cancel
      */
@@ -1635,10 +1618,6 @@ export type JobDetail = {
      * Result
      */
     result: string;
-    /**
-     * Images
-     */
-    images: Array<string>;
     /**
      * Report Invocation
      */
@@ -1664,20 +1643,6 @@ export type JobEventOut = {
 };
 
 /**
- * JobLinkOut
- */
-export type JobLinkOut = {
-    /**
-     * Port
-     */
-    port: number;
-    /**
-     * Url
-     */
-    url: string;
-};
-
-/**
  * JobOut
  */
 export type JobOut = {
@@ -1685,10 +1650,6 @@ export type JobOut = {
      * Id
      */
     id: string;
-    /**
-     * Kind
-     */
-    kind: string;
     /**
      * Group Id
      */
@@ -1722,22 +1683,9 @@ export type JobOut = {
      */
     ended_at: string | null;
     /**
-     * Progress
-     */
-    progress: string;
-    /**
      * Error
      */
     error: string;
-    /**
-     * Model
-     */
-    model: string;
-    usage: JobUsageOut | null;
-    /**
-     * Links
-     */
-    links: Array<JobLinkOut>;
     /**
      * Cancel
      */
@@ -1749,28 +1697,6 @@ export type JobOut = {
 };
 
 export type JobStatusFilter = 'running' | 'succeeded' | 'failed' | 'timeout' | 'cancelled';
-
-/**
- * JobUsageOut
- */
-export type JobUsageOut = {
-    /**
-     * Requests
-     */
-    requests: number;
-    /**
-     * Input Tokens
-     */
-    input_tokens: number;
-    /**
-     * Cached Tokens
-     */
-    cached_tokens: number;
-    /**
-     * Output Tokens
-     */
-    output_tokens: number;
-};
 
 /**
  * LinkOut
@@ -2021,7 +1947,7 @@ export type Ok = {
 /**
  * OpsReply
  *
- * The structured answer of the ops agent (``yggdrasil.ops.agent``).
+ * The structured answer of the ops agent.
  */
 export type OpsReply = {
     /**
@@ -3384,6 +3310,8 @@ export type StatusCount = {
     count: number;
 };
 
+export type StatusGroup = 'running' | 'answered' | 'silent' | 'blocked' | 'failed' | 'cancelled';
+
 /**
  * StickerDetail
  */
@@ -3697,6 +3625,10 @@ export type TaskRouteRow = {
      * Task
      */
     task: string;
+    /**
+     * Label
+     */
+    label: string;
     route: RouteOut | null;
 };
 
@@ -6992,7 +6924,7 @@ export type ListInvocationsData = {
         /**
          * Status
          */
-        status?: string | null;
+        status?: StatusGroup | null;
         /**
          * Limit
          */
@@ -7595,10 +7527,6 @@ export type ListJobsData = {
          * Status
          */
         status?: JobStatusFilter | null;
-        /**
-         * Kind
-         */
-        kind?: 'command' | 'agent' | null;
         /**
          * Q
          */

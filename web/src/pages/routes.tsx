@@ -34,28 +34,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fmtTime } from "@/lib/format";
 
-const TASK_LABELS: Record<string, string> = {
-  chat: "对话",
-  tldr: "TL;DR",
-  translate: "X 帖子翻译",
-  quick_ack: "快速响应",
-  ops: "管理操作",
-  agent: "后台 agent",
-  vision: "看图",
-  sticker: "表情包打标",
-  moderation: "风险打分审核",
-  embedding: "向量",
-  image_embedding: "图片向量",
-  rerank: "重排",
-  memory_topic: "话题分段",
-  memory_glossary: "黑话词典",
-  memory_profile: "用户画像",
-  memory_digest: "每日摘要",
-  image: "画图（快速 / 默认）",
-  image_precise: "画图（精细）",
-  sticker_pick: "决策（表情包）",
-};
-
 export function RoutesPage() {
   const routes = useQuery(listRoutesOptions());
   const providers = useQuery(listProvidersOptions());
@@ -88,7 +66,7 @@ export function RoutesPage() {
               return (
                 <TableRow key={row.task}>
                   <TableCell>
-                    <div className="font-medium">{TASK_LABELS[row.task] ?? row.task}</div>
+                    <div className="font-medium">{row.label}</div>
                   </TableCell>
                   <TableCell>
                     {row.route ? (
@@ -198,7 +176,7 @@ function RouteDialog({
     <FormDialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title={TASK_LABELS[row.task] ?? row.task}
+      title={row.label}
       description={
         image
           ? '快速 / 默认建议配置 Flare 或 Gemini Flash Image（Nano Banana），精细建议配置 Sunburst 或 Gemini Pro Image；Bot 按任务选择，优先遵从用户指定。支持静态图（GPT Image 2.5 / 2.6 还支持 GIF 动图）。自动识别 OpenRouter（/images）、Gemini 原生（/v1beta/models/{model}:generateContent）与 OpenAI（/images/generations、/images/edits）；也可用参数 api: "openai" / "openrouter" / "gemini" 显式指定。'

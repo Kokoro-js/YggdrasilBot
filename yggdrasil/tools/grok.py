@@ -8,24 +8,23 @@ picks the model. ``search_x`` falls back to the X API (``yggdrasil.tools.x``) wh
 
 import time
 from collections import OrderedDict
-from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import httpx
 
+from yggdrasil.core.errors import ToolError
 from yggdrasil.core.log import LOGGER
-from yggdrasil.runtime import SearchProviderInfo
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.runtime import SearchProviderInfo
 from yggdrasil.tools.net import shared_outbound_client
+from yggdrasil.tools.quota import reserve_quota
+from yggdrasil.tools.shapes import CN_TZ, as_dict, as_list
 
-KIND = "grok"
 DEFAULT_MODEL = "grok-4.7"
 # grok-4.7 defaults to "high" (no "none"): 85–134 s per search in the 2026-11 trial, "low" 17–35 s at about half the
 # cost with comparable answers. Provider param ``reasoning_effort`` overrides it.
 DEFAULT_REASONING_EFFORT = "low"
 MAX_HOURS = 720
-_CN_TZ = timezone(timedelta(hours=8))
 # Grok decides how many searches to run; at "high" effort a search can outlast this.
 _TIMEOUT = httpx.Timeout(90, connect=10)
 _MAX_OUTPUT_TOKENS = 1500
@@ -52,15 +51,15 @@ class Answer:
 _cache: OrderedDict[tuple[str, str, str, str], tuple[float, Answer]] = OrderedDict()
 
 
-def provider(providers: Sequence[SearchProviderInfo]) -> SearchProviderInfo | None:
-    """The highest-priority enabled ``grok`` provider with a key, or ``None``."""
-    return next((p for p in providers if p.kind == KIND and p.enabled and p.api_key), None)
+async def x_search(p: SearchProviderInfo, query: str, *, hours: int) -> Answer:
+    """Grok's answer to ``query`` from X posts of the last ``hours`` (day granularity). Raises :class:`ToolError`.
 
-
-async def x_search(p: SearchProviderInfo, query: str, *, hours: int, client: httpx.AsyncClient | None = None) -> Answer:
-    """Grok's answer to ``query`` from X posts of the last ``hours`` (day granularity). Raises :class:`ToolError`."""
+    Every call counts against the provider's monthly limit, one answered from the cache too.
+    """
+    if not await reserve_quota(p):
+        raise ToolError("Grok 本月额度已用完")
     hours = max(1, min(hours, MAX_HOURS))
-    since = (datetime.now(_CN_TZ) - timedelta(hours=hours)).date().isoformat()
+    since = (datetime.now(CN_TZ) - timedelta(hours=hours)).date().isoformat()
     model = str(p.params.get("model") or DEFAULT_MODEL)
     effort = str(p.params.get("reasoning_effort") or DEFAULT_REASONING_EFFORT)
     key = (query, since, model, effort)
@@ -76,12 +75,9 @@ async def x_search(p: SearchProviderInfo, query: str, *, hours: int, client: htt
     headers = {"Authorization": f"Bearer {p.api_key}"}
     url = p.base_url.rstrip("/") + "/v1/responses"
     try:
-        if client is None:
-            provider_proxy = str(p.params.get("proxy") or "").strip() or None
-            own = shared_outbound_client(target_url=url, proxy=provider_proxy)
-            resp = await own.post(url, json=body, headers=headers, timeout=_TIMEOUT)
-        else:
-            resp = await client.post(url, json=body, headers=headers, timeout=_TIMEOUT)
+        provider_proxy = str(p.params.get("proxy") or "").strip() or None
+        own = shared_outbound_client(target_url=url, proxy=provider_proxy)
+        resp = await own.post(url, json=body, headers=headers, timeout=_TIMEOUT)
     except httpx.TimeoutException as e:
         raise ToolError("Grok 搜索超时") from e
     except httpx.HTTPError as e:
@@ -101,27 +97,25 @@ async def x_search(p: SearchProviderInfo, query: str, *, hours: int, client: htt
 
 def parse_response(payload: object) -> Answer:
     """Text, cited URLs and cost of a Responses API payload; ``ValueError`` without an output message."""
-    if not isinstance(payload, dict):
-        raise ValueError("not an object")
+    answer = as_dict(payload)
     texts: list[str] = []
     citations: dict[str, None] = {}
-    for item in payload.get("output") or []:
-        if not isinstance(item, dict) or item.get("type") != "message":
+    for item in map(as_dict, as_list(answer.get("output"))):
+        if item.get("type") != "message":
             continue
-        for part in item.get("content") or []:
-            if not isinstance(part, dict) or part.get("type") != "output_text":
+        for part in map(as_dict, as_list(item.get("content"))):
+            if part.get("type") != "output_text":
                 continue
             texts.append(str(part.get("text") or ""))
-            for ann in part.get("annotations") or []:
-                if isinstance(ann, dict) and ann.get("type") == "url_citation" and isinstance(ann.get("url"), str):
+            for ann in map(as_dict, as_list(part.get("annotations"))):
+                if ann.get("type") == "url_citation" and isinstance(ann.get("url"), str):
                     citations[ann["url"]] = None
     text = "".join(texts).strip()
     if not text:
         raise ValueError("no output text")
-    usage = u if isinstance(u := payload.get("usage"), dict) else {}
-    details = d if isinstance(d := usage.get("server_side_tool_usage_details"), dict) else {}
+    usage = as_dict(answer.get("usage"))
     ticks = usage.get("cost_in_usd_ticks")
-    posts = details.get("x_posts_fetched")
+    posts = as_dict(usage.get("server_side_tool_usage_details")).get("x_posts_fetched")
     return Answer(
         text=text,
         citations=list(citations),
@@ -141,10 +135,9 @@ def format_answer(answer: Answer) -> str:
 
 def _error_detail(resp: httpx.Response) -> str:
     try:
-        body = resp.json()
+        detail = as_dict(resp.json()).get("error")
     except ValueError:
         return ""
-    detail = body.get("error") if isinstance(body, dict) else None
     if isinstance(detail, dict):
         detail = detail.get("message")
     return f"：{str(detail)[:200]}" if detail else ""

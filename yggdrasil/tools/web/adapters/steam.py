@@ -3,21 +3,19 @@
 import asyncio
 import json
 import re
-from datetime import UTC, datetime
 from html import unescape
 
 import httpx
 
-from yggdrasil.tools.web.adapters.common import cn_count, cn_time, fragment_text, main_response, optional_json
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.tools.shapes import as_count, as_dict, as_list, cn_count, cn_time, epoch
+from yggdrasil.tools.web.adapters.common import API_HEADERS, fragment_text, json_body, main_response, optional_json
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 _STORE = "https://store.steampowered.com"
 _APPDETAILS = f"{_STORE}/api/appdetails"
 # The review summary: ``/appreviews/<id>?json=1`` redirects to the store front (seen from China), this does not.
 _GET_ITEMS = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
-_HEADERS = {"User-Agent": API_USER_AGENT}
 _PATH_RE = re.compile(r"/(?:agecheck/)?app/(\d{1,18})(?:/[^/]+)?/?")
-_MAX_COUNT = 10**15
 _MAX_CATEGORIES = 12
 _MAX_NAMES = 5
 _MAX_LANGUAGES = 40
@@ -66,7 +64,7 @@ async def app(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         region = "美区"
     if not isinstance(data, dict):
         return None
-    appid = raw if isinstance(raw := data.get("steam_appid"), int) and 0 < raw < _MAX_COUNT else appid
+    appid = as_count(data.get("steam_appid")) or appid
     name = _clean(data.get("name")) or f"Steam 应用 {appid}"
     text = await asyncio.to_thread(format_steam, data, item, region)
     header = data.get("header_image")
@@ -78,16 +76,8 @@ async def _details(client: httpx.AsyncClient, appid: int, cc: str) -> dict | boo
     """The app's ``data`` in the store of region ``cc``; ``False`` when the store says it has no such app there,
     ``None`` when the API is unavailable."""
     params = {"appids": str(appid), "l": "schinese", "cc": cc}
-    resp = await main_response(client.get(_APPDETAILS, params=params, headers=_HEADERS), "steam appdetails")
-    if resp is None or resp.status_code != 200:
-        return None
-    try:
-        answer = resp.json()
-    except (ValueError, RecursionError):
-        return None
-    entry = answer.get(str(appid)) if isinstance(answer, dict) else None
-    if not isinstance(entry, dict):
-        return None
+    resp = await main_response(client.get(_APPDETAILS, params=params, headers=API_HEADERS), "steam appdetails")
+    entry = as_dict(as_dict(json_body(resp)).get(str(appid)))
     if entry.get("success") is False:
         return False
     return data if entry.get("success") is True and isinstance(data := entry.get("data"), dict) else None
@@ -101,11 +91,9 @@ async def _store_item(client: httpx.AsyncClient, appid: int, country: str) -> di
         "data_request": {"include_reviews": True},
     }
     params = {"input_json": json.dumps(query)}
-    answer = await optional_json(client.get(_GET_ITEMS, params=params, headers=_HEADERS), "steam store item")
-    response = answer.get("response") if isinstance(answer, dict) else None
-    items = response.get("store_items") if isinstance(response, dict) else None
-    item = items[0] if isinstance(items, list) and items else None
-    return item if isinstance(item, dict) and item.get("success") == 1 else None
+    answer = await optional_json(client.get(_GET_ITEMS, params=params, headers=API_HEADERS), "steam store item")
+    items = as_list(as_dict(as_dict(answer).get("response")).get("store_items"))
+    return items[0] if items and as_dict(items[0]).get("success") == 1 else None
 
 
 def format_steam(data: dict, item: dict | None, region: str) -> str:
@@ -120,7 +108,7 @@ def format_steam(data: dict, item: dict | None, region: str) -> str:
     facts += _price(data, item, region)
     facts += _reviews(item, data)
     lines.append(" · ".join(facts))
-    if language_reviews := _review_summary(_dict(_dict(item).get("reviews")).get("summary_language_specific")):
+    if language_reviews := _review_summary(as_dict(as_dict(item).get("reviews")).get("summary_language_specific")):
         lines.append(f"简体中文评测：{language_reviews}")
     if (website := data.get("website")) and isinstance(website, str) and website.startswith(("https://", "http://")):
         lines.append(f"官网：{website}")
@@ -137,7 +125,7 @@ def format_steam(data: dict, item: dict | None, region: str) -> str:
 
 def _labelled_lines(data: dict) -> list[str]:
     lines = []
-    platforms = _dict(data.get("platforms"))
+    platforms = as_dict(data.get("platforms"))
     named = [
         label for key, label in (("windows", "Windows"), ("mac", "macOS"), ("linux", "Linux")) if platforms.get(key)
     ]
@@ -152,36 +140,31 @@ def _labelled_lines(data: dict) -> list[str]:
         lines.append(f"功能（{len(categories)} 项{more}）：" + "、".join(categories[:_MAX_CATEGORIES]))
     if languages := _languages(data.get("supported_languages")):
         lines.append(languages)
-    if (score := _count(_dict(data.get("metacritic")).get("score"))) is not None:
+    if (score := as_count(as_dict(data.get("metacritic")).get("score"))) is not None:
         lines.append(f"媒体评分：Metacritic {score}")
     if rating := _rating(data):
         lines.append(rating)
-    descriptors = _dict(data.get("content_descriptors"))
-    ids = descriptors.get("ids")
-    ids = ids if isinstance(ids, list) else []
+    descriptors = as_dict(data.get("content_descriptors"))
+    ids = as_list(descriptors.get("ids"))
     notes = [_CONTENT_DESCRIPTORS[i] for i in ids if isinstance(i, int) and i in _CONTENT_DESCRIPTORS]
     if note := _clean(descriptors.get("notes"))[:_MAX_NOTE_CHARS]:
         notes.append(note)
     if notes:
         lines.append("内容说明：" + "；".join(notes))
-    fullgame = _dict(data.get("fullgame"))
+    fullgame = as_dict(data.get("fullgame"))
     base_id = str(fullgame.get("appid") or "")
     if re.fullmatch(r"\d{1,18}", base_id):
         base = _clean(fullgame.get("name")) or base_id
         lines.append(f"本体游戏：{base}（{_STORE}/app/{int(base_id)}/）")
-    dlc = data.get("dlc")
-    if isinstance(dlc, list) and dlc:
+    if dlc := as_list(data.get("dlc")):
         lines.append(f"DLC：{len(dlc)} 个")
-    demos = data.get("demos")
-    demos = demos if isinstance(demos, list) else []
-    demo_ids = [i for d in demos if isinstance(d, dict) and isinstance(i := d.get("appid"), int) and 0 < i < _MAX_COUNT]
-    if demo_ids:
-        lines.append(f"试玩版：{_STORE}/app/{demo_ids[0]}/")
+    if demo := next((i for d in as_list(data.get("demos")) if (i := as_count(as_dict(d).get("appid")))), None):
+        lines.append(f"试玩版：{_STORE}/app/{demo}/")
     return lines
 
 
 def _release(data: dict) -> list[str]:
-    release = _dict(data.get("release_date"))
+    release = as_dict(data.get("release_date"))
     date = _clean(release.get("date"))
     if release.get("coming_soon") is True:
         return [f"尚未发行（预计 {date}）" if date and date != "即将推出" else "尚未发行"]
@@ -193,10 +176,10 @@ def _price(data: dict, item: dict | None, region: str) -> list[str]:
     where = f"{region}，国区不出售" if region else "国区"
     if data.get("is_free") is True:
         return ["免费" + (f"（{where}）" if region else "")]
-    price = _dict(data.get("price_overview"))
+    price = as_dict(data.get("price_overview"))
     final = _clean(price.get("final_formatted"))
     if not final:
-        coming = _dict(data.get("release_date")).get("coming_soon") is True
+        coming = as_dict(data.get("release_date")).get("coming_soon") is True
         return [("尚未开售" if coming else "暂无售价") + (f"（{where}）" if region else "")]
     discount = price.get("discount_percent")
     initial = _clean(price.get("initial_formatted"))
@@ -209,39 +192,33 @@ def _price(data: dict, item: dict | None, region: str) -> list[str]:
 
 
 def _discount_end(item: dict | None) -> str:
-    option = _dict(_dict(item).get("best_purchase_option"))
-    discounts = option.get("active_discounts")
-    discounts = discounts if isinstance(discounts, list) else []
-    ends = [
-        stamp
-        for d in discounts
-        if isinstance(d, dict) and isinstance(stamp := d.get("discount_end_date"), int) and 0 < stamp < 10**11
-    ]
-    return cn_time(datetime.fromtimestamp(min(ends), UTC)) if ends else ""
+    discounts = as_list(as_dict(as_dict(item).get("best_purchase_option")).get("active_discounts"))
+    ends = [end for d in discounts if (end := epoch(as_dict(d).get("discount_end_date")))]
+    return cn_time(min(ends)) if ends else ""
 
 
 def _reviews(item: dict | None, data: dict) -> list[str]:
     """The review summary over all languages (off-topic review bombs excluded, as the store shows it); just the
     review count from appdetails when the browse API failed."""
-    reviews = _dict(_dict(item).get("reviews"))
-    filtered = _dict(reviews.get("summary_filtered"))
+    reviews = as_dict(as_dict(item).get("reviews"))
+    filtered = as_dict(reviews.get("summary_filtered"))
     if summary := _review_summary(filtered):
         facts = [f"用户评测 {summary}"]
-        unfiltered = _dict(reviews.get("summary_unfiltered"))
+        unfiltered = as_dict(reviews.get("summary_unfiltered"))
         if unfiltered.get("review_score") != filtered.get("review_score") and (full := _review_summary(unfiltered)):
             facts.append(f"计入话题外评测则为 {full}")
         return facts
-    if (total := _count(_dict(data.get("recommendations")).get("total"))) is not None:
+    if (total := as_count(as_dict(data.get("recommendations")).get("total"))) is not None:
         return [f"用户评测 共 {cn_count(total)} 篇"]
     return ["暂无用户评测"] if item is not None else []
 
 
 def _review_summary(summary: object) -> str:
-    summary = _dict(summary)
-    count = _count(summary.get("review_count"))
+    summary = as_dict(summary)
+    count = as_count(summary.get("review_count"))
     if not count:
         return ""
-    positive = _count(summary.get("percent_positive"))
+    positive = as_count(summary.get("percent_positive"))
     share = f"，{positive}% 好评" if positive is not None and positive <= 100 else ""
     # Score 0 means too few reviews for a verdict; its label then only repeats the count.
     score = summary.get("review_score")
@@ -279,16 +256,16 @@ def _rating(data: dict) -> str:
     age = int(age) if isinstance(age, str) and age.isdecimal() and len(age) <= 3 else age
     if isinstance(age, int) and not isinstance(age, bool) and 0 < age < 100:
         parts.append(f"Steam 要求年满 {age} 岁")
-    ratings = _dict(data.get("ratings"))
+    ratings = as_dict(data.get("ratings"))
     for key, label in _RATING_BOARDS:
-        rating = _clean(_dict(ratings.get(key)).get("rating"))[:20]
+        rating = _clean(as_dict(ratings.get(key)).get("rating"))[:20]
         if rating:
             parts.append(f"{label} {rating.upper()}" + ("+" if key == "cadpa" and rating.isdecimal() else ""))
     return "年龄分级：" + " · ".join(parts) if parts else ""
 
 
 def _requirements(raw: object) -> str:
-    minimum = _dict(raw).get("minimum")
+    minimum = as_dict(raw).get("minimum")
     if not isinstance(minimum, str):
         return ""
     lines = [line for line in _plain(minimum).splitlines() if line and not line.startswith(("最低配置", "Minimum"))]
@@ -303,25 +280,16 @@ def _plain(html: str) -> str:
 
 
 def _descriptions(raw: object) -> list[str]:
-    items = raw if isinstance(raw, list) else []
     # Untranslated categories come as message keys (``#category_...``).
-    found = (d for i in items if isinstance(i, dict) and (d := _clean(i.get("description"))) and not d.startswith("#"))
+    found = (d for i in as_list(raw) if (d := _clean(as_dict(i).get("description"))) and not d.startswith("#"))
     return list(dict.fromkeys(found))
 
 
 def _names(raw: object) -> str:
-    names = [n for i in raw if (n := _clean(i))] if isinstance(raw, list) else []
+    names = [n for i in as_list(raw) if (n := _clean(i))]
     more = f" 等 {len(names)} 家" if len(names) > _MAX_NAMES else ""
     return "、".join(names[:_MAX_NAMES]) + more
 
 
 def _clean(value: object) -> str:
     return " ".join(unescape(value).split()) if isinstance(value, str) else ""
-
-
-def _dict(value: object) -> dict:
-    return value if isinstance(value, dict) else {}
-
-
-def _count(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < _MAX_COUNT else None

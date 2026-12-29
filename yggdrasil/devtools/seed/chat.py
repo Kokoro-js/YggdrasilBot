@@ -6,10 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from yggdrasil.db.models import Message
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.models import Message
+from yggdrasil.core.db.session import get_session
 from yggdrasil.devtools.seed.data import MEDIA, MEMBERS, NOW, PERSONA, SELF, SUPERUSER, mface_segment
-from yggdrasil.ingest.normalize import normalize
+from yggdrasil.qq.normalize import normalize
 
 
 @dataclass(frozen=True)

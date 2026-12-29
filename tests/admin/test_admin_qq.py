@@ -5,9 +5,9 @@ import pytest
 from sqlalchemy import select
 
 from tests.admin.helpers import ADMIN
-from yggdrasil.crypto import decrypt
-from yggdrasil.db.models import ConfigAudit, SettingsDoc
-from yggdrasil.db.session import get_session
+from yggdrasil.core.crypto import decrypt
+from yggdrasil.core.db.models import ConfigAudit, SettingsDoc
+from yggdrasil.core.db.session import get_session
 from yggdrasil.qq.milky_link import KEY
 
 TOKEN = "milky-secret-token"

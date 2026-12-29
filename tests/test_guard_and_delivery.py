@@ -1,11 +1,11 @@
 import math
 from types import SimpleNamespace
 
-from yggdrasil.delivery.forward import build_nodes, split_text, strip_markdown
-from yggdrasil.moderation.guard import decide_action, parse_verdict, score_from_logprobs
+from yggdrasil.core.schema import BotReply, Section, SourceRef
+from yggdrasil.core.settings import InteractionSettings, ModerationCategoryRule, ModerationSettings
+from yggdrasil.domain.delivery.forward import build_nodes, split_text, strip_markdown
+from yggdrasil.domain.moderation.guard import decide_action, parse_verdict, score_from_logprobs
 from yggdrasil.qq.model import Node
-from yggdrasil.schema import BotReply, Section, SourceRef
-from yggdrasil.settings import InteractionSettings, ModerationCategoryRule, ModerationSettings
 
 
 def tok(token: str, alts: dict[str, float]) -> SimpleNamespace:
@@ -88,7 +88,7 @@ def _kinds(nodes: list[Node]) -> list[str]:
     return out
 
 
-def test_each_sections_pictures_follow_it_then_attached_sources_metadata():
+def test_each_sections_pictures_follow_it_then_sources_metadata():
     reply = BotReply(
         mode="forward",
         title="t",
@@ -96,10 +96,8 @@ def test_each_sections_pictures_follow_it_then_attached_sources_metadata():
         sources=[SourceRef(label="src", url="https://e.x")],
     )
     images = {"img#1": (b"\x89PNG1", "流程"), "img#3": (b"\x89PNG3", "对比"), "img#9": (b"\x89PNG9", "截图")}
-    nodes = build_nodes(
-        reply, "meta", InteractionSettings(), self_id=1, nickname="b", images=images, attached=[(b"\x89PNG", "任务")]
-    )
-    assert _kinds(nodes) == ["一", "图:对比", "图:流程", "二", "图:截图", "图:任务", "sources", "meta"]
+    nodes = build_nodes(reply, "meta", InteractionSettings(), self_id=1, nickname="b", images=images)
+    assert _kinds(nodes) == ["一", "图:对比", "图:流程", "二", "图:截图", "sources", "meta"]
 
 
 def test_pictures_that_failed_to_resolve_are_left_out():

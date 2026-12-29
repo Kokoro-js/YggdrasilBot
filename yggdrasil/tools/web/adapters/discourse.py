@@ -2,11 +2,12 @@
 
 import asyncio
 import re
-from typing import Any, TypeIs
+from typing import Any
 
 import httpx
 
-from yggdrasil.tools.web.adapters.common import capped_json, cn_count, cn_datetime, fragment_text
+from yggdrasil.tools.shapes import as_count, as_dict, as_list, as_text, cn_count, cn_datetime
+from yggdrasil.tools.web.adapters.common import capped_json, fragment_text
 from yggdrasil.tools.web.model import MB, AdapterResult, Extracted
 
 # /t/<slug>/<id>, /t/<slug>/<id>/<post number>, /t/<id> and /t/<id>/<post number>: Discourse never makes an
@@ -42,8 +43,7 @@ async def topic(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     title, posts = data.get("title"), _dc_posts(data)
     if not isinstance(title, str) or not title.strip() or not posts:
         return None
-    stream_raw = data["post_stream"].get("stream")
-    stream = [i for i in stream_raw if _dc_int(i)] if isinstance(stream_raw, list) else []
+    stream = [i for i in as_list(data["post_stream"].get("stream")) if as_count(i) is not None]
     window, skipped = _dc_window(stream, posts, target)
     loaded = {p["id"]: p for p in posts}
     if missing := [i for i in window if i not in loaded]:
@@ -94,11 +94,13 @@ async def _dc_json(client: httpx.AsyncClient, url: httpx.URL, params: httpx.Quer
 
 def _dc_posts(data: object) -> list[dict]:
     """The well-formed posts of a topic or posts answer."""
-    stream = data.get("post_stream") if isinstance(data, dict) else None
-    posts = stream.get("posts") if isinstance(stream, dict) else None
-    if not isinstance(posts, list):
-        return []
-    return [p for p in posts if isinstance(p, dict) and _dc_int(p.get("id")) and _dc_int(p.get("post_number"))]
+    return [
+        post
+        for post in as_list(as_dict(as_dict(data).get("post_stream")).get("posts"))
+        if isinstance(post, dict)
+        and as_count(post.get("id")) is not None
+        and as_count(post.get("post_number")) is not None
+    ]
 
 
 def format_discourse(
@@ -114,15 +116,15 @@ def format_discourse(
     """Title, facts, tags and state, what is shown of the topic, then the posts in order (``skipped`` posts left out
     after the first, ``hidden`` ones after the last, ``failed`` ones that did not load); ``origin``
     (``https://host``) completes the forum's links to its own pages."""
-    facts = [f"{topic['posts_count']} 帖"] if _dc_int(topic.get("posts_count")) else []
+    facts = [f"{count} 帖"] if (count := as_count(topic.get("posts_count"))) is not None else []
     for label, key in (("浏览", "views"), ("赞", "like_count"), ("参与者", "participant_count")):
-        if _dc_int(value := topic.get(key)):
+        if (value := as_count(topic.get(key))) is not None:
             facts.append(f"{label} {cn_count(value)}" + (" 人" if key == "participant_count" else ""))
     facts.append(f"创建于 {cn_datetime(topic.get('created_at'))}")
     if last := topic.get("last_posted_at"):
         facts.append(f"最后回复 {cn_datetime(last)}")
     lines = [str(topic.get("title") or "").strip(), " · ".join(facts)]
-    if tags := [name for t in _dc_list(topic.get("tags")) if (name := _dc_tag(t))]:
+    if tags := [name for t in as_list(topic.get("tags")) if (name := _dc_tag(t))]:
         lines.append("标签：" + "、".join(tags))
     if topic.get("closed") is True:
         lines.append("（主题已关闭，不能再回复）")
@@ -156,7 +158,7 @@ def _dc_head(post: dict, target: int | None) -> str:
     name = raw.strip() if isinstance(raw := post.get("name"), str) else ""
     who = f"{username}（{name}）" if name and name.casefold() != username.casefold() else username
     head = [f"#{post['post_number']} {who}", cn_datetime(post.get("created_at"))]
-    if _dc_int(reply := post.get("reply_to_post_number")):
+    if (reply := as_count(post.get("reply_to_post_number"))) is not None:
         head.append(f"回复 #{reply}")
     if likes := _dc_likes(post):
         head.append(f"{likes} 赞")
@@ -169,9 +171,9 @@ def _dc_head(post: dict, target: int | None) -> str:
 
 def _dc_accepted(topic: dict, posts: list[dict]) -> list[str]:
     """A line naming the accepted answer of the solved plugin, with its excerpt when it is not among ``posts``."""
-    accepted = raw if isinstance(raw := topic.get("accepted_answer"), dict) else {}
-    number = accepted.get("post_number")
-    if not _dc_int(number):
+    accepted = as_dict(topic.get("accepted_answer"))
+    number = as_count(accepted.get("post_number"))
+    if number is None:
         number = next((p["post_number"] for p in posts if p.get("accepted_answer") is True), None)
     if number is None:
         return ["（已解决，但被采纳的解答不在下面显示的帖子里）"] if topic.get("has_accepted_answer") is True else []
@@ -183,21 +185,12 @@ def _dc_accepted(topic: dict, posts: list[dict]) -> list[str]:
 
 
 def _dc_likes(post: dict) -> int:
-    for action in _dc_list(post.get("actions_summary")):
-        if isinstance(action, dict) and action.get("id") == _DC_LIKE_ACTION and _dc_int(count := action.get("count")):
+    for action in map(as_dict, as_list(post.get("actions_summary"))):
+        if action.get("id") == _DC_LIKE_ACTION and (count := as_count(action.get("count"))) is not None:
             return count
-    return count if _dc_int(count := post.get("like_count")) else 0
+    return as_count(post.get("like_count")) or 0
 
 
 def _dc_tag(tag: object) -> str:
     """A tag's name: newer forums send objects, older ones strings."""
-    name = tag.get("name") if isinstance(tag, dict) else tag
-    return name.strip() if isinstance(name, str) else ""
-
-
-def _dc_list(value: object) -> list:
-    return value if isinstance(value, list) else []
-
-
-def _dc_int(value: object) -> TypeIs[int]:
-    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < 10**12
+    return as_text(tag.get("name") if isinstance(tag, dict) else tag).strip()

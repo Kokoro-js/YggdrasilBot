@@ -6,8 +6,9 @@ import pytest
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.web import Extracted, paginate
 from yggdrasil.tools.web.adapters import reddit
+from yggdrasil.tools.web.model import Extracted
+from yggdrasil.tools.web.page import paginate
 
 POSTS_API = "https://arctic-shift.photon-reddit.com/api/posts/ids"
 TREE_API = "https://arctic-shift.photon-reddit.com/api/comments/tree"

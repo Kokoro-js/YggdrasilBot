@@ -9,9 +9,9 @@ import pytest
 
 from tests.admin.helpers import ADMIN
 from tests.support.groups import fresh_group
-from yggdrasil import runtime
-from yggdrasil.db.models import Ban
-from yggdrasil.db.session import get_session
+from yggdrasil.core import runtime
+from yggdrasil.core.db.models import Ban
+from yggdrasil.core.db.session import get_session
 
 pytestmark = pytest.mark.db
 

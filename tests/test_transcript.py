@@ -16,7 +16,6 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.usage import UsageLimits
 
 from tests.support.agent import run_ctx
 from tests.support.files import png
@@ -24,20 +23,20 @@ from tests.support.models import streaming_model
 from tests.support.qq import FakeQQ
 from tests.support.routes import Routes
 from tests.support.run import Script
-from yggdrasil.agent.tools import base as tool_base
-from yggdrasil.agent.tools import images as image_tools
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.media import keep_context_images, model_image
+from yggdrasil.domain.moderation import image as image_moderation
+from yggdrasil.domain.transcript import store
+from yggdrasil.domain.transcript.capture import TranscriptRecorder, entries, take_side_calls
+from yggdrasil.domain.transcript.notes import Blob, TraceNotes, blob_id
+from yggdrasil.domain.transcript.schema import Entry, ImagePart, QQContextDisplay, QQMessage
+from yggdrasil.domain.transcript.schema import ToolCallPart as TcPart
 from yggdrasil.llm.errors import note_fallback
 from yggdrasil.llm.registry import ResolvedModel
 from yggdrasil.llm.streaming import drain_events
-from yggdrasil.media import keep_context_images, model_image
-from yggdrasil.moderation import image as image_moderation
 from yggdrasil.qq.model import QQError
-from yggdrasil.settings import Settings
-from yggdrasil.transcript import store
-from yggdrasil.transcript.capture import TranscriptRecorder, entries, take_side_calls
-from yggdrasil.transcript.notes import Blob, TraceNotes, blob_id
-from yggdrasil.transcript.schema import Entry, ImagePart, QQContextDisplay, QQMessage
-from yggdrasil.transcript.schema import ToolCallPart as TcPart
+from yggdrasil.runs.agent.tools import base as tool_base
+from yggdrasil.runs.agent.tools import images as image_tools
 
 PNG = b"\x89PNG\r\n\x1a\n-fake-image"
 
@@ -305,7 +304,7 @@ def _vision_route(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
         return ModelResponse(parts=[TextPart(answer)])
 
     def route(task: str, **_: Any) -> ResolvedModel:
-        return ResolvedModel(task, streaming_model(respond), {"temperature": 0.0}, UsageLimits(), "test/eyes")
+        return ResolvedModel(task, streaming_model(respond), {"temperature": 0.0}, {}, "test/eyes")
 
     monkeypatch.setattr(tool_base, "chat_model", route)
     monkeypatch.setattr(image_moderation, "chat_model", route)

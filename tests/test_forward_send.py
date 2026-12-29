@@ -9,13 +9,13 @@ import pytest
 
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil.delivery import forward, send
-from yggdrasil.ingest.writer import IncomingMessage
+from yggdrasil.core.schema import BotReply, Section, SourceRef
+from yggdrasil.core.settings import InteractionSettings
+from yggdrasil.domain.chat.writer import IncomingMessage
+from yggdrasil.domain.delivery import forward, send
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.model import Dropped, ForwardNode, Message, Node, QQError, Sender, Sent, Unconfirmed
 from yggdrasil.qq.segments import Segment
-from yggdrasil.schema import BotReply, Section, SourceRef
-from yggdrasil.settings import InteractionSettings
 
 pytestmark = pytest.mark.usefixtures("kept_pictures")
 
@@ -106,8 +106,6 @@ async def _send(
         reply=reply,
         meta_text="⚙ 元数据",
         cfg=cfg or InteractionSettings(),
-        self_id=SELF,
-        nickname="Yggdrasil",
         **pictures,
     )
 
@@ -184,7 +182,7 @@ async def test_a_forward_qq_drops_gets_a_notice_not_a_text_copy(recorded: list[I
 async def test_a_text_reply_qq_drops_gets_a_notice(recorded: list[IncomingMessage]):
     qq = _qq(history=[], text_errors=[DROPPED])
     with pytest.raises(send.MessageDropped):
-        await send.send_text(qq, group_id=GROUP, user_id=20001, reply_to=None, text="答案", self_id=SELF, nickname="Y")
+        await send.send_text(qq, group_id=GROUP, user_id=20001, reply_to=None, text="答案")
     assert [m[0]["data"]["text"] for m in _texts(qq)] == ["答案", send.DROPPED_NOTICE]
     assert [m.qq_message_id for m in recorded] == [TEXT_ID]
 

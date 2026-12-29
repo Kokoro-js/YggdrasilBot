@@ -17,16 +17,17 @@ from tests.support.agent import run_ctx
 from tests.support.files import color_of, colors, png
 from tests.support.qq import FakeQQ
 from tests.support.routes import Routes
-from yggdrasil import media, runtime
-from yggdrasil.agent.deps import Deps, Handle
-from yggdrasil.agent.tools import images
-from yggdrasil.delivery import send
-from yggdrasil.ingest.writer import IncomingMessage
+from yggdrasil.core import runtime
+from yggdrasil.core.schema import BotReply, Section
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain import media
+from yggdrasil.domain.chat.writer import IncomingMessage
+from yggdrasil.domain.delivery import send
+from yggdrasil.domain.moderation.image import ImageVerdict
 from yggdrasil.llm import registry
-from yggdrasil.moderation.image import ImageVerdict
 from yggdrasil.qq.model import Message, QQError, Sender, Unconfirmed
-from yggdrasil.schema import BotReply, Section
-from yggdrasil.settings import Settings
+from yggdrasil.runs.agent.deps import Deps, Handle
+from yggdrasil.runs.agent.tools import images
 
 pytestmark = pytest.mark.usefixtures("kept_pictures")
 
@@ -156,7 +157,7 @@ async def test_a_run_draws_only_so_many_pictures(upstream: Routes):
 async def test_a_drawn_picture_is_moderated_once_when_it_is_made(upstream: Routes, monkeypatch: pytest.MonkeyPatch):
     checked: list[bytes] = []
 
-    async def safe(blob: bytes) -> ImageVerdict:
+    async def safe(blob: bytes, *_: Any) -> ImageVerdict:
         checked.append(blob)
         return ImageVerdict(True, "", "vision-model", 10, 2)
 
@@ -168,7 +169,7 @@ async def test_a_drawn_picture_is_moderated_once_when_it_is_made(upstream: Route
 
 
 async def test_an_unsafe_picture_is_no_handle(upstream: Routes, monkeypatch: pytest.MonkeyPatch):
-    async def unsafe(_blob: bytes) -> ImageVerdict:
+    async def unsafe(*_: Any) -> ImageVerdict:
         return ImageVerdict(False, "gore", "vision-model", 10, 2)
 
     monkeypatch.setattr(images, "check_image", unsafe)
@@ -179,9 +180,7 @@ async def test_an_unsafe_picture_is_no_handle(upstream: Routes, monkeypatch: pyt
 
 
 async def _send(qq: FakeQQ, picture: bytes, text: str = "") -> int | None:
-    return await send.send_image(
-        qq, group_id=GROUP, user_id=20001, reply_to=TRIGGER, images=[picture], text=text, self_id=10000, nickname=""
-    )
+    return await send.send_image(qq, group_id=GROUP, user_id=20001, reply_to=TRIGGER, images=[picture], text=text)
 
 
 async def test_a_picture_is_sent_replying_to_the_trigger_and_kept(recorded: list[IncomingMessage]):
@@ -382,7 +381,7 @@ async def test_both_image_tiers_send_animation_intact(snapshot, monkeypatch, gen
     upstream.install(monkeypatch)
     checked = []
 
-    async def safe(blob):
+    async def safe(blob: bytes, *_: Any) -> ImageVerdict:
         checked.append(blob)
         return ImageVerdict(True)
 
@@ -455,7 +454,7 @@ async def test_gif_reference_edit_uses_native_frame_options(snapshot):
 
 
 async def test_tool_tells_chat_model_which_tiers_are_configured(upstream):
-    from yggdrasil.agent.tools import tools_for
+    from yggdrasil.runs.agent.tools import tools_for
 
     definition = await tools_for(["generate_image"])[0].prepare_tool_def(_ctx(_qq()))
     assert definition is not None

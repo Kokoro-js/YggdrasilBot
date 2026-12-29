@@ -12,8 +12,9 @@ import pytest
 
 from tests.support.routes import Routes
 from yggdrasil.tools.ssrf import GuardedResponse
-from yggdrasil.tools.web import Extracted, fetch
+from yggdrasil.tools.web import fetch
 from yggdrasil.tools.web.adapters import xiaohongshu
+from yggdrasil.tools.web.model import Extracted
 
 
 def _skip_dns(monkeypatch: pytest.MonkeyPatch) -> None:

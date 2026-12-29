@@ -1,14 +1,14 @@
 """Polymarket: an event's markets and their odds from the Gamma API."""
 
-import json
 import math
 import re
 from datetime import UTC, datetime
 
 import httpx
 
-from yggdrasil.tools.web.adapters.common import cn_datetime, cn_time, optional_json
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.tools.shapes import as_list, cn_datetime, cn_time
+from yggdrasil.tools.web.adapters.common import API_HEADERS, optional_json, parse_json
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 _GAMMA = "https://gamma-api.polymarket.com"
 # An optional locale prefix (``/zh``, ``/pt-BR``), then an event (optionally naming one of its markets) or a market.
@@ -22,10 +22,9 @@ async def event(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     if match is None:
         return None
     event_slug, market_slug, market_only = match.groups()
-    headers = {"User-Agent": API_USER_AGENT}
     if market_only is not None:
         markets = await optional_json(
-            client.get(f"{_GAMMA}/markets", params={"slug": market_only}, headers=headers), "polymarket markets api"
+            client.get(f"{_GAMMA}/markets", params={"slug": market_only}, headers=API_HEADERS), "polymarket markets api"
         )
         market = markets[0] if isinstance(markets, list) and markets and isinstance(markets[0], dict) else None
         events = market.get("events") if market is not None else None
@@ -34,7 +33,7 @@ async def event(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
             return None
         event_slug, market_slug = parent["slug"], market_only
     found = await optional_json(
-        client.get(f"{_GAMMA}/events", params={"slug": event_slug}, headers=headers), "polymarket events api"
+        client.get(f"{_GAMMA}/events", params={"slug": event_slug}, headers=API_HEADERS), "polymarket events api"
     )
     if not isinstance(found, list) or not found or not isinstance(found[0], dict):
         return None
@@ -60,8 +59,8 @@ def format_polymarket(data: dict, market_slug: str | None, now: datetime) -> str
         facts.append(f"总交易量 {_usd(volume)}")
     if (liquidity := _num(data.get("liquidity"))) is not None:
         facts.append(f"流动性 {_usd(liquidity)}")
-    if end := _when(data.get("endDate")):
-        facts.append(f"截止 {end}")
+    if end := data.get("endDate"):
+        facts.append(f"截止 {cn_datetime(end)}")
     facts.append("已结束" if data.get("closed") is True else "交易中")
     lines.append(" · ".join(facts))
     note = f"价格即市场交易隐含的概率，读取于 {cn_time(now)}。"
@@ -130,8 +129,8 @@ def _market_detail(market: dict, compact: bool = False, listed: bool = False) ->
         volume = _num(market.get("volume"))
     if volume is not None:
         parts.append(f"交易量 {_usd(volume)}")
-    if not listed and not closed and (end := _when(market.get("endDate"))):
-        parts.append(f"截止 {end}")
+    if not listed and not closed and (end := market.get("endDate")):
+        parts.append(f"截止 {cn_datetime(end)}")
     return " · ".join(parts)
 
 
@@ -149,12 +148,7 @@ def _prices(market: dict) -> list[float | None]:
 
 def _json_list(value: object) -> list:
     """A list the API sends either as is or encoded as a JSON string (``outcomes``, ``outcomePrices``)."""
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (ValueError, RecursionError):
-            return []
-    return value if isinstance(value, list) else []
+    return as_list(parse_json(value) if isinstance(value, str) else value)
 
 
 def _num(value: object) -> float | None:
@@ -183,12 +177,3 @@ def _pct(price: float) -> str:
 
 def _usd(value: float) -> str:
     return f"${value:,.0f}"
-
-
-def _when(stamp: object) -> str | None:
-    if not isinstance(stamp, str) or not stamp:
-        return None
-    try:
-        return cn_datetime(stamp)
-    except (ValueError, OverflowError):
-        return None

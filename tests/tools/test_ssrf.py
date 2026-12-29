@@ -11,8 +11,8 @@ import pytest
 from curl_cffi import CurlOpt
 
 from tests.support.routes import Routes
+from yggdrasil.core.errors import ToolError
 from yggdrasil.tools import ssrf
-from yggdrasil.tools.errors import ToolError
 
 
 @pytest.fixture

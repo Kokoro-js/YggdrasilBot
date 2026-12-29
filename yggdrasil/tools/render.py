@@ -8,7 +8,7 @@ from typing import Literal
 
 import httpx
 
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.errors import ToolError
 
 # ``card``: HTML from one of the bot's own templates, with its <style> and pictures as data: URIs.
 Kind = Literal["markdown", "mermaid", "html", "card"]
@@ -26,7 +26,6 @@ async def render(
     max_images: int,
     max_source_chars: int = MAX_SOURCE_CHARS,
     timeout_s: float = TIMEOUT_S,
-    client: httpx.AsyncClient | None = None,
 ) -> tuple[list[bytes], list[str]]:
     """Render ``source`` into 1..max_images PNGs (reading order) plus the service's warnings.
 
@@ -41,11 +40,8 @@ async def render(
     body = {"kind": kind, "source": source, "max_images": max_images}
     url = base_url.rstrip("/") + "/render"
     try:
-        if client is None:
-            async with httpx.AsyncClient(timeout=timeout_s) as own:
-                resp = await own.post(url, json=body)
-        else:
-            resp = await client.post(url, json=body, timeout=timeout_s)
+        async with httpx.AsyncClient(timeout=timeout_s) as client:
+            resp = await client.post(url, json=body)
     except httpx.HTTPError as e:
         raise ToolError(_UNAVAILABLE) from e
     if resp.status_code in (422, 503):

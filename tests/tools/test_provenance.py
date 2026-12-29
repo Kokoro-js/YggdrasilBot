@@ -10,11 +10,12 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
 from tests.support.qq import FakeQQ
-from yggdrasil.agent.deps import Deps, Handles
-from yggdrasil.agent.tools import attachments
-from yggdrasil.config import APP_CONFIG
-from yggdrasil.runtime import ProviderInfo, Snapshot, ToolSecretInfo
-from yggdrasil.settings import Settings
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.runtime import ProviderInfo, Snapshot, ToolSecretInfo
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.transcript.notes import TraceNotes
+from yggdrasil.runs.agent.deps import Deps, Handles
+from yggdrasil.runs.agent.tools import attachments
 from yggdrasil.tools.provenance import (
     ProvenanceError,
     check_content_provenance,
@@ -22,7 +23,6 @@ from yggdrasil.tools.provenance import (
     format_provenance_report,
     resolve_provenance_endpoint,
 )
-from yggdrasil.transcript.notes import TraceNotes
 
 FAKE_PNG = b"\x89PNG\r\n\x1a\n-raw-original-bytes-with-c2pa"
 

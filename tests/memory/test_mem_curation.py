@@ -16,12 +16,20 @@ from sqlalchemy import select
 from tests.support.agent import run_ctx
 from tests.support.db import insert_message, topic, unit_vector
 from tests.support.groups import fresh_group
-from tests.support.models import prompt_of, streaming_model
-from yggdrasil.agent.tools import history
-from yggdrasil.db.models import DailyDigest, MemoryVector, Topic, TopicMessage, UserAlias, UserProfile, UserProfileFact
-from yggdrasil.db.session import get_session
-from yggdrasil.memory import curation, digest, llm, profiles, search
-from yggdrasil.memory.common import LOCAL_TZ, fact_weight, local, topic_weight
+from tests.support.models import override_models, prompt_of, streaming_model
+from yggdrasil.core.db.models import (
+    DailyDigest,
+    MemoryVector,
+    Topic,
+    TopicMessage,
+    UserAlias,
+    UserProfile,
+    UserProfileFact,
+)
+from yggdrasil.core.db.session import get_session
+from yggdrasil.domain.memory import curation, digest, profiles, search
+from yggdrasil.domain.memory.common import LOCAL_TZ, fact_weight, local, topic_weight
+from yggdrasil.runs.agent.tools import history
 
 pytestmark = pytest.mark.db
 
@@ -162,7 +170,7 @@ async def test_topic_curation_scores_closed_topics_in_capped_runs_and_archives_l
     # Reviewed before (e.g. restored by an admin): never rated or archived again.
     reviewed = await _topic("评过分的", importance=1, weight=1.5, scored_at=datetime.now(UTC))
     seen: list[list[int]] = []
-    with llm.override_models(memory_topic=_topic_scorer({"新版本发布": 5, "斗图": 1, "旧闻": 3, "评过分的": 1}, seen)):
+    with override_models(memory_topic=_topic_scorer({"新版本发布": 5, "斗图": 1, "旧闻": 3, "评过分的": 1}, seen)):
         first = await curation.curate_group(GROUP)
         second = await curation.curate_group(GROUP)
         third = await curation.curate_group(GROUP)
@@ -200,7 +208,7 @@ async def test_topics_an_answer_rates_nothing_of_or_leaves_out_stay_unrated_for_
         lambda shown: {"scores": [{"id": shown["新版本发布"], "importance": 5}]},  # leaves two out
         lambda shown: {"scores": [{"id": i, "importance": 4} for i in shown.values()]},
     )
-    with llm.override_models(memory_topic=model):
+    with override_models(memory_topic=model):
         empty = await curation.curate_group(GROUP)
         made_up = await curation.curate_group(GROUP)
         after_failures = await _topics()
@@ -237,7 +245,7 @@ async def test_topics_the_model_refuses_to_rate_do_not_hold_up_older_ones(
             raise ContentFilterError("Content filter triggered. Finish reason: 'refusal'")
         return _answer(info, {"scores": [{"id": i, "importance": 4} for i in shown.values()]})
 
-    with llm.override_models(memory_topic=streaming_model(respond)):
+    with override_models(memory_topic=streaming_model(respond)):
         stats = await curation.curate_group(GROUP)
     assert (stats["failed"], stats["topics_scored"]) == (1, 1)
     rows = await _topics()
@@ -286,7 +294,7 @@ async def test_fact_curation_merges_duplicates_archives_low_ones_and_caps_by_dec
         [("是后端工程师", ["做后端开发", "喜欢猫", "不存在的事实"])],
         prompts,
     )
-    with llm.override_models(memory_profile=model):
+    with override_models(memory_profile=model):
         stats = await curation.curate_group(GROUP)
         again = await curation.curate_group(GROUP)
 
@@ -343,7 +351,7 @@ async def test_facts_an_answer_rates_nothing_of_or_leaves_out_stay_unrated_and_u
         },
         lambda shown: {"scores": [{"id": shown["用 Neovim 写代码"], "importance": 3}]},
     )
-    with llm.override_models(memory_profile=model):
+    with override_models(memory_profile=model):
         empty = await curation.curate_group(GROUP)
         made_up = await curation.curate_group(GROUP)
         after_failures = await _facts()
@@ -436,7 +444,7 @@ async def test_profile_update_sees_only_active_facts_and_stores_rated_new_ones(g
             },
         )
 
-    with llm.override_models(memory_profile=streaming_model(respond)):
+    with override_models(memory_profile=streaming_model(respond)):
         assert await profiles.update_user(GROUP, USER)
 
     shown = prompts[0].split("<profile>", 1)[1]
@@ -519,7 +527,7 @@ async def test_a_digest_covers_the_days_topics_but_not_archived_ones(group_setti
             },
         )
 
-    with llm.override_models(memory_digest=streaming_model(respond)):
+    with override_models(memory_digest=streaming_model(respond)):
         digest_id = await digest.build_digest(GROUP, day)
 
     assert digest_id is not None

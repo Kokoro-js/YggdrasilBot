@@ -61,9 +61,9 @@ The worker turns the raw message stream into memory the agent can search:
 - **Hybrid search**: BM25 with the jieba tokenizer (ParadeDB `pg_search`) plus pgvector embeddings, fused with RRF, over messages, topics, glossary and digests.
 - **Stickers**: custom stickers seen in chat are saved on first sight (QQ image links expire quickly), counted per group, and described, tagged and moderation-flagged by a vision model (`sticker` route). Flagged stickers stay enabled unless `moderation.disable_unsafe_stickers` is on, but the bot never sends them on its own.
 - **Sticker drops** (`sticker_drop`, off by default): every five minutes, once enough members' messages came in since the last decision, a decision model (`sticker_pick` route: `typesafe/jev-1.14` or another model on OpenRouter's Decisions API, or `gemini-decision-1` on Google's own, picked by the provider's base URL) judges whether the live chat invites a sticker and picks one from the collected stickers whose tags are nearest to the last messages (embedding similarity; a sticker the bot sent in the past week rarely comes up again). Without an embedding route the candidates are a weighted sample instead (log-compressed use counts, so rare ones get picked too; recent picks weigh less). A daily cap, a minimum gap, an activity window, a fit threshold and a final dice roll (skipped when the fit is above `sure_fit`) keep it occasional.
-- **Picture search** (`image_embedding` route, a multimodal embedding model such as `wemm-embedding-2b`): every photo and sticker members send gets a vector, so `search_images` and the console's 图片 page find them by what they show, or by a similar picture ("who posted this before?"). The vectors and who sent what are kept; the pictures themselves are a size-capped cache of shrunk copies (`gallery.cache_max_mb`, 1 GB by default, the longest unseen go first). A picture that left the cache is only reachable through QQ, which deletes it about 30 days after it was sent. `python -m yggdrasil.cli images-backfill` indexes what is already in the message history.
+- **Picture search** (`image_embedding` route, a multimodal embedding model such as `wemm-embedding-2b`): every photo and sticker members send gets a vector, so `search_images` and the console's 图片 page find them by what they show, or by a similar picture ("who posted this before?"). The vectors and who sent what are kept; the pictures themselves are a size-capped cache of shrunk copies (`gallery.cache_max_mb`, 1 GB by default, the longest unseen go first). A picture that left the cache is only reachable through QQ, which deletes it about 30 days after it was sent. `python -m yggdrasil.app.cli images-backfill` indexes what is already in the message history.
 - **Privacy**: members can say `不要记我` / `记得我` / `忘记我` (with an @mention) to opt out, opt back in, or delete what was stored about them.
-- **X cards**: `xgg <X post link>` (or `xgg` as a reply to a message with one) sends the post as a picture of a card: its text in Chinese with the original below, pictures, the posts it answers and the one it quotes; GIFs follow as moving pictures. The `translate` route's model translates and refuses what the bot does not discuss; a post it or the provider's safeguard refuses shows only the reason. Quoting the card in a chat or tldr request gives the bot its full text.
+- **Link cards**: `xgg <link>` (or `xgg` as a reply to a message with one) sends a post as a picture of a card: X, Weibo, Xiaohongshu, Bilibili videos, Reddit and YouTube. The card has the text in Chinese with the original below, the pictures or the video's cover, the counts, and on X the posts it answers and the one it quotes; GIFs follow as moving pictures. The `translate` route's model translates and refuses what the bot does not discuss; a post it or the provider's safeguard refuses shows only the reason. Chinese posts from Weibo, Xiaohongshu and Bilibili need no translation and are sent without a model. Quoting the card in a chat or tldr request gives the bot its full text.
 - **Starting over**: `/clear` (with an @mention) keeps the group's earlier chat out of later requests; words after it are answered right away. A reply to a request the model provider refused, or to the bot's notice about it, is answered without that chat too. Searching the history still finds everything.
 
 ### Doing real work: sandbox workspaces
@@ -72,9 +72,8 @@ With the optional sandbox, the chat model gets persistent Linux workspaces, one 
 gVisor pod, claimed from a warm pool.
 
 - `sh` runs shell scripts; `py` is a persistent IPython kernel with a scriptable headless Chromium.
-- `background` runs long commands, and `delegate` hands a small multi-step task to an inner coding agent, which works quickly: the bot rewrites the request into a narrow task, and at the time limit (10 minutes by default) the agent is told to stop and summarize what it finished. `delegate` can be switched off on its own (`tools.sandbox_delegate`). Both report back to the group when they finish.
-- Agents inside a workspace reach models through the bot's LLM relay, with a short-lived per-job token and budget instead of a provider key.
-- Code in a workspace can call the chat model's own tools and fetch chat images and files by reference over the same relay port (`tool(...)` / `media(...)` in `py`, `ygg tool` / `ygg media` in shell scripts and background jobs), so one script can batch dozens of searches or page reads. Tokens are per chat run or job, with their own call limit (30 per run, 120 per job by default).
+- `background` runs long commands and reports back to the group when they finish.
+- Code in a workspace can call the chat model's own tools and fetch chat images and files by reference (`tool(...)` / `media(...)` in `py`, `ygg tool` / `ygg media` in shell scripts and background jobs), so one script can batch dozens of searches or page reads. Tokens are per chat run or job, with their own call limit (30 per run, 120 per job by default).
 - That code can also fetch the group's stored chat as a CSV (`media("chat?days=7&user=123")`: a time range, the last 30 days by default, and optionally certain members; recalled messages and members who asked not to be recorded are left out), so questions like "what does everyone keep saying" or "draw a word cloud" are answered by counting instead of from a few search results. It needs `search_history` among the group's tools.
 - Services started in a workspace can be published on a public link, on a domain reserved for untrusted content.
 
@@ -175,7 +174,7 @@ sequenceDiagram
 | Group memory | `search_history`, `get_messages_around`, `recent_chat`, `search_images`, `lookup_glossary`, `get_profile` |
 | Pictures (in chat the skill `draw`, loaded on demand) | `render_markdown`, `render_mermaid`, `render_html`, `generate_image` |
 | Workspaces | `open_workspace`, `sh`, `py`, `sandbox_put`, `reset_workspace` |
-| Background jobs | `background`, `delegate`, `jobs`, `cancel_job` |
+| Background jobs | `background`, `jobs`, `cancel_job` |
 | Actions (in every run) | `recall_message` (only when the speaker may have that message recalled), `record_feedback` (where `tools.feedback` is on) |
 | QQ group (skill `qq`, loaded on demand where `tools.skills` has it) | `member_info`, `group_info` (name, size, announcements, essence messages), `get_avatar`, `group_files`, `upload_file` (workspace file to the group files), `nudge` (pokes the requester), `bot_status` (the bot itself: version, pod, uptime, QQ connection, models, the group's last 24 hours, database and Redis) |
 | Memory (skill `memory`, same) | `list_topics`, `edit_topic`, `set_topic_status` (end, archive, restore), `save_term`, `delete_term`, `list_facts`, `save_fact`, `set_fact_status`, `edit_profile`, `clear_profile`, `set_recording`. A member changes only their own profile; topics, the glossary and other profiles take a superuser |
@@ -219,8 +218,8 @@ uv run alembic upgrade head
 
 # 4. Run the bot, the worker and the scheduler
 uv run python -m yggdrasil
-uv run taskiq worker yggdrasil.worker.broker:broker yggdrasil.worker.tasks
-uv run taskiq scheduler yggdrasil.worker.broker:scheduler yggdrasil.worker.tasks
+uv run taskiq worker yggdrasil.app.worker.broker:broker yggdrasil.app.worker.tasks
+uv run taskiq scheduler yggdrasil.app.worker.broker:scheduler yggdrasil.app.worker.tasks
 ```
 
 **Yogurt (Milky).** Install it with `npm install -g @acidify/yogurt` and run `yogurt` once in an empty directory;
@@ -272,7 +271,7 @@ docker run -d --name ygg-browser -p 8680:8080 --tmpfs /tmp --shm-size 1g ygg-bro
 # then set YGG_RENDER_URL=http://127.0.0.1:8580 and YGG_BROWSER_URL=http://127.0.0.1:8680 in .env
 
 # Instead of the bot: the dashboard API alone, without a QQ connection
-uv run uvicorn yggdrasil.admin.standalone:app --port 8192
+uv run uvicorn yggdrasil.app.admin.standalone:app --port 8192
 ```
 
 </details>
@@ -306,29 +305,38 @@ on every push and pull request, including a `web` job that regenerates and build
 After changing the admin API, regenerate the dashboard client:
 
 ```sh
-uv run python -m yggdrasil.admin.dump_openapi > web/openapi.json && (cd web && npm run gen)
+uv run python -m yggdrasil.app.admin.dump_openapi > web/openapi.json && (cd web && npm run gen)
 ```
 
 ### Repository layout
 
 ```
-yggdrasil/
-  bot/          NoneBot plugin: events, command routing
-  qq/           QQ protocol layer: Milky and OneBot v11 backends, message segments
-  pipeline/     one triggered run: moderation, agent, delivery, bookkeeping
-  agent/        chat / tldr agents, context building, tools, on-demand skills
-  memory/       topics, glossary, profiles, digests, hybrid search
-  ingest/       message normalization and storage
-  stickers/     sticker collection, vision tagging and sticker drops
-  gallery/      picture index: collection, cache, vectors, search
-  tools/        web reading and search, documents, rendering client
-  sandbox/      workspace manager, background jobs, inner agent
-  relay/        LLM relay for agents inside workspaces
-  moderation/   input filter, guard model, review queue
-  ops/          natural-language admin agent
-  admin/        dashboard API
-  worker/       taskiq broker and scheduled tasks
-  prompts/      Jinja prompt templates
+yggdrasil/      each layer imports only from those above it in this list; tests/test_architecture.py checks it
+  core/           platform and storage: config, logging, telemetry, db/, runtime settings, prompts/ (Jinja templates)
+  qq/             QQ protocol layer: Milky and OneBot v11 backends, message segments and what they say as text
+  llm/            model routes, streaming, balances
+  tools/          web reading and search, documents, rendering client; browser/ is the browser service
+  sandbox/        workspaces: sandboxd, Kubernetes claims, records (qq, llm, tools and sandbox do not import each other)
+  domain/         what the bot knows and keeps, and how it speaks
+    chat/           message storage, history, backfill, names
+    memory/         topics, glossary, profiles, digests, hybrid search
+    stickers/       sticker collection, vision tagging and sticker drops
+    gallery/        picture index: collection, cache, vectors, search
+    media/          downloading pictures and files, preparing them for models and for QQ
+    transcript/     what a run said and did, for the console
+    delivery/       sending: text, pictures, merged forwards, notices to admins
+    moderation/     input filter, guard model, review queue
+    jobs/           background jobs in workspaces
+    triggers/       commands and the rules that start them
+    stores/         configuration tables: settings, groups, routes, providers, admins, bans
+  runs/           one request from admission to answer
+    execution/      limits, recalls, the run itself, bookkeeping
+    agent/          chat / tldr agents: context building, tools, on-demand skills, tool bridge
+    pipeline/       chat, tldr and job reports
+    linkcard/       link cards
+    ops/            natural-language admin agent
+  app/            ways in: bot/ (NoneBot plugin), admin/ (dashboard API), worker/ (taskiq), cli.py
+  devtools/       synthetic seed data
 migration/      Alembic migrations
 web/            dashboard (React)
 render/         render service (Node + Chromium)
@@ -346,6 +354,11 @@ Each image is released by its own git tag; one commit may carry several:
 | `sandbox-vX.Y.Z` | `yggdrasil-sandbox:vX.Y.Z` |
 | `render-vX.Y.Z` | `yggdrasil-render:vX.Y.Z` |
 | `browser-vX.Y.Z` | `yggdrasil-browser:vX.Y.Z` |
+
+## Sponsors
+
+**[NearToken](https://neartoken.cc)** sponsors YggdrasilBot. It is a unified AI API gateway: one OpenAI-compatible
+API key for the models of many providers.
 
 ## Acknowledgements
 

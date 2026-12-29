@@ -6,9 +6,10 @@ from urllib.parse import quote
 
 import httpx
 
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.adapters.common import CN_TZ, cn_datetime, main_response
-from yggdrasil.tools.web.model import AdapterResult, Extracted
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.shapes import CN_TZ, as_dict, as_list, cn_datetime
+from yggdrasil.tools.web.adapters.common import json_body, main_response
+from yggdrasil.tools.web.model import MB, AdapterResult, Extracted
 
 _PYPI = "https://pypi.org"
 # Bounded lengths, and never dots only: ``.`` and ``..`` would make the API path point elsewhere.
@@ -19,6 +20,7 @@ _MAX_RELEASES = 10
 _MAX_URLS = 15
 # A ``license`` field longer than this is the whole license text, not its name.
 _MAX_LICENSE_CHARS = 60
+_MAX_BYTES = 64 * MB  # every file of every release is listed: ddtrace has 40 MB
 
 
 async def project(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
@@ -34,14 +36,9 @@ async def project(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     resp = await main_response(client.get(api), "pypi api")
     if resp is not None and resp.status_code == 404:
         raise ToolError(f"PyPI 上没有 {name} 的 {version} 版本" if version else f"PyPI 上没有 {name} 这个项目")
-    if resp is None or resp.status_code != 200:
-        return None
-    try:
-        data = resp.json()
-    except (ValueError, RecursionError):
-        return None
-    info = data.get("info") if isinstance(data, dict) else None
-    if not isinstance(info, dict) or not info.get("name"):
+    data = as_dict(json_body(resp, limit=_MAX_BYTES))
+    info = as_dict(data.get("info"))
+    if not info.get("name"):
         return None
     page = f"{_PYPI}/project/{info['name']}/" + (f"{version}/" if version else "")
     return Extracted(page, f"{_name_version(info)} · PyPI", format_pypi(data), "pypi")
@@ -60,7 +57,7 @@ def format_pypi(data: dict) -> str:
     if info.get("yanked"):
         reason = str(info.get("yanked_reason") or "").strip()
         lines.append("注意：此版本已被撤回（yanked）" + (f"：{reason}" if reason else ""))
-    classifiers = [str(c) for c in raw] if isinstance(raw := info.get("classifiers"), list) else []
+    classifiers = [str(c) for c in as_list(info.get("classifiers"))]
     facts = []
     if license_ := _license(info, classifiers):
         facts.append(f"许可证 {license_}")
@@ -74,14 +71,13 @@ def format_pypi(data: dict) -> str:
         facts.append(f"开发状态 {status}")
     if facts:
         lines.append(" · ".join(facts))
-    urls = raw if isinstance(raw := info.get("project_urls"), dict) else {}
+    urls = as_dict(info.get("project_urls"))
     if not urls and info.get("home_page"):
         urls = {"Homepage": info["home_page"]}
     if urls:
         shown = list(urls.items())[:_MAX_URLS]
         lines += ["", "项目链接：", *(f"- {label}：{link}" for label, link in shown)]
-    requires = [str(r) for r in raw if r] if isinstance(raw := info.get("requires_dist"), list) else []
-    if requires:
+    if requires := [str(r) for r in as_list(info.get("requires_dist")) if r]:
         more = f"，只列出前 {_MAX_REQUIRES} 个" if len(requires) > _MAX_REQUIRES else ""
         lines += ["", f"依赖（requires_dist，{len(requires)} 个{more}）："]
         lines += [f"- {r}" for r in requires[:_MAX_REQUIRES]]
@@ -121,10 +117,8 @@ def _history(releases: dict) -> list[str]:
 
 def _first_upload(files: object) -> str | None:
     """The upload time of a release's first file (ISO 8601), ``None`` without files."""
-    if not isinstance(files, list):
-        return None
-    stamps = [str(f["upload_time_iso_8601"]) for f in files if isinstance(f, dict) and f.get("upload_time_iso_8601")]
-    return min(stamps) if stamps else None
+    stamps = (as_dict(f).get("upload_time_iso_8601") for f in as_list(files))
+    return min((str(s) for s in stamps if s), default=None)
 
 
 def _license(info: dict, classifiers: list[str]) -> str:

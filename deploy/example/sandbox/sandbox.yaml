@@ -84,7 +84,7 @@ spec:
             protocol: UDP
           - port: 53
             protocol: TCP
-      # The bot's LLM relay. Policies match after the Service DNAT, so this names the bot pod, not the
+      # The bot's tool bridge. Policies match after the Service DNAT, so this names the bot pod, not the
       # yggdrasil-llm-relay ClusterIP.
       - to:
           - podSelector:
@@ -153,7 +153,7 @@ spec:
               ephemeral-storage: 256Mi
             limits:
               cpu: "2"
-              # IPython kernel (~0.3Gi) + Chromium (~0.9Gi) + an agent job (~0.6Gi).
+              # IPython kernel (~0.3Gi) + Chromium (~0.9Gi) + what the code itself needs.
               memory: 4Gi
               # Both emptyDirs (6Gi) plus container logs.
               ephemeral-storage: 7Gi

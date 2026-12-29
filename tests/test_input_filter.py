@@ -9,13 +9,13 @@ from pydantic_ai.messages import ToolCallPart
 
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import CHAT, Script, answer, quiet_ports, without_database
-from yggdrasil import runtime
-from yggdrasil.delivery import private
-from yggdrasil.ops import agent as ops_agent
-from yggdrasil.pipeline import invoke
+from yggdrasil.core import runtime
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.delivery import private
 from yggdrasil.qq.model import Login, Message, Sender
 from yggdrasil.qq.segments import text as text_seg
-from yggdrasil.settings import Settings
+from yggdrasil.runs.ops import agent as ops_agent
+from yggdrasil.runs.pipeline import invoke
 
 OWNER, BOT = 48301, 10002
 REFUSED = "这次请求触发了过滤，拒绝回答"

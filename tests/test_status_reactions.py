@@ -13,10 +13,10 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import CHAT, answer, quiet_ports, without_database
+from yggdrasil.core.settings import Settings
 from yggdrasil.llm.errors import describe
-from yggdrasil.pipeline import invoke
 from yggdrasil.qq.model import Login
-from yggdrasil.settings import Settings
+from yggdrasil.runs.pipeline import invoke
 
 GROUP, SELF, ALICE = fresh_group(), 10001, 20001
 TRIGGER = 7

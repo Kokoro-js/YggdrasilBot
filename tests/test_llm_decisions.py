@@ -9,10 +9,10 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
-from yggdrasil import runtime
+from yggdrasil.core import runtime
+from yggdrasil.domain.stickers import drop
 from yggdrasil.llm import decisions, registry
 from yggdrasil.llm.decisions import ChoiceAnswer, ChoiceQuestion, PredicateAnswer, ScoreAnswer, ScoreQuestion
-from yggdrasil.stickers import drop
 
 QUESTIONS = drop.questions([drop.Candidate(42, 1, "笑", "玩梗", [], "")])
 STATE = {"聊天": "哈哈哈"}

@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { listCallersOptions, listInvocationsOptions } from "@/client/@tanstack/react-query.gen";
+import type { StatusGroup } from "@/client/types.gen";
 import {
   Empty,
   ExternalLink,
@@ -25,41 +26,37 @@ import { fmtTime } from "@/lib/format";
 import { ScheduledTasks } from "@/pages/scheduled-tasks";
 import { StickerDrops } from "@/pages/sticker-drops";
 
-const STATUSES = [
-  "running",
-  "ok",
-  "silent",
-  "done",
-  "reply",
-  "handoff",
-  "blocked_input",
-  "review",
-  "rejected",
-  "dropped",
-  "failed",
-  "ratelimited",
-  "cancelled",
-];
-const HANDLERS = [
-  "chat",
-  "tldr",
-  "xcard",
-  "ops",
-  "report",
-  "followup",
-  "privacy.optout",
-  "privacy.optin",
-  "privacy.forget",
-  "admin.review",
-  "admin.status",
-];
+const GROUPS: Record<StatusGroup, string> = {
+  running: "运行中",
+  answered: "已完成",
+  silent: "未回复",
+  blocked: "被拦下",
+  failed: "失败",
+  cancelled: "已取消",
+};
+// The statuses of one group (``_GROUPS`` of the API) share a color.
+const STATUS: Record<string, { label: string; variant: ComponentProps<typeof Badge>["variant"] }> = {
+  running: { label: "运行中", variant: "secondary" },
+  ok: { label: "已回复", variant: "default" },
+  reply: { label: "已回复", variant: "default" },
+  done: { label: "已操作", variant: "default" },
+  silent: { label: "选择不回", variant: "outline" },
+  handoff: { label: "转给答疑", variant: "outline" },
+  blocked_input: { label: "请求被拦", variant: "warning" },
+  review: { label: "待审核", variant: "warning" },
+  rejected: { label: "审核没过", variant: "warning" },
+  ratelimited: { label: "限流", variant: "warning" },
+  failed: { label: "出错", variant: "destructive" },
+  dropped: { label: "QQ 没发出", variant: "destructive" },
+  cancelled: { label: "已取消", variant: "outline" },
+};
+const HANDLERS = ["chat", "tldr", "linkcard", "ops", "report", "followup"];
 const LIMIT = 50;
 
-export function statusVariant(status: string): "default" | "destructive" | "outline" | "secondary" {
-  if (status === "ok") return "default";
-  if (status === "failed" || status === "rejected" || status === "dropped") return "destructive";
-  if (status === "running") return "secondary";
-  return "outline";
+export const statusLabel = (status: string) => STATUS[status]?.label ?? status;
+
+export function StatusBadge({ status }: { status: string }) {
+  return <Badge variant={STATUS[status]?.variant ?? "outline"}>{statusLabel(status)}</Badge>;
 }
 
 export function InvocationsPage() {
@@ -100,7 +97,15 @@ function Runs() {
   const navigate = useNavigate();
   const list = useQuery(
     listInvocationsOptions({
-      query: { q: query || null, group_id: groupId, user_id: userId, handler, status, limit: LIMIT, offset },
+      query: {
+        q: query || null,
+        group_id: groupId,
+        user_id: userId,
+        handler,
+        status: status as StatusGroup | null,
+        limit: LIMIT,
+        offset,
+      },
     }),
   );
   const callers = useQuery(listCallersOptions());
@@ -145,7 +150,7 @@ function Runs() {
           value={status}
           onChange={filter(setStatus)}
           noneLabel="全部状态"
-          options={STATUSES.map((s) => ({ value: s, label: s }))}
+          options={Object.entries(GROUPS).map(([value, label]) => ({ value, label }))}
         />
       </FilterBar>
       <QueryState isLoading={list.isLoading} error={list.error} />
@@ -191,7 +196,7 @@ function Runs() {
                 </TableCell>
                 <TableCell className="font-mono text-xs">{i.handler}</TableCell>
                 <TableCell>
-                  <Badge variant={statusVariant(i.status)}>{i.status}</Badge>
+                  <StatusBadge status={i.status} />
                 </TableCell>
                 <TableCell className="max-w-xs text-sm">
                   <Hint content={i.request_text}>

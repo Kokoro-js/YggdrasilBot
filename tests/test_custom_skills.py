@@ -4,9 +4,9 @@ from collections.abc import Callable
 
 from pydantic_ai.capabilities import Capability
 
-from yggdrasil.agent.skills import skill_names, skills_for
-from yggdrasil.runtime import BuiltinSkillOverrideInfo, CustomSkillInfo, Snapshot
-from yggdrasil.settings import Settings
+from yggdrasil.core.runtime import BuiltinSkillOverrideInfo, CustomSkillInfo, Snapshot
+from yggdrasil.core.settings import Settings
+from yggdrasil.runs.agent.skills import skill_names, skills_for
 
 
 def test_custom_skill_resolution_and_capability_building(snapshot: Callable[..., Snapshot]) -> None:

@@ -13,11 +13,11 @@ from tests.support.agent import run_ctx
 from tests.support.files import text_pdf
 from tests.support.qq import FakeQQ
 from tests.support.routes import Routes
-from yggdrasil import media
-from yggdrasil.agent.tools import web as web_tools
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted, RemoteFetch, read_url
-from yggdrasil.tools.web.model import ImageLink, Unreadable
+from yggdrasil.core.errors import ToolError
+from yggdrasil.domain import media
+from yggdrasil.runs.agent.tools import web as web_tools
+from yggdrasil.tools.web.fetch import read_url
+from yggdrasil.tools.web.model import Extracted, ImageLink, RemoteFetch, Unreadable
 
 type LocalTier = Callable[[Extracted | Exception], list[str]]
 
@@ -106,7 +106,10 @@ async def test_block_page_without_browser_raises(web_page: Routes) -> None:
         await read_url(PAGE)
 
 
-@pytest.mark.parametrize(("ctype", "says"), [("video/mp4", "音视频"), ("application/x-msdownload", "不支持的内容类型")])
+@pytest.mark.parametrize(
+    ("ctype", "says"),
+    [("video/mp4", "音视频"), ("application/x-msdownload", "无法识别"), ("text/event-stream", "不支持")],
+)
 async def test_non_page_responses_raise(web_page: Routes, ctype: str, says: str) -> None:
     web_page.answers["example.com"] = httpx.Response(200, content=b"\x00", headers={"content-type": ctype})
     with pytest.raises(ToolError, match=says):
@@ -309,7 +312,7 @@ async def test_cloudflare_challenge_in_chinese_escalates_like_the_english_one(we
 async def test_adapter_tripping_on_odd_api_data_leaves_the_page_to_the_generic_reader(web_page: Routes) -> None:
     web_page.answers.update(
         {
-            "hn.algolia.com": httpx.Response(200, json={"title": "t", "created_at_i": "soon"}),
+            "hn.algolia.com": httpx.Response(200, json=["soon"]),
             "news.ycombinator.com": httpx.Response(200, html=ARTICLE),
         }
     )

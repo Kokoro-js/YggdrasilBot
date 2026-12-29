@@ -6,15 +6,9 @@ from urllib.parse import quote
 
 import httpx
 
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.adapters.common import (
-    cn_count,
-    cn_datetime,
-    fmt_size,
-    main_response,
-    optional_get,
-    optional_json,
-)
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.shapes import as_count, as_dict, as_list, as_text, cn_count, cn_datetime, fmt_size
+from yggdrasil.tools.web.adapters.common import json_body, main_response, optional_get, optional_json
 from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 _REGISTRY = "https://registry.npmjs.org"
@@ -22,8 +16,6 @@ _SEGMENT_RE = re.compile(r"[A-Za-z0-9._~-]+")
 _VERSION_RE = re.compile(r"[A-Za-z0-9._+-]+")
 _MAX_NAME_CHARS = 214  # npm's own limit
 _MAX_VERSION_CHARS = 256
-# Counts and sizes above this are not real: they would only overflow the formatting.
-_MAX_COUNT = 10**15
 # jsDelivr paths are case-sensitive and packages spell their README file differently.
 _README_NAMES = ("README.md", "readme.md", "Readme.md")
 _MAX_DEPS = 40
@@ -57,10 +49,6 @@ def _segment(segment: str, pattern: re.Pattern[str]) -> bool:
     return pattern.fullmatch(segment) is not None and bool(segment.strip("."))
 
 
-def _count(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < _MAX_COUNT else None
-
-
 async def package(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     """A package (at a version): the registry's version document, the search API's download counts and dates,
     and the README. The page itself sits behind a Cloudflare check that often fails."""
@@ -77,12 +65,7 @@ async def package(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         if version is not None and "version not found" in resp.text:
             raise ToolError(f"npm 上的 {name} 没有 {version} 这个版本")
         raise ToolError(f"npm 上没有 {name} 这个包")
-    if resp is None or resp.status_code != 200:
-        return None
-    try:
-        doc = resp.json()
-    except (ValueError, RecursionError):
-        return None
+    doc = json_body(resp)
     if not isinstance(doc, dict) or not doc.get("name"):
         return None
     if not readme and isinstance(doc.get("readme"), str):
@@ -92,7 +75,7 @@ async def package(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         point = await optional_json(
             client.get(f"https://api.npmjs.org/downloads/point/last-week/{name}"), "npm downloads"
         )
-        if isinstance(point, dict) and (weekly := _count(point.get("downloads"))) is not None:
+        if (weekly := as_count(as_dict(point).get("downloads"))) is not None:
             hit = {"downloads": {"weekly": weekly}}
     page = f"https://www.npmjs.com/package/{name}" + (f"/v/{version}" if version else "")
     return Extracted(page, f"{name} · npm", format_npm(doc, hit, readme), "npm")
@@ -108,8 +91,7 @@ async def _readme(client: httpx.AsyncClient, name: str, version: str) -> str:
 
 
 def _search_hit(search: object, name: str) -> dict:
-    objects = search.get("objects") if isinstance(search, dict) else None
-    for hit in objects if isinstance(objects, list) else []:
+    for hit in as_list(as_dict(search).get("objects")):
         if isinstance(hit, dict) and isinstance(hit.get("package"), dict) and hit["package"].get("name") == name:
             return hit
     return {}
@@ -118,7 +100,7 @@ def _search_hit(search: object, name: str) -> dict:
 def format_npm(doc: dict, hit: dict, readme: str) -> str:
     """The version document ``doc``, the package's search hit ``hit`` (``{}`` when the search failed) and the
     README."""
-    latest = raw if isinstance(raw := hit.get("package"), dict) else {}
+    latest = as_dict(hit.get("package"))
     name, version = doc.get("name"), doc.get("version")
     lines = [f"{name}@{version}"]
     if description := " ".join(str(doc.get("description") or latest.get("description") or "").split()):
@@ -129,9 +111,9 @@ def format_npm(doc: dict, hit: dict, readme: str) -> str:
     facts = []
     if license_ := _license(doc.get("license") or latest.get("license")):
         facts.append(f"许可证 {license_}")
-    downloads = raw if isinstance(raw := hit.get("downloads"), dict) else {}
+    downloads = as_dict(hit.get("downloads"))
     for label, key in (("周下载", "weekly"), ("月下载", "monthly")):
-        if (count := _count(downloads.get(key))) is not None:
+        if (count := as_count(downloads.get(key))) is not None:
             facts.append(f"{label} {cn_count(count)}")
     if isinstance(date := latest.get("date"), str) and date:
         when = cn_datetime(date)
@@ -140,7 +122,7 @@ def format_npm(doc: dict, hit: dict, readme: str) -> str:
     dependents = hit.get("dependents")  # a number, or a string of digits
     if isinstance(dependents, str) and dependents.isascii() and dependents.isdigit() and len(dependents) < 16:
         dependents = int(dependents)
-    if (dependents := _count(dependents)) is not None:
+    if (dependents := as_count(dependents)) is not None:
         facts.append(f"被 {cn_count(dependents)} 个包依赖")
     if facts:
         lines.append(" · ".join(facts))
@@ -154,26 +136,23 @@ def format_npm(doc: dict, hit: dict, readme: str) -> str:
     if maintainers:
         more = f"等 {len(maintainers)} 人" if len(maintainers) > _MAX_MAINTAINERS else ""
         lines.append("维护者：" + "、".join(maintainers[:_MAX_MAINTAINERS]) + more)
-    links = raw if isinstance(raw := latest.get("links"), dict) else {}
+    links = as_dict(latest.get("links"))
     repository = _repository(doc.get("repository")) or str(links.get("repository") or "")
     if repository:
         lines.append(f"仓库：{_clean_repository(repository)}")
     if homepage := str(doc.get("homepage") or links.get("homepage") or ""):
         lines.append(f"主页：{homepage}")
-    keywords = doc.get("keywords")
-    keywords = [str(k) for k in keywords if k] if isinstance(keywords, list) else []
-    if keywords:
+    if keywords := [str(k) for k in as_list(doc.get("keywords")) if k]:
         lines.append("关键词：" + "、".join(keywords[:_MAX_KEYWORDS]))
     for label, key in (("依赖", "dependencies"), ("对等依赖", "peerDependencies")):
         lines += _dependency_lines(label, doc.get(key))
-    engines = raw if isinstance(raw := doc.get("engines"), dict) else {}
-    if engines:
+    if engines := as_dict(doc.get("engines")):
         lines.append("运行环境：" + "，".join(f"{k} {v}" for k, v in engines.items()))
-    dist = raw if isinstance(raw := doc.get("dist"), dict) else {}
+    dist = as_dict(doc.get("dist"))
     package_facts = []
-    if (size := _count(dist.get("unpackedSize"))) is not None:
+    if (size := as_count(dist.get("unpackedSize"))) is not None:
         package_facts.append(f"解包大小 {fmt_size(size)}")
-    if (files := _count(dist.get("fileCount"))) is not None:
+    if (files := as_count(dist.get("fileCount"))) is not None:
         package_facts.append(f"{files} 个文件")
     if package_facts:
         lines.append(" · ".join(package_facts))
@@ -192,13 +171,13 @@ def _dependency_lines(label: str, deps: object) -> list[str]:
 def _license(value: object) -> str:
     if isinstance(value, dict):  # old packages: {"type": "MIT", "url": ...}
         value = value.get("type")
-    return value if isinstance(value, str) else ""
+    return as_text(value)
 
 
 def _repository(value: object) -> str:
     if isinstance(value, dict):
         value = value.get("url")
-    return value if isinstance(value, str) else ""
+    return as_text(value)
 
 
 def _clean_repository(url: str) -> str:

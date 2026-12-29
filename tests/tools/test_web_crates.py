@@ -5,7 +5,7 @@ import pytest
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.errors import ToolError
 from yggdrasil.tools.web.adapters import crates
 from yggdrasil.tools.web.model import API_USER_AGENT
 

@@ -1,4 +1,4 @@
-"""Pure tests for :mod:`yggdrasil.pipeline.plan` (run shape and session continuation checks)."""
+"""Pure tests for :mod:`yggdrasil.runs.pipeline.plan` (run shape and session continuation checks)."""
 
 from datetime import UTC, datetime
 from typing import Any
@@ -7,11 +7,11 @@ from uuid import uuid4
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart
 
-from yggdrasil.agent.deps import Handles
-from yggdrasil.agent.tools import tool_names
-from yggdrasil.pipeline import plan
-from yggdrasil.pipeline.session import SWITCH_MARK, Session, Setup
-from yggdrasil.settings import Settings
+from yggdrasil.core.settings import Settings
+from yggdrasil.runs.agent.deps import Handles
+from yggdrasil.runs.agent.tools import tool_names
+from yggdrasil.runs.pipeline import plan
+from yggdrasil.runs.pipeline.session import SWITCH_MARK, Session, Setup
 
 GROUP = 910001
 

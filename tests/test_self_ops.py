@@ -1,11 +1,11 @@
 import pytest
 
 from tests.support.groups import fresh_group
-from yggdrasil.agent.permissions import may_recall
-from yggdrasil.db.models import Invocation
-from yggdrasil.db.session import get_session
-from yggdrasil.ops.tools import merge_patch, qq_gate
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.db.models import Invocation
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.errors import ToolError
+from yggdrasil.runs.agent.permissions import may_recall
+from yggdrasil.runs.ops.tools import merge_patch, qq_gate
 
 
 def test_qq_gate_reads_freely_writes_by_allowlist_and_never_leaks_or_leaves() -> None:

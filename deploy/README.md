@@ -101,7 +101,7 @@ is embedded.
 ## 2. Before you start
 
 **Cluster.** A recent Kubernetes release on amd64 with a default StorageClass. The project runs on k3s;
-nothing below is k3s-specific except where noted (Traefik, the Service CIDR for the sandbox relay).
+nothing below is k3s-specific except where noted (Traefik, the Service CIDR for the tool bridge).
 
 **Operators and add-ons.**
 
@@ -122,7 +122,6 @@ nothing below is k3s-specific except where noted (Traefik, the Service CIDR for 
   SnowLuma needs none.
 - **An LLM provider** with an OpenAI-compatible (`/v1/chat/completions`) or Anthropic-compatible
   (`/v1/messages`) API. Every chat-like task needs **tool calling**; vision-capable models get images directly.
-  Background agents inside workspaces (`delegate`) need an Anthropic-format provider.
 - **Optional:** an [Exa](https://exa.ai) or [DeepSeek](https://platform.deepseek.com) API key, or the bundled
   SearXNG, for web search (a DeepSeek key also lets `read_url` fetch pages your IP cannot reach); Grafana + an
   OpenTelemetry collector for traces.
@@ -314,7 +313,7 @@ Everything that changes at runtime lives in the database and takes effect immedi
    |---|---|---|
    | `chat` | answering in groups (the main agent) | strong, tool calling; vision recommended |
    | `tldr` | summaries of messages, links, files, forwards | tool calling |
-   | `translate` | X posts as Chinese cards (`xgg <link>`) | vision (it also judges the pictures), tool calling |
+   | `translate` | posts of X, Reddit, YouTube and other sites as Chinese cards (`xgg <link>`) | vision (it also judges the pictures), tool calling |
    | `vision` | describing images for models that can't see | vision |
    | `ops` | the superuser's natural-language admin agent | tool calling |
    | `quick_ack` | short notices in the persona's voice | cheap |
@@ -323,7 +322,6 @@ Everything that changes at runtime lives in the database and takes effect immedi
    | `embedding` | memory vectors | an embedding model |
    | `image_embedding` | optional: finding the pictures members sent by what they show | a multimodal embedding model whose `/embeddings` takes `image_url` items, at least 1024 dimensions (`wemm-embedding-2b`) |
    | `rerank` | optional reranking of search hits | a reranker |
-   | `agent` | background agents in workspaces | Anthropic-format provider |
 
    Then create an **embedding space** for the embedding model and activate it. The worker embeds the stored
    memory into it; switching spaces later re-embeds everything in the background.
@@ -335,7 +333,7 @@ Everything that changes at runtime lives in the database and takes effect immedi
    rate limits, memory thresholds, enabled tools. Unset keys inherit the global settings.
 5. **Triggers.** The defaults: @mention, reply to the bot, or the bot's name starts a chat; `tldr` / `太长不看`
    / `总结一下` (as a reply) starts a summary; `不要记我` / `记得我` / `忘记我` with an @mention handle privacy;
-   `@bot /clear` keeps the earlier chat out of later requests and `xgg <X post link>` sends a translated card (an
+   `@bot /clear` keeps the earlier chat out of later requests and `xgg <link>` sends a translated card (an
    existing install has to add these two rules itself);
    `@bot ops <指令>` in a group or `ops <指令>` in private starts the ops agent (superusers only). The trigger
    tester shows which rule a sample message matches.
@@ -344,7 +342,7 @@ Everything that changes at runtime lives in the database and takes effect immedi
 
 ## 6. Configuration reference
 
-Environment variables (`yggdrasil/config.py` has the authoritative list):
+Environment variables (`yggdrasil/core/config.py` has the authoritative list):
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -369,16 +367,16 @@ Environment variables (`yggdrasil/config.py` has the authoritative list):
 | `YGG_SANDBOX_TOKEN` | unset | sandboxd bearer token; the sandbox is off without it |
 | `YGG_SANDBOX_NAMESPACE`, `YGG_SANDBOX_WARMPOOL` | `yggdrasil`, `yggdrasil-sandbox` | where workspaces are claimed from |
 | `YGG_SANDBOX_LINK_DOMAIN` | unset | wildcard domain for public links; publishing is off without it |
-| `YGG_RELAY_URL` | unset | base URL workspaces reach the LLM relay and tool bridge at; `delegate` and the tool bridge are off without it |
-| `YGG_RELAY_PORT` | `8090` | port the bot serves the relay on |
+| `YGG_RELAY_URL` | unset | base URL workspaces reach the tool bridge at; the bridge is off without it |
+| `YGG_RELAY_PORT` | `8090` | port the bot serves the tool bridge on |
 
 Processes (one image, `ghcr.io/<you>/yggdrasil-bot`):
 
 | Role | Command | Replicas |
 |---|---|---|
 | bot (default) | `python -m yggdrasil` | exactly 1: it owns the QQ connection |
-| worker | `taskiq worker yggdrasil.worker.broker:broker yggdrasil.worker.tasks` | 1 or more; each scheduled job locks per group |
-| scheduler | `taskiq scheduler yggdrasil.worker.broker:scheduler yggdrasil.worker.tasks` | exactly 1 |
+| worker | `taskiq worker yggdrasil.app.worker.broker:broker yggdrasil.app.worker.tasks` | 1 or more; each scheduled job locks per group |
+| scheduler | `taskiq scheduler yggdrasil.app.worker.broker:scheduler yggdrasil.app.worker.tasks` | exactly 1 |
 | migration | `alembic upgrade head` | Job |
 
 Bot endpoints on port 8080: `/onebot/v11/ws` (SnowLuma's reverse WebSocket; never expose it), `/` (dashboard),
@@ -494,10 +492,9 @@ volumes (SnowLuma's or Yogurt's) are not worth backing up: losing them means a n
   against the admin list. Anything that can reach port 8080 directly could forge that header, which is why the
   bot's NetworkPolicy only admits the ingress controller and SnowLuma, and the public route excludes
   `/onebot`.
-- **Secrets.** Provider keys are encrypted at rest with `YGG_SECRET_KEY` and never shown back in full. Agents
-  in workspaces never see a provider key: the relay issues per-job tokens with a model allowlist and a token
-  budget. The tool bridge on the same port gives workspace code short-lived tokens too (one per chat run or
-  job), scoped to the group's enabled tools and capped at a call limit; any code in the workspace can read them.
+- **Secrets.** Provider keys are encrypted at rest with `YGG_SECRET_KEY` and never shown back in full. The tool
+  bridge gives workspace code short-lived tokens (one per chat run or job), scoped to the group's enabled tools
+  and capped at a call limit; any code in the workspace can read them.
 - **SnowLuma is privileged.** It injects its hook into QQ with ptrace and adjusts the pod's identity with
   bind mounts. Keep it isolated: no inbound traffic (NetworkPolicy), its WebUI on loopback only, access by
   port-forward.
@@ -543,10 +540,9 @@ printf %s "$TOKEN" | sha256sum    # -> --auth-token-sha256=<digest>
 
 **4. Network.** In `sandbox/sandbox.yaml`, replace the placeholder `203.0.113.10/32` with your nodes' public
 IPs (workspaces must not reach your own services through the public address). In `sandbox/relay.yaml` and
-`sandbox/kustomization.yaml`, pick a free ClusterIP in your Service CIDR for the LLM relay; workspaces use
-public DNS and reach the relay by IP. The same port also serves the tool bridge (workspace code calling the
-bot's tools with `ygg tool` / `tool(...)` and fetching chat media with `ygg media` / `media(...)`), so it needs
-no extra network rule.
+`sandbox/kustomization.yaml`, pick a free ClusterIP in your Service CIDR for the tool bridge (workspace code
+calling the bot's tools with `ygg tool` / `tool(...)` and fetching chat media with `ygg media` / `media(...)`);
+workspaces use public DNS and reach it by IP.
 
 **5. Public links (optional).** Workspaces can publish a port as `https://<random id>.<domain>`. Point a
 wildcard DNS record `*.<domain>` at your ingress, add a matching wildcard certificate, and set
@@ -554,16 +550,14 @@ wildcard DNS record `*.<domain>` at your ingress, add a matching wildcard certif
 served from workspaces are untrusted. The bot creates a Service and an IngressRoute per link (RBAC in
 `sandbox/rbac.yaml`); drop `YGG_SANDBOX_LINK_DOMAIN` to disable publishing.
 
-**6. Enable.** Uncomment `components: [sandbox]` in `kustomization.yaml` and sync. In the dashboard, map the
-`agent` model route (needed for `delegate`) and enable the sandbox tools in the tool settings; the global
-`tools.sandbox_enabled` switch turns the feature off everywhere.
+**6. Enable.** Uncomment `components: [sandbox]` in `kustomization.yaml` and sync. In the dashboard, enable the
+sandbox tools in the tool settings; the global `tools.sandbox_enabled` switch turns the feature off everywhere.
 
-**Background jobs.** `background` runs long shell commands and `delegate` hands multi-step tasks to an inner
-coding agent in the workspace. Job state lives in Redis and under `/workspace/.ygg/jobs/`, so jobs continue
-across bot restarts; when one finishes, the bot replies to the requester with the result. Limits (concurrent
-jobs, run time, relay token budgets, tool bridge calls: `bridge_run_limit` per chat run, `bridge_job_limit` per
-job) are tool settings; the Sandbox page lists workspaces and jobs, shows job events and usage, and can cancel
-jobs or destroy workspaces.
+**Background jobs.** `background` runs long shell commands. Job state lives in Redis and under
+`/workspace/.ygg/jobs/`, so jobs continue across bot restarts; when one finishes, the bot replies to the
+requester with the result. Limits (concurrent jobs, run time, tool bridge calls: `bridge_run_limit` per chat run,
+`bridge_job_limit` per job) are tool settings; the Sandbox page lists workspaces and jobs and can cancel jobs or
+destroy workspaces.
 
 > [!NOTE]
 > agent-sandbox v1.0.7 does not replace warm pods when the SandboxTemplate changes. After a new sandbox image
@@ -582,5 +576,4 @@ jobs or destroy workspaces.
 | QQ asks for a QR login after every restart | SnowLuma: device identity or volumes changed; Yogurt: volume lost | the identity values in `snowluma.yaml`; PVCs still bound (Yogurt keeps `session-store.json` there) |
 | `read_url` fails on JavaScript-heavy pages | browser service not configured or unhealthy | `YGG_BROWSER_URL`; browser pod logs |
 | History search finds nothing semantic | no active embedding space, or the worker is behind | dashboard Models page; worker logs; memory lag metric |
-| `delegate` is not offered to the model | `agent` route or `YGG_RELAY_URL` missing | dashboard Models page; bot config |
 | Workspaces keep an old image | warm pods are not recreated on template changes | the note in [§9](#9-sandbox-workspaces-optional) |

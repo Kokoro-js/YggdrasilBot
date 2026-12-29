@@ -1,43 +1,31 @@
-"""Helpers shared by the site adapters: China time, counts, sizes and durations, main and secondary requests,
-transcripts, raw source files and HTML fragments."""
+"""Helpers shared by the site adapters: main and secondary requests, JSON answers and JSON inside pages, transcripts,
+raw source files and HTML fragments."""
 
 import asyncio
 import json
 import re
 from collections.abc import Awaitable, Iterable
-from datetime import UTC, datetime, timedelta, timezone
 from html import unescape
 from typing import Any
 
 import httpx
 
+from yggdrasil.core.errors import ToolError
 from yggdrasil.core.log import LOGGER
 from yggdrasil.tools.docs import parse_document
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.model import MAX_HTML_BYTES, AdapterResult, Extracted, read_capped
+from yggdrasil.tools.shapes import fmt_duration
+from yggdrasil.tools.web.model import API_USER_AGENT, MAX_HTML_BYTES, MB, AdapterResult, Extracted, read_capped
 
-CN_TZ = timezone(timedelta(hours=8))
-
-
-def fmt_duration(seconds: int) -> str:
-    hours, rest = divmod(seconds, 3600)
-    minutes, secs = divmod(rest, 60)
-    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
-
-
-def cn_count(value: int) -> str:
-    if value >= 100_000_000:
-        return f"{value / 100_000_000:.1f}亿"
-    if value >= 10_000:
-        return f"{value / 10_000:.1f}万"
-    return str(value)
-
-
-def fmt_size(size: int) -> str:
-    for unit, scale in (("MB", 1024 * 1024), ("KB", 1024)):
-        if size >= scale:
-            return f"{size / scale:.1f} {unit}"
-    return f"{size} B"
+API_HEADERS = {"User-Agent": API_USER_AGENT}
+IPHONE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+        "Version/17.5 Mobile/15E148 Safari/604.1"
+    )
+}
+MAX_IMAGES = 4
+"""How many of a post's pictures come with its text."""
+_MAX_JSON_BYTES = 16 * MB
 
 
 async def main_response(request: Awaitable[httpx.Response], what: str) -> httpx.Response | None:
@@ -66,11 +54,20 @@ async def optional_json(request: Awaitable[httpx.Response], what: str) -> Any:
     resp = await optional_get(request, what)
     if resp is None:
         return None
-    try:
-        return resp.json()
-    except (ValueError, RecursionError):  # not JSON, or nested too deep to decode
+    if (data := parse_json(resp.content)) is None:
         LOGGER.warning("{} answered non-JSON", what)
+    return data
+
+
+def json_body(resp: httpx.Response | None, *, any_status: bool = False, limit: int = _MAX_JSON_BYTES) -> Any:
+    """The JSON of an answer with status 200 (``any_status``: with any); ``None`` when there is no such answer, or it
+    is not JSON or larger than ``limit``."""
+    if resp is None or (resp.status_code != 200 and not any_status):
         return None
+    if len(resp.content) > limit:
+        LOGGER.warning("answer of {} dropped: {} MB", resp.url.host, len(resp.content) // MB)
+        return None
+    return parse_json(resp.content)
 
 
 async def capped_json(
@@ -92,12 +89,35 @@ async def capped_json(
     except (httpx.HTTPError, ToolError) as exc:
         LOGGER.warning("{} failed: {!r}", what, exc)
         return None
-    if capped:
+    return None if capped else parse_json(data)
+
+
+def parse_json(text: str | bytes) -> Any:
+    """``text`` decoded as JSON; ``None`` when it is not JSON, or nested too deep to decode."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def embedded_json(html: str, marker: re.Pattern[str]) -> Any:
+    """The JSON value right after the first match of ``marker`` in a page; ``None`` when there is none."""
+    match = marker.search(html)
+    if match is None:
         return None
     try:
-        return json.loads(data)
-    except (ValueError, RecursionError):  # not JSON, or nested too deep to decode
+        return json.JSONDecoder().raw_decode(html, match.end())[0]
+    except (ValueError, RecursionError):
         return None
+
+
+def attached_pictures(count: int, attached: int) -> str:
+    """Which of a post's ``count`` pictures come with the text."""
+    if not attached:
+        return "，没能取到图片地址，看不到图里的内容。"
+    refs = "图 1" if attached == 1 else f"图 1 到图 {attached}"
+    which = "附在后面" if attached == count else f"前 {attached} 张附在后面"
+    return f"，{which}（{refs}），图里的内容要看图才知道。"
 
 
 _TRANSCRIPT_PARAGRAPH_S = 60
@@ -135,20 +155,6 @@ async def raw_file(
         return None
     doc = await asyncio.to_thread(parse_document, resp.content, raw.rsplit("/", 1)[-1])
     return Extracted(raw, title, doc.text, via, capped=doc.truncated)
-
-
-def cn_time(moment: datetime) -> str:
-    """``moment`` in China time, labelled: models otherwise mix it up with the UTC times of other pages."""
-    return f"{moment.astimezone(CN_TZ):%Y-%m-%d %H:%M}（北京时间）"
-
-
-def cn_datetime(stamp: object) -> str:
-    """An API timestamp (ISO 8601; UTC when it names no zone) in China time, ``未知时间`` when it is not one."""
-    try:
-        moment = datetime.fromisoformat(str(stamp)) if stamp else None
-        return cn_time(moment if moment.tzinfo else moment.replace(tzinfo=UTC)) if moment else "未知时间"
-    except (ValueError, OverflowError):  # not a date, or one at the edge of the calendar
-        return "未知时间"
 
 
 # Conversion to Markdown is quadratic in the length of a list: 100 KB of list items take about 2 s.

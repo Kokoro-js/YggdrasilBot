@@ -12,8 +12,8 @@ model-facing text in ``text``.
 from __future__ import annotations
 
 import asyncio
-import json
 import posixpath
+import sys
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -24,14 +24,13 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from pydantic_ai.workspaces import WorkspaceError, WorkspaceRef, WorkspaceUnavailableError
 
-from yggdrasil.config import APP_CONFIG
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.kv import redis_client
 from yggdrasil.core.log import LOGGER
-from yggdrasil.kv import redis_client
 from yggdrasil.sandbox.backend import (
     DEFAULT_ROOT,
     PROVIDER,
     Attachment,
-    CommandLimits,
     Endpoint,
     SandboxdWorkspace,
     StaticResolver,
@@ -39,12 +38,10 @@ from yggdrasil.sandbox.backend import (
 from yggdrasil.sandbox.cluster import Cluster, claim_ready
 from yggdrasil.sandbox.errors import SandboxError, SandboxNotConfigured, SandboxToolError
 from yggdrasil.sandbox.k8s import KubeClient, KubeError
-from yggdrasil.sandbox.records import Records
+from yggdrasil.sandbox.records import LEASE_TTL_S, Records
 from yggdrasil.sandbox.state import (
-    Link,
     LinkRecord,
     Mapping,
-    WorkspaceInfo,
     claim_name,
     clean_description,
     link_id,
@@ -60,7 +57,7 @@ if TYPE_CHECKING:
 
     from redis.asyncio import Redis
 
-    from yggdrasil.settings import ToolSettings
+    from yggdrasil.core.settings import ToolSettings
 
 READY_TIMEOUT = 60.0
 _ATTACH_LOCK_WAIT = 120.0
@@ -71,7 +68,6 @@ _CLOSE_LOCK_WAIT = 5.0
 """How long dropping an unused reservation at the end of an invocation waits for the workspace lock."""
 _GROUP_LOCK_WAIT = 30.0
 _REAP = "/opt/ygg/reap"
-_YGG = "/opt/ygg/ygg"
 _PUBLIC_ADDRS = frozenset({"0.0.0.0", "::"})
 """Listener addresses a public link can reach (all interfaces)."""
 
@@ -131,17 +127,8 @@ class Listener:
     cmdline: str
 
 
-def parse_listener(port: int, exit_code: int, stdout: bytes, stderr: bytes) -> Listener:
-    """Decode ``ygg port`` output; ``SandboxError`` (Chinese, for the model) when the port cannot be published."""
-    lines = stdout.decode("utf-8", "replace").strip().splitlines()
-    try:
-        if exit_code != 0 or not lines:
-            raise ValueError(stderr.decode("utf-8", "replace").strip()[:300] or f"exit code {exit_code}")
-        data = json.loads(lines[-1])
-        if not isinstance(data, dict):
-            raise ValueError("not an object")
-    except ValueError as e:
-        raise SandboxError(f"查不到端口 {port} 的监听进程：{e}") from e
+def parse_listener(port: int, data: dict[str, Any]) -> Listener:
+    """``ygg port`` output; ``SandboxError`` (Chinese, for the model) when the port cannot be published."""
     if not data.get("listening"):
         raise SandboxError(
             f"端口 {port} 上没有程序在监听。先把服务起起来（监听 0.0.0.0:{port}，例如 start(...) 后 "
@@ -170,9 +157,9 @@ class Opened:
     """What ``Session.open`` did: the selected workspace, whether it is new, the workspaces evicted to make room
     and the one this invocation switched away from."""
 
-    info: WorkspaceInfo
+    info: Mapping
     created: bool
-    evicted: tuple[WorkspaceInfo, ...]
+    evicted: tuple[Mapping, ...]
     left: str | None
     updated: bool = False
 
@@ -197,7 +184,7 @@ class WorkspaceManager:
         self._cluster = Cluster(kube, namespace=namespace, warmpool=warmpool)
         self.records = Records(redis)
         # Pod IP -> sandboxd endpoint; tests map it onto a local sandboxd with published ports.
-        self._endpoint = endpoint
+        self.endpoint = endpoint
         # Whether sandboxd on a pod IP answers /v1/health; tests that have no sandboxd pass their own.
         self._healthy = healthy or self._sandboxd_healthy
         self._local_locks: defaultdict[tuple[int, str], asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -219,11 +206,9 @@ class WorkspaceManager:
     ) -> Session:
         """A lazy per-invocation handle (no I/O until the model first uses a workspace). ``workspace``
         pre-selects one (a job's report); otherwise the model selects with ``open_workspace``."""
-        if not self.configured:
-            raise SandboxNotConfigured("工作区未配置（没有设置 YGG_SANDBOX_TOKEN）")
         return Session(self, group_id, invocation_id=invocation_id, cfg=cfg, workspace=workspace)
 
-    async def get(self, group_id: int, name: str) -> WorkspaceInfo | None:
+    async def get(self, group_id: int, name: str) -> Mapping | None:
         """One workspace; ``None`` when there is none by that name (a record whose claim is gone is dropped)."""
         m = await self.records.load(group_id, name)
         if m is None:
@@ -231,26 +216,20 @@ class WorkspaceManager:
         if not m.pending and await self._cluster.claim(m.claim) is None:
             await self._drop(m, reason="claim gone")
             return None
-        return m.info(await self.records.job_ids(m))
+        return m
 
-    async def workspaces(self, group_id: int) -> list[WorkspaceInfo]:
-        """The group's workspaces (pending ones included), most recently used first; records whose claim is gone
-        are dropped."""
-        mappings = await self.records.group(group_id)
+    async def workspaces(self, group_id: int | None = None) -> list[Mapping]:
+        """The group's workspaces (every group's without one), pending ones included, most recently used first;
+        records whose claim is gone are dropped."""
+        mappings = await (self.records.all() if group_id is None else self.records.group(group_id))
         live = await self._cluster.live_claims(group_id) if any(not m.pending for m in mappings) else set()
-        out: list[WorkspaceInfo] = []
+        out: list[Mapping] = []
         for m in mappings:
             if not m.pending and m.claim not in live:
                 await self._drop(m, reason="claim gone")
                 continue
-            out.append(m.info(await self.records.job_ids(m)))
+            out.append(m)
         return sorted(out, key=lambda w: w.last_used, reverse=True)
-
-    async def list(self) -> list[WorkspaceInfo]:
-        """Every group's workspaces (console, metrics); pending ones included."""
-        mappings = await self.records.all()
-        live = await self._cluster.live_claims()
-        return [m.info(await self.records.job_ids(m)) for m in mappings if m.pending or m.claim in live]
 
     async def listing(self, group_id: int, *, current: str | None = None) -> str:
         """The group's workspaces as text for the model ("" when it has none)."""
@@ -262,7 +241,7 @@ class WorkspaceManager:
             current=current,
         )
 
-    async def status(self, info: WorkspaceInfo, *, current: str | None = None) -> str:
+    async def status(self, info: Mapping, *, current: str | None = None) -> str:
         """One workspace as text for the model, like a ``listing`` entry."""
         titles = await self.records.job_titles(info.jobs)
         return format_workspaces([info], now=time.time(), titles=titles, current=current)
@@ -270,10 +249,34 @@ class WorkspaceManager:
     async def describe(self, group_id: int, name: str) -> str | None:
         """Files and the head of NOTES.md of a live workspace; ``None`` when pending, gone or unreadable."""
         try:
-            return await self._describe(group_id, name)
+            found = await self.backend_for(group_id, name)
+            if found is None:
+                return None
+            backend, _ = found
+            try:
+                tree = await backend.exec(["/bin/sh", "-c", TREE_SCRIPT, "sh", DEFAULT_ROOT], seconds=10, retry=False)
+                notes = await backend.exec(
+                    [
+                        "/bin/sh",
+                        "-c",
+                        f'[ -f "$1" ] && head -c {_NOTES_CHARS * 4} -- "$1"',
+                        "sh",
+                        f"{DEFAULT_ROOT}/NOTES.md",
+                    ],
+                    seconds=10,
+                    retry=False,
+                )
+            finally:
+                await backend.aclose()
         except Exception:
             LOGGER.exception("sandbox describe failed for group {} workspace {}", group_id, name)
             return None
+        listing = format_tree(tree.stdout.decode("utf-8", "replace")) if tree.exit_code == 0 else ""
+        parts = [f"文件（{DEFAULT_ROOT}）：\n{listing}" if listing else f"文件（{DEFAULT_ROOT}）：（空）"]
+        if notes.exit_code == 0 and notes.stdout.strip():
+            text = notes.stdout.decode("utf-8", "replace")[:_NOTES_CHARS]
+            parts.append(f"NOTES.md 开头：\n{text.rstrip()}")
+        return "\n\n".join(parts)
 
     async def reserve(
         self,
@@ -283,7 +286,7 @@ class WorkspaceManager:
         cfg: ToolSettings,
         *,
         mine: tuple[str, str] | None = None,
-    ) -> list[WorkspaceInfo]:
+    ) -> list[Mapping]:
         """Add the pending record of a new workspace, evicting the group's least recently used ones that no
         invocation uses and no background job runs in while the group is at its cap (``mine``: the caller's own
         attached workspace as (name, claim), which only the caller uses; a newer pod under the same name is not
@@ -304,7 +307,7 @@ class WorkspaceManager:
                     f"已经有叫「{name}」的工作区了（{existing.description}）：要继续用它就不要传 new=True，"
                     "要新建就换个名字。"
                 )
-            evicted: list[WorkspaceInfo] = []
+            evicted: list[Mapping] = []
             excess = len(current) - cap + 1
             # Snapshot `active` / jobs only pick candidates: the destroy re-checks both atomically.
             for w in sorted(current, key=lambda w: w.last_used):
@@ -380,21 +383,9 @@ class WorkspaceManager:
         self._audit(None, "destroy_all", reason=reason, destroyed=destroyed)
         return destroyed
 
-    async def reconcile(self) -> None:
-        try:
-            mappings = [m for m in await self.records.all() if not m.pending]
-            if not mappings:
-                return
-            live = await self._cluster.live_claims()
-            for m in mappings:
-                if m.claim not in live:
-                    await self._drop(m, reason="claim gone (reconcile)")
-        except Exception:
-            LOGGER.exception("sandbox reconcile failed")
-
     async def backend_for(self, group_id: int, name: str) -> tuple[SandboxdWorkspace, str] | None:
         """A backend bound to the workspace's current pod plus its claim name, for work outside an invocation
-        (background jobs): no ``active`` counting, never creates a pod. ``None`` when the workspace has no live
+        (background jobs, reading it): takes no lease, never creates a pod. ``None`` when the workspace has no live
         pod. The caller closes it with ``aclose()``."""
         m = await self.records.load(group_id, name)
         if m is None or m.pending:
@@ -412,7 +403,7 @@ class WorkspaceManager:
             return await self._cluster.claim(claim_id) is not None
 
         backend = SandboxdWorkspace(
-            resolver=StaticResolver(self._endpoint(ip or m.pod_ip), claim_id, alive=alive),
+            resolver=StaticResolver(self.endpoint(ip or m.pod_ip), claim_id, alive=alive),
             token=self.token,
             ref=WorkspaceRef(provider=PROVIDER, id=claim_id),
             audit={"group": group_id, "workspace": name},
@@ -440,7 +431,9 @@ class WorkspaceManager:
         self._audit(group_id, "extend", workspace=name, claim=claim, max_until=round(m.max_until))
         return m.max_until
 
-    async def publish(self, group_id: int, name: str, port: int, cfg: ToolSettings, *, audit: dict[str, Any]) -> Link:
+    async def publish(
+        self, group_id: int, name: str, port: int, cfg: ToolSettings, *, audit: dict[str, Any]
+    ) -> LinkRecord:
         """Give ``port`` of the workspace a public link. The listener must already run on all interfaces; it and
         its process tree are spared by the reap while the link lives, and the workspace then lives to its hard
         cap. Publishing a port that already has a link returns that link."""
@@ -454,7 +447,7 @@ class WorkspaceManager:
             if m is None or m.pending:
                 raise SandboxError("工作区已经被重置或回收，没法公开端口。")
             if existing := next((x for x in m.links if x.port == port), None):
-                return existing.public()
+                return existing
             if len(m.links) >= cfg.sandbox_max_links:
                 raise SandboxError(f"每个工作区最多 {cfg.sandbox_max_links} 个公开链接，先 unpublish 一个")
             listener = await self._listener(group_id, name, port)
@@ -492,7 +485,7 @@ class WorkspaceManager:
             command=link.command[:500],
             **audit,
         )
-        return link.public()
+        return link
 
     async def unpublish(self, group_id: int, name: str, port: int, cfg: ToolSettings, *, audit: dict[str, Any]) -> bool:
         """Remove the public link of ``port`` (the process keeps running); False when it has none."""
@@ -514,10 +507,9 @@ class WorkspaceManager:
             raise SandboxError("工作区已经被回收，没法公开端口。")
         backend, _ = found
         try:
-            result = await backend.exec([_YGG, "port", str(port)], seconds=20)
+            return parse_listener(port, await backend.ygg("port", str(port), seconds=20))
         finally:
             await backend.aclose()
-        return parse_listener(port, result.exit_code, result.stdout, result.stderr)
 
     # --- records --------------------------------------------------------------------------------------------
 
@@ -526,7 +518,7 @@ class WorkspaceManager:
         if await self.records.drop(m):
             self._audit(m.group_id, "drop_mapping", workspace=m.name, claim=m.claim, reason=reason)
 
-    async def _drop_unused(self, group_id: int, name: str) -> None:
+    async def drop_unused(self, group_id: int, name: str) -> None:
         """Remove a reservation nobody created a pod for (the invocation that made it ended without using it)."""
         async with self.records.ws_lock(group_id, name, wait=_CLOSE_LOCK_WAIT) as got:
             if not got:
@@ -572,7 +564,7 @@ class WorkspaceManager:
     async def _retire(self, m: Mapping, *, reason: str) -> None:
         """Make the record pending (a fresh pod on next use) whatever uses its current pod; the pod itself is left
         alone (gone already, or expiring on its own under the invocations still using it)."""
-        await self.records.retire(m)
+        await self.records.take_if_idle(m, max_active=sys.maxsize, keep_record=True)
         self._audit(m.group_id, "retire", workspace=m.name, claim=m.claim, reason=reason)
 
     async def _replace(self, m: Mapping, *, reason: str) -> None:
@@ -594,7 +586,7 @@ class WorkspaceManager:
 
     async def _sandboxd_healthy(self, http: httpx.AsyncClient, ip: str) -> bool:
         try:
-            return (await http.get(f"{self._endpoint(ip).rest_url}/v1/health")).status_code == 200
+            return (await http.get(f"{self.endpoint(ip).rest_url}/v1/health")).status_code == 200
         except httpx.HTTPError:
             return False
 
@@ -633,35 +625,23 @@ class WorkspaceManager:
                 f"同时存在的工作区已达上限（{cfg.sandbox_max_workspaces} 个），而且都在使用中或有后台任务，稍后再试。"
             )
 
-    def endpoint(self, pod_ip: str) -> Endpoint:
-        """Resolve sandboxd endpoint for ``pod_ip``."""
-        return self._endpoint(pod_ip)
-
-    async def drop_unused(self, group_id: int, name: str) -> None:
-        """Drop a pending reservation that an invocation never attached to."""
-        await self._drop_unused(group_id, name)
-
-    async def refresh_endpoint(self, mapping: Mapping | None, ref_id: str) -> tuple[Endpoint | None, bool]:
-        """Re-check a live claim after a connection error; returns ``(endpoint, dropped)``."""
+    async def refresh_endpoint(self, mapping: Mapping | None, ref_id: str) -> Endpoint | None:
+        """Re-check a live claim after a connection error: its endpoint, or ``None`` when it is gone."""
         claim = await self._cluster.claim(ref_id)
         if claim is None:
-            dropped = False
             if mapping is not None and mapping.claim == ref_id:
                 await self._drop(mapping, reason="claim gone mid-invocation")
-                dropped = True
-            return None, dropped
+            return None
         _, ip, _, _ = claim_ready(claim)
         if ip:
-            return self._endpoint(ip), False
-        return (self._endpoint(mapping.pod_ip) if mapping else None), False
+            return self.endpoint(ip)
+        return self.endpoint(mapping.pod_ip) if mapping else None
 
-    async def renew_session(self, group_id: int, name: str, claim: str, cfg: ToolSettings, *, lease_id: str) -> bool:
-        """Renew both the invocation's TTL lease and the claim's shutdown time."""
+    async def renew_session(self, group_id: int, name: str, claim: str, cfg: ToolSettings, *, lease_id: str) -> None:
+        """Renew both the invocation's lease (taken again if it ran out) and the claim's shutdown time."""
         m = await self.records.load(group_id, name)
-        if m is None or m.claim != claim:
-            return False
-        await self.records.renew_lease(m, lease_id)
-        return await self._renew(m, cfg)
+        if m is not None and m.claim == claim and await self.records.acquire_lease(m, lease_id):
+            await self._renew(m, cfg)
 
     async def release_session(
         self,
@@ -689,39 +669,9 @@ class WorkspaceManager:
                     return
             await self._renew(m, cfg)
 
-    async def reset_session(
-        self,
-        group_id: int,
-        name: str,
-        *,
-        invocation_id: str | None,
-        active_claim: str | None,
-    ) -> str:
-        """Reset workspace ``name`` for an active session.
-
-        Returns ``missing`` | ``pending`` | ``deferred`` | ``destroyed``.
-        """
-        async with self._local_locks[group_id, name]:
-            m = await self.records.load(group_id, name)
-            if m is None:
-                return "missing"
-            if m.pending:
-                return "pending"
-            mine = active_claim is not None and active_claim == m.claim
-            reason = f"reset_workspace ({invocation_id})"
-            destroyed = await self._destroy_if_idle(
-                m, reason=reason, max_active=int(mine), mark_recreate=True, check_jobs=True, keep_record=True
-            )
-            if destroyed == _BUSY_JOBS:
-                raise SandboxError("有后台任务在运行，先用 cancel_job 取消")
-            if destroyed == 0:
-                self._audit(group_id, "reset_deferred", workspace=name, invocation=invocation_id, claim=m.claim)
-                return "deferred"
-            return "destroyed"
-
     async def _create(self, m: Mapping, cfg: ToolSettings, *, lease_id: str) -> Mapping:
-        """Create the pod of pending record ``m`` (under its workspace lock) and record it, already counting the
-        caller in ``active`` (atomically with the claim, so no eviction sees it unused in between)."""
+        """Create the pod of pending record ``m`` (under its workspace lock) and record it together with the caller's
+        lease (atomically with the claim, so no eviction sees it unused in between)."""
         await self._evict_for(m, cfg)
         now = time.time()
         if not await self.records.touch_pending(m.group_id, m.name, now):
@@ -748,7 +698,6 @@ class WorkspaceManager:
                 last_used=now,
                 expires_at=expires,
                 max_until=max_until,
-                active=1,
             )
             if not await self.records.set_claim(new, lease_id=lease_id):
                 raise WorkspaceMissing(f"工作区「{m.name}」在创建过程中被删除了。")
@@ -823,10 +772,8 @@ class WorkspaceManager:
                 if usable is None:
                     notice = why
                     continue
-                active = await self.records.acquire_lease(usable, lease_id)
-                if active < 0:
+                if not await self.records.acquire_lease(usable, lease_id):
                     continue  # replaced meanwhile (lock expired under a slow holder): look again
-                usable.active = active
                 try:
                     alive = await self._renew(usable, cfg)
                 except BaseException:
@@ -837,45 +784,6 @@ class WorkspaceManager:
                 await self.records.release_lease(usable, lease_id)
                 await self._retire(usable, reason="claim gone")
                 notice = _GONE_NOTICE
-
-    # --- describe -------------------------------------------------------------------------------------------
-
-    async def _describe(self, group_id: int, name: str) -> str | None:
-        m = await self.records.load(group_id, name)
-        if m is None or m.pending:
-            return None
-        claim = await self._cluster.claim(m.claim)
-        if claim is None:
-            await self._drop(m, reason="claim gone (describe)")
-            return None
-        _, ip, _, _ = claim_ready(claim)
-        backend = SandboxdWorkspace(
-            resolver=StaticResolver(self._endpoint(ip or m.pod_ip), m.claim),
-            token=self.token,
-            ref=WorkspaceRef(provider=PROVIDER, id=m.claim),
-        )
-        try:
-            tree = await backend.exec(["/bin/sh", "-c", TREE_SCRIPT, "sh", DEFAULT_ROOT], seconds=10, retry=False)
-            notes = await backend.exec(
-                [
-                    "/bin/sh",
-                    "-c",
-                    f'[ -f "$1" ] && head -c {_NOTES_CHARS * 4} -- "$1"',
-                    "sh",
-                    f"{DEFAULT_ROOT}/NOTES.md",
-                ],
-                seconds=10,
-                retry=False,
-            )
-        finally:
-            await backend.aclose()
-        parts: list[str] = []
-        listing = format_tree(tree.stdout.decode("utf-8", "replace")) if tree.exit_code == 0 else ""
-        parts.append(f"文件（{DEFAULT_ROOT}）：\n{listing}" if listing else f"文件（{DEFAULT_ROOT}）：（空）")
-        if notes.exit_code == 0 and notes.stdout.strip():
-            text = notes.stdout.decode("utf-8", "replace")[:_NOTES_CHARS]
-            parts.append(f"NOTES.md 开头：\n{text.rstrip()}")
-        return "\n\n".join(parts)
 
     @staticmethod
     def _audit(group_id: int | None, action: str, **fields: Any) -> None:
@@ -903,14 +811,14 @@ class Session:
         self._lease_id = f"{invocation_id or 's'}-{link_id()}"
         self._cfg = cfg
         self._name = workspace
-        self._mapping: Mapping | None = None
-        self._counted = False
-        self._renewed_at = 0.0  # monotonic time of this session's last claim renewal
+        self._held: Mapping | None = None  # the workspace this session holds a lease on
+        self._releasing = False
+        self._renewed_at = 0.0  # monotonic time of this session's last lease and claim renewal
         self._reserved: set[str] = set()  # created by this invocation and not used yet
         self.backend = SandboxdWorkspace(
             resolver=self,
             token=mgr.token,
-            limits=CommandLimits.from_settings(cfg),
+            cfg=cfg,
             audit={"group": group_id, "invocation": invocation_id},
         )
 
@@ -918,11 +826,6 @@ class Session:
     def name(self) -> str | None:
         """The selected workspace."""
         return self._name
-
-    @property
-    def used(self) -> bool:
-        """Whether this invocation is attached to (and counted in) the selected workspace."""
-        return self._counted
 
     # --- selecting --------------------------------------------------------------------------------------------
 
@@ -961,16 +864,15 @@ class Session:
         if (why := name_error(name)) is not None:
             raise SandboxError(why)
         description = clean_description(description)
-        evicted: list[WorkspaceInfo] = []
+        evicted: list[Mapping] = []
         updated = False
         if new:
-            mine = (self._mapping.name, self._mapping.claim) if self._counted and self._mapping is not None else None
+            mine = (self._held.name, self._held.claim) if self._held is not None else None
             evicted = await self._mgr.reserve(self._group_id, name, description, self._cfg, mine=mine)
             self._reserved.add(name)
             if mine is not None and any((w.name, w.claim) == mine for w in evicted):
                 # This invocation's own workspace made room: there is nothing left to release or reap.
-                self._counted, self._mapping = False, None
-                await self.backend.detach()
+                await self._let_go()
         else:
             info = await self._mgr.get(self._group_id, name)
             if info is None:
@@ -986,9 +888,9 @@ class Session:
             raise SandboxError(f"工作区「{name}」刚被回收了。\n{await self.listing()}")
         return Opened(info=info, created=new, evicted=tuple(evicted), left=left, updated=updated)
 
-    async def summary(self, opened: Opened, *, files: bool = True) -> str:
+    async def summary(self, opened: Opened) -> str:
         """What ``open`` did, for the model: the switch, evictions (their links die with them), and the selected
-        workspace's state, plus (``files``) its file listing and the head of NOTES.md."""
+        workspace's state, its file listing and the head of NOTES.md."""
         w = opened.info
         lines: list[str] = []
         if opened.left:
@@ -1012,7 +914,7 @@ class Session:
             f"已选中工作区「{w.name}」{updated}；之后的 sh、py 等都在这个工作区里。",
             await self._mgr.status(w, current=w.name),
         ]
-        if files and (described := await self._mgr.describe(self._group_id, w.name)):
+        if described := await self._mgr.describe(self._group_id, w.name):
             lines.append(described)
         return "\n".join(lines)
 
@@ -1023,21 +925,24 @@ class Session:
             return None
         await self.backend.settle()
         try:
-            if self._counted and self._mapping is not None:
-                await self._release(self._mapping)
+            await self._release()
         finally:
-            self._counted, self._mapping = False, None
-            await self.backend.detach()
+            await self._let_go()
             self._name = name
         return previous
 
+    async def _let_go(self) -> None:
+        """Forget the pod in use (released, or destroyed): the next operation attaches anew."""
+        self._held = None
+        await self.backend.detach()
+
     # --- WorkspaceResolver ----------------------------------------------------------------------------------
 
-    async def acquire(self, ref: WorkspaceRef | None, on_ref: Callable[[WorkspaceRef], None]) -> Attachment:
+    async def acquire(self, ref: WorkspaceRef | None) -> Attachment:
         name = self._name
         if name is None:
             raise SandboxToolError(await self._unselected())
-        if ref is not None and (self._mapping is None or ref.id != self._mapping.claim):
+        if ref is not None and (self._held is None or ref.id != self._held.claim):
             raise WorkspaceUnavailableError("工作区已失效（沙箱已不存在），里面的文件都没了。")
         try:
             m, notice = await self._mgr.attach(self._group_id, name, self._cfg, lease_id=self._lease_id)
@@ -1050,30 +955,25 @@ class Session:
         except Exception as e:
             LOGGER.exception("sandbox acquisition failed for group {} workspace {}", self._group_id, name)
             raise SandboxToolError("工作区暂时不可用（内部错误），稍后再试。") from e
-        self._mapping = m
-        self._counted = True
+        self._held = m
         self._reserved.discard(name)
         self._renewed_at = time.monotonic()  # attach renewed it
-        # Recorded only once the workspace is Ready: a claim that never became ready was deleted again, and the
-        # next operation must create a fresh one rather than attach to it.
-        on_ref(WorkspaceRef(provider=PROVIDER, id=m.claim))
-        return Attachment(self._mgr.endpoint(m.pod_ip), notice)
+        return Attachment(WorkspaceRef(provider=PROVIDER, id=m.claim), self._mgr.endpoint(m.pod_ip), notice)
 
     async def refresh(self, ref: WorkspaceRef) -> Endpoint | None:
-        ep, dropped = await self._mgr.refresh_endpoint(self._mapping, ref.id)
-        if dropped:
-            self._counted = False
-        return ep
+        return await self._mgr.refresh_endpoint(self._held, ref.id)
 
     async def touch(self, ref: WorkspaceRef) -> None:
-        """Renew the claim and TTL lease during a long run (model turns between commands count as idle time to the
-        controller): at most every quarter of the idle timeout, from the freshly loaded record so live links
+        """Renew the claim and the lease during a long run (model turns between commands count as idle time to the
+        controller): well within the idle timeout and the lease's own, from the freshly loaded record so live links
         keep their longer lifetime."""
         now = time.monotonic()
-        if not self._counted or self._mapping is None or now - self._renewed_at < self._cfg.sandbox_idle_min * 60 / 4:
+        if self._held is None or self._releasing:  # the reap's own command must not renew the lease
+            return
+        if now - self._renewed_at < min(self._cfg.sandbox_idle_min * 60 / 4, LEASE_TTL_S / 3):
             return
         self._renewed_at = now
-        await self._mgr.renew_session(self._group_id, self._mapping.name, ref.id, self._cfg, lease_id=self._lease_id)
+        await self._mgr.renew_session(self._group_id, self._held.name, ref.id, self._cfg, lease_id=self._lease_id)
 
     # --- bot tools ------------------------------------------------------------------------------------------
 
@@ -1102,7 +1002,7 @@ class Session:
             raise SandboxError(f"文件太大（上限 {fmt_size(max_bytes)}）：{path}")
         return data
 
-    async def publish(self, port: int) -> Link:
+    async def publish(self, port: int) -> LinkRecord:
         name = await self.require()
         audit = {"invocation": self._invocation_id}
         return await self._mgr.publish(self._group_id, name, port, self._cfg, audit=audit)
@@ -1115,29 +1015,37 @@ class Session:
     async def keep_kernel(self, pid: int | None) -> None:
         """Record the workspace's IPython kernel from a ``py`` result so the end-of-invocation reap spares it;
         ``None`` (the kernel died) forgets it."""
-        if self._mapping is None:
+        if self._held is None:
             return
-        await self._mgr.records.set_kernel(self._group_id, self._mapping.name, pid)
+        await self._mgr.records.set_kernel(self._group_id, self._held.name, pid)
 
     async def reset(self) -> str:
         """Empty the selected workspace: its pod is destroyed and a fresh one is created on next use, under the
         same name and description."""
         name = await self.require()
-        active_claim = self._mapping.claim if self._counted and self._mapping is not None else None
-        outcome = await self._mgr.reset_session(
-            self._group_id, name, invocation_id=self._invocation_id, active_claim=active_claim
-        )
-        if outcome == "missing":
-            self._name = None
-            raise SandboxError(f"工作区「{name}」已经不存在了。\n{await self.listing()}")
-        if outcome == "pending":
-            await self.backend.detach()
-            self._counted, self._mapping = False, None
-            return f"工作区「{name}」现在是空的（还没启动），不用重置。"
-        if outcome == "deferred":
+        mgr, group_id = self._mgr, self._group_id
+        async with mgr._local_locks[group_id, name]:
+            m = await mgr.records.load(group_id, name)
+            if m is None:
+                self._name = None
+                raise SandboxError(f"工作区「{name}」已经不存在了。\n{await self.listing()}")
+            if m.pending:
+                await self._let_go()
+                return f"工作区「{name}」现在是空的（还没启动），不用重置。"
+            destroyed = await mgr._destroy_if_idle(
+                m,
+                reason=f"reset_workspace ({self._invocation_id})",
+                max_active=int(self._held is not None and self._held.claim == m.claim),
+                mark_recreate=True,
+                check_jobs=True,
+                keep_record=True,
+            )
+        if destroyed == _BUSY_JOBS:
+            raise SandboxError("有后台任务在运行，先用 cancel_job 取消")
+        if destroyed == 0:
+            mgr._audit(group_id, "reset_deferred", workspace=name, invocation=self._invocation_id, claim=m.claim)
             return f"有其他请求正在使用工作区「{name}」，等它们结束后会重建；这次请求里文件还在。"
-        await self.backend.detach()
-        self._counted, self._mapping = False, None
+        await self._let_go()
         return (
             f"工作区「{name}」已清空：之前的文件、装的依赖和公开链接都没了，下次用到时会新建一个空的"
             "（名字和说明不变，用完记得更新说明）。"
@@ -1148,22 +1056,26 @@ class Session:
             # An acquisition still in flight (a tool call cancelled mid-attach) may yet hold a lease; wait for it so
             # the lease is released, not leaked.
             await self.backend.settle()
-            if self._counted and self._mapping is not None:
-                await self._release(self._mapping)
+            await self._release()
             for name in sorted(self._reserved):
                 await self._mgr.drop_unused(self._group_id, name)
         except Exception:
             LOGGER.exception("sandbox session close failed for group {}", self._group_id)
         finally:
-            self._counted = False
             self._reserved.clear()
             try:
                 await self.backend.aclose()
             except Exception:
                 LOGGER.exception("closing sandbox connections failed")
 
-    async def _release(self, mine: Mapping) -> None:
-        await self._mgr.release_session(mine, self._cfg, lease_id=self._lease_id, reap=self._reap)
+    async def _release(self) -> None:
+        if self._held is None:
+            return
+        self._releasing = True
+        try:
+            await self._mgr.release_session(self._held, self._cfg, lease_id=self._lease_id, reap=self._reap)
+        finally:
+            self._held, self._releasing = None, False
 
     async def _reap(self, m: Mapping) -> None:
         keep = await self._mgr.records.keep(self._group_id, m.name)

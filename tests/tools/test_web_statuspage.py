@@ -6,8 +6,8 @@ import httpx
 
 from tests.support.routes import Routes
 from tests.support.web import ask
-from yggdrasil.tools.web import read_url
 from yggdrasil.tools.web.adapters import statuspage
+from yggdrasil.tools.web.fetch import read_url
 
 STATUSPAGE_INCIDENT = {
     "page": {"id": "p1", "name": "Example Cloud", "url": "https://status.example.com", "time_zone": "Etc/UTC"},

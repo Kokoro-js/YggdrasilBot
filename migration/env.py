@@ -7,9 +7,9 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-import yggdrasil.db.models  # noqa: F401  (register tables)
-from yggdrasil.config import DB_CONFIG
-from yggdrasil.db.base import Base
+import yggdrasil.core.db.models  # noqa: F401  (register tables)
+from yggdrasil.core.config import DB_CONFIG
+from yggdrasil.core.db.base import Base
 
 config = context.config
 config.set_main_option("sqlalchemy.url", DB_CONFIG.dsn.replace("%", "%%"))
@@ -23,7 +23,7 @@ def include_object(obj, name, type_, reflected, compare_to):
     # Never drop objects we don't own (the ParadeDB image ships PostGIS/tiger tables).
     if reflected and compare_to is None:
         return False
-    # Monthly partitions are managed by yggdrasil.db.partitions, BM25 indexes by raw SQL.
+    # Monthly partitions are managed by yggdrasil.core.db.partitions, BM25 indexes by raw SQL.
     if type_ == "table" and name and _PARTITION.match(name):
         return False
     if type_ == "index" and name and (name.endswith("_bm25") or _PARTITION.match(name.rsplit("_", 1)[0])):

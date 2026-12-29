@@ -198,10 +198,6 @@ def _outgoing(seg: Segment) -> dict[str, Any]:
             return {"type": "text", "data": {"text": d["text"]}}
         case "mention":
             return {"type": "mention", "data": {"user_id": int(d["user_id"])}}
-        case "mention_all":
-            return {"type": "mention_all", "data": {}}
-        case "face":
-            return {"type": "face", "data": {"face_id": str(d["face_id"]), "is_large": bool(d.get("is_large"))}}
         case "reply":
             return {"type": "reply", "data": {"message_seq": int(d["message_id"])}}
         case "image":

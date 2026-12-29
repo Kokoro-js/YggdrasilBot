@@ -6,8 +6,8 @@ from typing import Any
 import httpx
 import pytest
 
-from yggdrasil import audit
-from yggdrasil.db.models import ConfigAudit, EmbedSpace
+from yggdrasil.core import audit
+from yggdrasil.core.db.models import ConfigAudit, EmbedSpace
 
 
 class _FakeSession:

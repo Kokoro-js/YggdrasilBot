@@ -1,19 +1,30 @@
 """Xiaohongshu (rednote): a note's text, numbers and pictures from the state its page embeds, and xhslink links."""
 
 import asyncio
-import json
 import re
 import string
-from datetime import UTC, datetime
 
 import httpx
 from curl_cffi.requests.exceptions import RequestException as CurlRequestError
 
+from yggdrasil.core.errors import ToolError
 from yggdrasil.core.log import LOGGER
 from yggdrasil.tools.docs import decode_html
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.tools.post import Block, Count, Icon, Media, Post
+from yggdrasil.tools.shapes import (
+    MAX_COUNT,
+    as_count,
+    as_dict,
+    as_list,
+    as_text,
+    cn_count,
+    cn_minute,
+    cn_time,
+    epoch,
+    fmt_duration,
+)
 from yggdrasil.tools.ssrf import impersonated_stream
-from yggdrasil.tools.web.adapters.common import cn_count, cn_time, fmt_duration, main_response
+from yggdrasil.tools.web.adapters.common import MAX_IMAGES, attached_pictures, main_response, parse_json
 from yggdrasil.tools.web.model import MAX_HTML_BYTES, AdapterResult, Extracted, Unreadable, read_capped
 
 HOSTS = ("www.xiaohongshu.com", "xiaohongshu.com", "www.rednote.com", "rednote.com")
@@ -34,8 +45,6 @@ _TOPIC_RE = re.compile(r"#([^#\[\]\n]{1,64})\[[^#\[\]\n]{1,8}\]#")
 # Counts come as display strings: "1,483", "1.2万", "10万+".
 _COUNT_RE = re.compile(r"\d[\d,.]{0,12}[万亿wWkK]?\+?")
 _COUNTS = (("点赞", "likedCount"), ("收藏", "collectedCount"), ("评论", "commentCount"), ("分享", "shareCount"))
-_MAX_COUNT = 10**15
-_MAX_IMAGES = 4
 _MAX_TAGS = 20
 _MAX_TITLE_CHARS = 60
 _MAX_REFUSAL_CHARS = 100
@@ -45,7 +54,7 @@ _REFUSAL_HINT = (
 )
 
 
-async def short_link(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
+async def short_link(client: httpx.AsyncClient, url: httpx.URL) -> str | None:
     """The note an xhslink.com link points to, with its query: the ``xsec_token`` in it opens the note's page."""
     if not _SHORT_PATH_RE.match(url.path):
         return None
@@ -55,13 +64,76 @@ async def short_link(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult
     return str(resp.url.join(location))
 
 
+def short_link_key(url: httpx.URL) -> str | None:
+    return f"{url.host}{url.path}" if _SHORT_PATH_RE.match(url.path) else None
+
+
 async def note(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
-    """A note from the state its page embeds. The page shows it to logged-out visitors only with the share link's
-    ``xsec_token``; without one it redirects to a 404 page, as it does for notes that are gone or restricted."""
     match = _NOTE_PATH_RE.match(url.path)
     if match is None:
         return None
     note_id = match.group(1)
+    found = await _note(url, note_id)
+    if found is None:
+        return None
+    title = as_text(found.get("title")).strip() or _first_line(clean_desc(found.get("desc"))) or f"笔记 {note_id}"
+    return Extracted(
+        f"https://www.xiaohongshu.com/explore/{note_id}",
+        f"{title} - 小红书",
+        format_xiaohongshu(found),
+        "xiaohongshu",
+        images=_images(found)[:MAX_IMAGES],
+    )
+
+
+def card_key(url: httpx.URL) -> str | None:
+    match = _NOTE_PATH_RE.match(url.path)
+    return f"xiaohongshu:{match.group(1)}" if match is not None else None
+
+
+async def card(client: httpx.AsyncClient, url: httpx.URL) -> Post | None:
+    match = _NOTE_PATH_RE.match(url.path)
+    found = await _note(url, match.group(1)) if match is not None else None
+    if match is None or found is None:
+        return None
+    # The link keeps its share token: without it nobody can open the note, nor can a later read of the card's link.
+    token = {k: v for k in ("xsec_token", "xsec_source") if (v := url.params.get(k))}
+    link = httpx.URL(f"https://www.xiaohongshu.com/explore/{match.group(1)}").copy_merge_params(token)
+    return _card_post(found, str(link).removesuffix("?"))
+
+
+def _card_post(found: dict, link: str) -> Post:
+    user, interact = as_dict(found.get("user")), as_dict(found.get("interactInfo"))
+    place = as_text(found.get("ipLocation")).strip()
+    when = epoch(found.get("time"), ms=True)
+    pictures = _images(found)
+    if found.get("type") == "video":
+        seconds = _seconds(as_dict(as_dict(found.get("video")).get("capa")).get("duration"))
+        media = [Media("video", pictures[0] if pictures else "", duration_s=seconds or None)]
+    else:
+        media = [Media("photo", picture) for picture in pictures]
+    counts: tuple[tuple[Icon, str, str], ...] = (
+        ("likes", "赞", "likedCount"),
+        ("favorites", "收藏", "collectedCount"),
+        ("replies", "评论", "commentCount"),
+        ("shares", "分享", "shareCount"),
+    )
+    return Post(
+        site="xiaohongshu",
+        url=link,
+        author=as_text(user.get("nickname")).strip() or "小红书用户",
+        avatar=as_text(user.get("avatar")),
+        when=cn_minute(when) if when else "",
+        facts=[f"IP 属地 {place}"] if place else [],
+        blocks=[Block("title", as_text(found.get("title"))), Block("text", clean_desc(found.get("desc")))],
+        media=media,
+        counts=[Count(icon, label, shown) for icon, label, key in counts if (shown := _count(interact.get(key)))],
+    )
+
+
+async def _note(url: httpx.URL, note_id: str) -> dict | None:
+    """A note from the state its page embeds. The page shows it to logged-out visitors only with the share link's
+    ``xsec_token``; without one it redirects to a 404 page, as it does for notes that are gone or restricted."""
     page = await _page(url)
     if page is None:
         return None
@@ -75,15 +147,8 @@ async def note(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     if found is None:
         if refusal := refusal_in_state(state):
             raise Unreadable(f"小红书说「{refusal}」：{_REFUSAL_HINT}")
-        return None  # the login page, a captcha, or a page without the state: nothing definite
-    title = _text(found.get("title")).strip() or _first_line(clean_desc(found.get("desc"))) or f"笔记 {note_id}"
-    return Extracted(
-        f"https://www.xiaohongshu.com/explore/{note_id}",
-        f"{title} - 小红书",
-        format_xiaohongshu(found),
-        "xiaohongshu",
-        images=_images(found)[:_MAX_IMAGES],
-    )
+        # Without a refusal it is the login page, a captcha, or a page without the state: nothing definite.
+    return found
 
 
 async def _page(url: httpx.URL) -> tuple[httpx.URL, str | None] | None:
@@ -110,25 +175,22 @@ def page_state(html: str) -> object:
 
 def note_in_state(state: object, note_id: str) -> dict | None:
     """The note ``note_id`` in the page state; ``None`` when the state has no such note with content."""
-    detail = _dict(_dict(_dict(_dict(state).get("note")).get("noteDetailMap")).get(note_id))
-    found = _dict(detail.get("note"))
-    has_content = _text(found.get("title")).strip() or _text(found.get("desc")).strip() or _images(found)
+    detail = as_dict(as_dict(as_dict(as_dict(state).get("note")).get("noteDetailMap")).get(note_id))
+    found = as_dict(detail.get("note"))
+    has_content = as_text(found.get("title")).strip() or as_text(found.get("desc")).strip() or _images(found)
     return found if has_content else None
 
 
 def refusal_in_state(state: object) -> str | None:
     """What the site says when its note service refused the note (``当前内容存在限制无法展示``): the failed request's
     message, which comes as JSON in ``errMsg``."""
-    info = _dict(_dict(_dict(state).get("note")).get("serverRequestInfo"))
+    info = as_dict(as_dict(as_dict(state).get("note")).get("serverRequestInfo"))
     if info.get("state") != "fail":
         return None
-    raw = _text(info.get("errMsg")).strip()
-    try:
-        error = json.loads(raw)
-    except (ValueError, RecursionError):
-        error = None
+    raw = as_text(info.get("errMsg")).strip()
+    error = parse_json(raw)
     if isinstance(error, dict):
-        message = _text(_dict(error.get("data")).get("msg")) or _text(error.get("msg"))
+        message = as_text(as_dict(error.get("data")).get("msg")) or as_text(error.get("msg"))
     else:
         message = raw
     return message.strip()[:_MAX_REFUSAL_CHARS] or None
@@ -169,50 +231,49 @@ def js_object(source: str, start: int) -> object:
         parts.append(token)
         if depth <= 0:
             break
-    try:
-        return json.loads("".join(parts))
-    except (ValueError, RecursionError):
-        return None
+    return parse_json("".join(parts))
 
 
 def format_xiaohongshu(found: dict) -> str:
     """Title, facts, topics and description of a note, then what it carries besides text."""
-    user = _dict(found.get("user"))
-    facts = [f"作者 {_text(user.get('nickname')).strip() or '未知'}"]
-    if when := _when(found.get("time")):
+    user = as_dict(found.get("user"))
+    facts = [f"作者 {as_text(user.get('nickname')).strip() or '未知'}"]
+    if when := epoch(found.get("time"), ms=True):
         facts.append(cn_time(when))
-    if place := _text(found.get("ipLocation")).strip():
+    if place := as_text(found.get("ipLocation")).strip():
         facts.append(f"IP 属地 {place}")
-    interact = _dict(found.get("interactInfo"))
+    interact = as_dict(found.get("interactInfo"))
     facts += [f"{label} {shown}" for label, key in _COUNTS if (shown := _count(interact.get(key)))]
-    title = _text(found.get("title")).strip()
+    title = as_text(found.get("title")).strip()
     lines = [title] if title else []
     lines.append(" · ".join(facts))
-    tags = list(dict.fromkeys(n for t in _list(found.get("tagList")) if (n := _text(_dict(t).get("name")).strip())))
+    tags = list(
+        dict.fromkeys(n for t in as_list(found.get("tagList")) if (n := as_text(as_dict(t).get("name")).strip()))
+    )
     if tags:
         more = f"（共 {len(tags)} 个，只列出前 {_MAX_TAGS} 个）" if len(tags) > _MAX_TAGS else ""
         lines.append("话题：" + " ".join(f"#{tag}" for tag in tags[:_MAX_TAGS]) + more)
-    if label := _text(_dict(found.get("illegalInfo")).get("desc")).strip():
+    if label := as_text(as_dict(found.get("illegalInfo")).get("desc")).strip():
         lines.append(f"平台标注：{label}")
     desc = without_trailing_tags(clean_desc(found.get("desc")), tags[:_MAX_TAGS])
     lines += ["", desc or "（没有正文）", ""]
-    attached = min(len(_images(found)), _MAX_IMAGES)
+    attached = min(len(_images(found)), MAX_IMAGES)
     if found.get("type") == "video":
-        video = _dict(found.get("video"))
-        seconds = _seconds(_dict(video.get("capa")).get("duration"))
+        video = as_dict(found.get("video"))
+        seconds = _seconds(as_dict(video.get("capa")).get("duration"))
         length = f"，时长 {fmt_duration(seconds)}" if seconds else ""
         lines.append(f"这是视频笔记{length}：只读到了标题和文字，看不到视频画面，也听不到视频里说了什么。")
         if attached:
             lines.append("视频封面附在后面（图 1）。")
-    elif count := len(_list(found.get("imageList"))):
-        lines.append(f"图片 {count} 张{_attached(count, attached)}")
+    elif count := len(as_list(found.get("imageList"))):
+        lines.append(f"图片 {count} 张{attached_pictures(count, attached)}")
     lines.append("评论不在网页数据里，没有读到。")
     return "\n".join(lines)
 
 
 def clean_desc(value: object) -> str:
     """A description with its topic markup turned into plain hashtags and its blank lines collapsed."""
-    text = _TOPIC_RE.sub(r"#\1", _text(value))
+    text = _TOPIC_RE.sub(r"#\1", as_text(value))
     text = "\n".join(line.strip() for line in text.splitlines())
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
@@ -235,22 +296,15 @@ def without_trailing_tags(text: str, tags: list[str]) -> str:
     return text[:run_start].rstrip() if run_start < end else text
 
 
-def _attached(count: int, attached: int) -> str:
-    """Which of a post's ``count`` pictures come with the text."""
-    if not attached:
-        return "，没能取到图片地址，看不到图里的内容。"
-    refs = "图 1" if attached == 1 else f"图 1 到图 {attached}"
-    which = "附在后面" if attached == count else f"前 {attached} 张附在后面"
-    return f"，{which}（{refs}），图里的内容要看图才知道。"
-
-
 def _images(found: dict) -> list[str]:
     """The note's pictures (a video note's cover), full size, over HTTPS."""
     urls = []
-    for image in _list(found.get("imageList")):
-        image = _dict(image)
-        scenes = {_text(i.get("imageScene")): _text(i.get("url")) for i in _list(image.get("infoList")) if _dict(i)}
-        url = _text(image.get("urlDefault")) or scenes.get("WB_DFT") or _text(image.get("urlPre"))
+    for image in as_list(found.get("imageList")):
+        image = as_dict(image)
+        scenes = {
+            as_text(i.get("imageScene")): as_text(i.get("url")) for i in as_list(image.get("infoList")) if as_dict(i)
+        }
+        url = as_text(image.get("urlDefault")) or scenes.get("WB_DFT") or as_text(image.get("urlPre"))
         url = f"https://{url.removeprefix('http://')}" if url.startswith("http://") else url
         if url.startswith("https://") and len(url) <= 2048:
             urls.append(url)
@@ -264,34 +318,10 @@ def _first_line(text: str) -> str:
 
 def _count(value: object) -> str:
     """A count as the page shows it ("1,483", "1.2万"); empty when there is none."""
-    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < _MAX_COUNT:
-        return cn_count(value)
+    if (count := as_count(value)) is not None:
+        return cn_count(count)
     return value if isinstance(value, str) and _COUNT_RE.fullmatch(value) else ""
 
 
 def _seconds(value: object) -> int:
-    if isinstance(value, float) and 0 < value < _MAX_COUNT:
-        return round(value)
-    return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value < _MAX_COUNT else 0
-
-
-def _when(stamp: object) -> datetime | None:
-    """A millisecond epoch timestamp; ``None`` when it is not one."""
-    if isinstance(stamp, bool) or not isinstance(stamp, int) or not 0 < stamp < _MAX_COUNT:
-        return None
-    try:
-        return datetime.fromtimestamp(stamp / 1000, UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
-def _dict(value: object) -> dict:
-    return value if isinstance(value, dict) else {}
-
-
-def _list(value: object) -> list:
-    return value if isinstance(value, list) else []
-
-
-def _text(value: object) -> str:
-    return value if isinstance(value, str) else ""
+    return round(value) if isinstance(value, float) and 0 < value < MAX_COUNT else as_count(value) or 0

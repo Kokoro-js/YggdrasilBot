@@ -8,7 +8,9 @@ import httpx
 import pytest
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted, paginate, read_url
+from yggdrasil.tools.web.fetch import read_url
+from yggdrasil.tools.web.model import Extracted
+from yggdrasil.tools.web.page import paginate
 
 type LocalTier = Callable[[Extracted | Exception], list[str]]
 

@@ -12,11 +12,11 @@ from pydantic_ai import RunContext
 from tests.support.agent import run_ctx
 from tests.support.files import colors, png
 from tests.support.routes import Routes
-from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.tools.images import MAX_IMAGES, render_html, render_markdown, render_mermaid, reply_images
-from yggdrasil.config import APP_CONFIG
-from yggdrasil.schema import BotReply, Section
-from yggdrasil.settings import Settings
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.schema import BotReply, Section
+from yggdrasil.core.settings import Settings
+from yggdrasil.runs.agent.deps import Deps
+from yggdrasil.runs.agent.tools.images import MAX_IMAGES, render_html, render_markdown, render_mermaid, reply_images
 from yggdrasil.tools import render as renderer
 
 BASE = "http://render.example.com:8080"

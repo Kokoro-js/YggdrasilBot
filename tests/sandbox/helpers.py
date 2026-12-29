@@ -11,9 +11,10 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from pydantic_ai.workspaces import CommandResult, FileEntry
+from pydantic_ai.workspaces import FileEntry
 
 from tests.support.groups import fresh_group
+from yggdrasil.core.settings import ToolSettings
 from yggdrasil.sandbox.backend import (
     _SCRIPT_REALPATH,  # pyright: ignore[reportPrivateUsage]
     Connection,
@@ -24,7 +25,6 @@ from yggdrasil.sandbox.backend import (
 )
 from yggdrasil.sandbox.manager import WorkspaceManager
 from yggdrasil.sandbox.text import TREE_SCRIPT
-from yggdrasil.settings import ToolSettings
 
 SANDBOXD_REST = os.environ.get("YGG_TEST_SANDBOXD_REST")
 SANDBOXD_GRPC = os.environ.get("YGG_TEST_SANDBOXD_GRPC")
@@ -141,9 +141,6 @@ class MemorySandboxd:
                 return ExecResult(0, fs[argv[-1]], b"") if argv[-1] in fs else ExecResult(1, b"", b"")
             return ExecResult(0, b"0\n", b"")
 
-        async def start(ws: SandboxdWorkspace, conn: Any, argv: list[str], env: Any, seconds: Any, note: Any):
-            return CommandResult(exit_code=0, stdout="", stderr="")
-
         async def write_bytes(ws: SandboxdWorkspace, path: str, data: bytes) -> None:
             (await files(ws))[path] = bytes(data)
 
@@ -163,7 +160,6 @@ class MemorySandboxd:
             raise FileNotFoundError(path)
 
         monkeypatch.setattr(SandboxdWorkspace, "exec", exec_)
-        monkeypatch.setattr(SandboxdWorkspace, "_start", start)
         monkeypatch.setattr(SandboxdWorkspace, "write_bytes", write_bytes)
         monkeypatch.setattr(SandboxdWorkspace, "read_bytes", read_bytes)
         monkeypatch.setattr(SandboxdWorkspace, "stat", stat)
@@ -191,8 +187,8 @@ class FakeChannel:
 class Executed:
     """What sandboxd's ``Execute`` answers."""
 
-    def __init__(self, exit_code: int, stdout: bytes = b"") -> None:
-        self.exit_code, self.stdout, self.stderr = exit_code, stdout, b""
+    def __init__(self, exit_code: int, stdout: bytes = b"", stderr: bytes = b"") -> None:
+        self.exit_code, self.stdout, self.stderr = exit_code, stdout, stderr
 
 
 class FakeStub:
@@ -202,7 +198,7 @@ class FakeStub:
         self.answer = answer
         self.calls: list[list[str]] = []
 
-    async def Execute(self, request: Any, **_: Any) -> Executed:
+    async def execute(self, request: Any, **_: Any) -> Executed:
         self.calls.append(list(request.config.command))
         return self.answer(self.calls[-1])
 
@@ -218,5 +214,5 @@ def direct_workspace(
     return SandboxdWorkspace(
         resolver=StaticResolver(ENDPOINT, "ws-1"),
         token="t",
-        connect=lambda ep: Connection(ep, cast(Any, channel or FakeChannel()), cast(Any, stub), http),
+        connect=lambda ep: Connection(ep, cast(Any, channel or FakeChannel()), cast(Any, stub.execute), http),
     )

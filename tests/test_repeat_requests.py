@@ -9,12 +9,13 @@ import pytest
 
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
-from yggdrasil.pipeline import invoke
+from yggdrasil.core.runtime import GroupInfo, Snapshot
+from yggdrasil.core.settings import InteractionSettings
+from yggdrasil.domain.triggers.index import Resolved
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.model import Incoming, Message, Sender
-from yggdrasil.runtime import GroupInfo, Snapshot
-from yggdrasil.settings import InteractionSettings
-from yggdrasil.triggers.index import Resolved
+from yggdrasil.runs.execution import admission
+from yggdrasil.runs.pipeline import invoke
 
 GROUP, SELF, ALICE, BOB, OWNER = fresh_group(), 10001, 20001, 20002, 20003
 QUOTED, OTHER_QUOTED = 500, 501
@@ -44,7 +45,7 @@ def group(monkeypatch: pytest.MonkeyPatch, snapshot: Callable[..., Snapshot]) ->
         g.started.append(self.incoming.message_id)
         return g.outcomes.pop(0) if g.outcomes else "ok"
 
-    monkeypatch.setattr(invoke, "react", react)
+    monkeypatch.setattr(admission, "react", react)
     monkeypatch.setattr(invoke.Invocator, "run", run)
     return g
 

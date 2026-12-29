@@ -1,6 +1,7 @@
 """The invocation log names who asked, by their latest group card; a running invocation can be stopped."""
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -10,9 +11,13 @@ import pytest
 from sqlalchemy import update
 
 from tests.support.groups import fresh_group
-from yggdrasil.db.models import Invocation, UserAlias
-from yggdrasil.db.session import get_session
-from yggdrasil.execution import recalls, runner
+from tests.support.qq import FakeQQ, incoming
+from yggdrasil.core.db.models import Invocation, UserAlias
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.runtime import Snapshot
+from yggdrasil.core.settings import Settings
+from yggdrasil.runs.execution import recalls, runner
+from yggdrasil.runs.execution.admission import admitted
 
 pytestmark = [pytest.mark.db, pytest.mark.usefixtures("runs")]
 
@@ -56,6 +61,27 @@ async def test_list_filters_by_caller_and_handler(client: httpx.AsyncClient) -> 
     assert body["total"] == 2
     tldr = (await client.get("/api/invocations", params={"handler": "tldr"})).json()
     assert [i["user_id"] for i in tldr["items"]] == [STRANGER]
+
+
+async def test_a_refused_request_is_listed_with_the_blocked_ones(
+    client: httpx.AsyncClient, snapshot: Callable[..., Snapshot]
+) -> None:
+    async def answered(_watch: recalls.Watch) -> str:
+        return "ok"
+
+    settings = Settings.model_validate({"ratelimit": {"user_per_minute": 1}})
+    snapshot()
+    for message_id in (1, 2):
+        asked = incoming(f"问题 {message_id}", group_id=GROUP, user_id=USER, message_id=message_id, to_me=True)
+        await admitted(FakeQQ(), asked, "chat", settings, answered, superuser=False, repeat=None)
+
+    body = (await client.get("/api/invocations", params={"status": "blocked"})).json()
+    [row] = body["items"]  # the first one passed: its run, not the limits, would have recorded it
+    assert (row["status"], row["request_text"], row["error"]) == ("ratelimited", "问题 2", "这个人一分钟内请求太多")
+    assert (await client.get("/api/invocations", params={"status": "running"})).json()["total"] == 3
+    assert (await client.get("/api/invocations", params={"status": "ratelimited"})).status_code == 422
+    transcript = (await client.get(f"/api/invocations/{row['id']}/transcript")).json()
+    assert transcript["entries"][-1]["text"] == "被限流：这个人一分钟内请求太多"
 
 
 async def test_callers_carry_every_name_latest_first(client: httpx.AsyncClient) -> None:

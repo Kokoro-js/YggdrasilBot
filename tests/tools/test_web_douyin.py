@@ -8,9 +8,9 @@ import pytest
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
+from yggdrasil.core.errors import ToolError
 from yggdrasil.tools.web.adapters import douyin
+from yggdrasil.tools.web.model import Extracted
 
 VIDEO_ID = "7300000000000000001"
 NOTE_ID = "7300000000000000002"

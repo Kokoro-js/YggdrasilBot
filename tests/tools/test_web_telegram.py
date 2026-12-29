@@ -5,7 +5,7 @@ import pytest
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.errors import ToolError
 from yggdrasil.tools.web.adapters import telegram
 
 TME_POST = """<html><body><div class="tgme_widget_message">

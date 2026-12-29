@@ -13,22 +13,15 @@ from sqlalchemy import delete
 from tests.support.agent import run_ctx
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil.agent.deps import Handles
-from yggdrasil.agent.skills import at_hand, skill_names, skills_for
-from yggdrasil.agent.skills import schedule as schedule_skill
-from yggdrasil.agent.tools import tool_names
-from yggdrasil.db.models import ScheduledTask
-from yggdrasil.db.session import get_session
-from yggdrasil.moderation.guard import Verdict
-from yggdrasil.pipeline import followup as followup_pipeline
-from yggdrasil.pipeline import plan
-from yggdrasil.pipeline.reply import check_plain
-from yggdrasil.pipeline.session import Session, Setup
-from yggdrasil.qq.model import Dropped, Login, QQError, Unconfirmed
-from yggdrasil.qq.state import should_quote
-from yggdrasil.runtime import GroupInfo
-from yggdrasil.schedule import runner, store
-from yggdrasil.schedule.store import (
+from yggdrasil.core.db.models import ScheduledTask
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.errors import ToolError
+from yggdrasil.core.runtime import GroupInfo
+from yggdrasil.core.schema import BotReply, Section
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.moderation.guard import Verdict
+from yggdrasil.domain.schedule import runner, store
+from yggdrasil.domain.schedule.store import (
     GRACE_PERIOD,
     MAX_DELAY_S,
     MIN_DELAY_S,
@@ -38,10 +31,17 @@ from yggdrasil.schedule.store import (
     parse_task_id,
     resolve_fire_at,
 )
-from yggdrasil.schema import BotReply, Section
-from yggdrasil.settings import Settings
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.transcript.capture import TranscriptRecorder
+from yggdrasil.qq.model import Dropped, Login, QQError, Unconfirmed
+from yggdrasil.qq.state import should_quote
+from yggdrasil.runs.agent.deps import Handles
+from yggdrasil.runs.agent.skills import at_hand, skill_names, skills_for
+from yggdrasil.runs.agent.skills import schedule as schedule_skill
+from yggdrasil.runs.agent.tools import tool_names
+from yggdrasil.runs.execution.runner import RunExecutor
+from yggdrasil.runs.pipeline import followup as followup_pipeline
+from yggdrasil.runs.pipeline import plan
+from yggdrasil.runs.pipeline.reply import check_plain
+from yggdrasil.runs.pipeline.session import Session, Setup
 
 # --------------------------------------------------------------------------- pure unit tests (no DB)
 
@@ -118,7 +118,7 @@ def test_schedule_skill_gating_and_plan_continuation() -> None:
     )
 
 
-def test_followup_toolset_and_plain_reply_checks() -> None:
+async def test_followup_toolset_and_plain_reply_checks() -> None:
     enabled = [
         "web_search",
         "read_url",
@@ -138,10 +138,15 @@ def test_followup_toolset_and_plain_reply_checks() -> None:
     # check_plain permits mode=plain for followup (as well as chat), still rejects report/tldr.
     ctx = run_ctx(group_id=10001, user_id=20001)
     reply = BotReply(mode="plain", sections=[Section(content="刚查过，还没发布。")])
-    recorder = TranscriptRecorder()
-    assert check_plain("followup", recorder, ctx, reply).mode == "plain"
+    exec_followup = RunExecutor(
+        FakeQQ(), "chat", Settings(), 10001, user_id=20001, trigger_message_id=1, record_handler="followup"
+    )
+    exec_report = RunExecutor(
+        FakeQQ(), "chat", Settings(), 10001, user_id=20001, trigger_message_id=1, record_handler="report"
+    )
+    assert (await check_plain(exec_followup, ctx, reply)).mode == "plain"
     with pytest.raises(ModelRetry):
-        check_plain("report", recorder, ctx, reply)
+        await check_plain(exec_report, ctx, reply)
 
     # should_quote guards against trigger_message_id == 0.
     assert not should_quote(10001, 0, "always")
@@ -225,7 +230,7 @@ async def test_execute_task_remind_dm_never_mentions_and_handles_unconfirmed(
         finished.append((task_id, status, error))
 
     monkeypatch.setattr(store, "finish_task", fake_finish)
-    monkeypatch.setattr("yggdrasil.delivery.send.private.keep", lambda *_a, **_kw: asyncio.sleep(0))
+    monkeypatch.setattr("yggdrasil.domain.delivery.send.private.keep", lambda *_a, **_kw: asyncio.sleep(0))
 
     # Normal DM remind never includes mention or reply segments.
     dm_sent: list[list[dict[str, Any]]] = []
@@ -309,7 +314,7 @@ def test_build_followup_prompt_sanitizes_nonce() -> None:
 
 
 def test_ops_panel_exposes_scheduled_tasks_area() -> None:
-    from yggdrasil.ops import panel
+    from yggdrasil.runs.ops import panel
 
     assert "scheduled-tasks" in panel.areas()
     calls = {entry["call"] for entry in panel.reference("scheduled-tasks")}

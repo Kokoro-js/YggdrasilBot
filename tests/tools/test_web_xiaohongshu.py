@@ -9,9 +9,8 @@ import pytest
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import xiaohongshu
-from yggdrasil.tools.web.model import Unreadable
+from yggdrasil.tools.web.model import Extracted, Unreadable
 
 NOTE_ID = "6a1b2c3d000000001e00f00d"
 TOKEN = "CBexampleShareToken0123456789abcdef="

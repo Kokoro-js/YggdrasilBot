@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from yggdrasil.ingest.normalize import normalize
+from yggdrasil.qq.normalize import normalize
 
 
 def _seg(kind: str, **data: Any) -> dict[str, Any]:

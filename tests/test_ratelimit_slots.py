@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from yggdrasil.pipeline.ratelimit import slot
-from yggdrasil.settings import RateLimitSettings
+from yggdrasil.core.settings import RateLimitSettings
+from yggdrasil.runs.execution.ratelimit import slot
 
 
 async def test_same_user_requests_queue_instead_of_dropping():

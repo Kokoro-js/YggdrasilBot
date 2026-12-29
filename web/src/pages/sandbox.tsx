@@ -17,7 +17,6 @@ import {
   FilterBar,
   GroupSelect,
   Hint,
-  Meta,
   OptionSelect,
   PageHeader,
   Pager,
@@ -26,7 +25,6 @@ import {
   useDebounced,
   useGroupName,
 } from "@/components/common";
-import { fmtTokens } from "@/components/transcript";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -155,7 +153,6 @@ export const JOB_STATUS: Record<string, string> = {
   timeout: "超时",
   cancelled: "已取消",
 };
-export const JOB_KIND: Record<string, string> = { command: "后台命令", agent: "后台大任务" };
 export const REPORT: Record<string, string> = {
   "": "—",
   pending: "待回报",
@@ -183,7 +180,6 @@ export function fmtDuration(j: Pick<JobOut, "created_at" | "ended_at">): string 
 function JobsSection({ groupName }: { groupName: (id: number) => string }) {
   const [groupId, setGroupId] = useState<number | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const [kind, setKind] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [offset, setOffset] = useState(0);
   const navigate = useNavigate();
@@ -193,7 +189,6 @@ function JobsSection({ groupName }: { groupName: (id: number) => string }) {
       query: {
         group_id: groupId,
         status: status as "running" | "succeeded" | "failed" | "timeout" | "cancelled" | null,
-        kind: kind as "command" | "agent" | null,
         q: query || null,
         limit: JOBS_LIMIT,
         offset,
@@ -234,14 +229,6 @@ function JobsSection({ groupName }: { groupName: (id: number) => string }) {
             { value: "cancelled", label: "已取消" },
           ]}
         />
-        <OptionSelect
-          className="w-32"
-          aria-label="类型"
-          value={kind}
-          onChange={filter(setKind)}
-          noneLabel="全部类型"
-          options={Object.entries(JOB_KIND).map(([value, label]) => ({ value, label }))}
-        />
       </FilterBar>
       <QueryState isLoading={jobs.isLoading} error={jobs.error} />
       {jobs.data?.items.length === 0 && <Empty>没有符合条件的后台任务</Empty>}
@@ -251,11 +238,9 @@ function JobsSection({ groupName }: { groupName: (id: number) => string }) {
             <TableRow>
               <TableHead>任务</TableHead>
               <TableHead>群</TableHead>
-              <TableHead>类型</TableHead>
               <TableHead>状态</TableHead>
               <TableHead>开始</TableHead>
               <TableHead>耗时</TableHead>
-              <TableHead>用量</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -281,33 +266,16 @@ function JobsSection({ groupName }: { groupName: (id: number) => string }) {
                   </Hint>
                 </TableCell>
                 <TableCell>{groupName(j.group_id)}</TableCell>
-                <TableCell className="text-xs">{JOB_KIND[j.kind] ?? j.kind}</TableCell>
                 <TableCell className="max-w-72">
                   <div className="flex items-center gap-2">
                     <Badge variant={jobVariant(j.status)}>{JOB_STATUS[j.status] ?? j.status}</Badge>
                     {j.cancel && (j.status === "running" || j.status === "starting") && (
                       <Badge variant="outline">取消中</Badge>
                     )}
-                    {(j.status === "running" || j.status === "starting") && j.progress && (
-                      <span className="truncate text-xs text-muted-foreground">{j.progress}</span>
-                    )}
                   </div>
                 </TableCell>
                 <TableCell className="text-xs">{fmtTime(j.created_at)}</TableCell>
                 <TableCell className="text-xs">{fmtDuration(j)}</TableCell>
-                <TableCell className="text-xs">
-                  {j.usage ? (
-                    <Meta
-                      className="flex-nowrap whitespace-nowrap text-foreground tabular-nums"
-                      items={[
-                        `${j.usage.requests} 次请求`,
-                        `${fmtTokens(j.usage.input_tokens + j.usage.output_tokens)} tokens`,
-                      ]}
-                    />
-                  ) : (
-                    "—"
-                  )}
-                </TableCell>
               </TableRow>
             ))}
           </TableBody>

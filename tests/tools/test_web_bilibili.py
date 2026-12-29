@@ -9,10 +9,9 @@ import pytest
 
 from tests.support.routes import Answer, Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import Extracted
+from yggdrasil.core.errors import ToolError
 from yggdrasil.tools.web.adapters import bilibili
-from yggdrasil.tools.web.model import API_USER_AGENT
+from yggdrasil.tools.web.model import API_USER_AGENT, Extracted
 
 VIEW_API = "https://api.bilibili.com/x/web-interface/view"
 SUBTITLES_API = "https://api.bilibili.com/x/v2/dm/view"

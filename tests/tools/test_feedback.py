@@ -15,14 +15,14 @@ from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import CHAT, Script, quiet_ports
 from tests.support.run import answer as reply
-from yggdrasil import runtime
-from yggdrasil.agent.tools import feedback
-from yggdrasil.db.models import Feedback, Invocation
-from yggdrasil.db.session import get_session
-from yggdrasil.pipeline import invoke
+from yggdrasil.core import runtime
+from yggdrasil.core.db.models import Feedback, Invocation
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.settings import Settings
 from yggdrasil.qq.model import Login, Message, Sender
 from yggdrasil.qq.segments import text as text_seg
-from yggdrasil.settings import Settings
+from yggdrasil.runs.agent.tools import feedback
+from yggdrasil.runs.pipeline import invoke
 
 pytestmark = pytest.mark.db
 
@@ -160,7 +160,7 @@ async def test_a_remark_in_reply_to_an_answer_names_that_answer() -> None:
     assert "record_feedback" in script.tools[0]  # on unless switched off
     assert "record_feedback" in script.instructions[0]
     [row] = await _stored()
-    assert (row.about_qq_message_id, row.invocation_id, row.user_id) == (answer, inv.invocation_id, ALICE)
+    assert (row.about_qq_message_id, row.invocation_id, row.user_id) == (answer, inv.exec.invocation_id, ALICE)
     assert [to for to, _ in _told(qq)] == [OWNER]
 
 

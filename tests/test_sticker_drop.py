@@ -17,15 +17,15 @@ from tests.support.db import insert_message, unit_vector
 from tests.support.files import png
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil.db.models import MemoryVector, Message, Sticker, StickerBlob, StickerDrop, StickerUsage
-from yggdrasil.db.session import get_session
-from yggdrasil.ingest.writer import IncomingMessage
+from yggdrasil.core.db.models import MemoryVector, Message, Sticker, StickerBlob, StickerDrop, StickerUsage
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.runtime import GroupInfo, Route, Snapshot
+from yggdrasil.domain.chat.writer import IncomingMessage
+from yggdrasil.domain.stickers import drop, retrieval
 from yggdrasil.llm import registry
 from yggdrasil.llm.decisions import Answer, ChoiceAnswer, ChoiceQuestion, PredicateAnswer, RefusalAnswer
 from yggdrasil.qq import client as qq_client
 from yggdrasil.qq.model import Login, QQError
-from yggdrasil.runtime import GroupInfo, Route, Snapshot
-from yggdrasil.stickers import drop, retrieval
 
 NOW = datetime(2026, 11, 19, 4, 0, tzinfo=UTC)  # 12:00 in Asia/Shanghai
 

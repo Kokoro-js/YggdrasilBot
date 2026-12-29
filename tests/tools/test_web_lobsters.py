@@ -4,8 +4,8 @@ import httpx
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.web import paginate
 from yggdrasil.tools.web.adapters import lobsters
+from yggdrasil.tools.web.page import paginate
 
 
 def comment(user: str, text: str, depth: int, *, removed: bool = False) -> dict:

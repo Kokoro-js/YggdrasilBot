@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 from pydantic_ai.profiles.google import GoogleJsonSchemaTransformer
 
-from yggdrasil.stickers.tagging import StickerTags
+from yggdrasil.domain.stickers.tagging import StickerTags
 
 _BASE: dict[str, Any] = {
     "description": "猫猫歪头",

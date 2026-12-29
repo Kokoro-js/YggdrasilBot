@@ -1,4 +1,4 @@
-# Deployment-level settings shared by the bot, worker and scheduler (full list: yggdrasil/config.py).
+# Deployment-level settings shared by the bot, worker and scheduler (full list: yggdrasil/core/config.py).
 # Everything else (models, groups, triggers, prompts, tool settings) lives in the database and is edited in
 # the dashboard. Postgres credentials come from the CNPG-generated secret yggdrasil-pg-app; tokens and keys from
 # yggdrasil-secrets (secret.example.yaml).

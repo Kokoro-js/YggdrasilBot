@@ -4,8 +4,8 @@ from typing import Any
 import pytest
 from sqlalchemy.exc import DBAPIError
 
-from yggdrasil.db import partitions
-from yggdrasil.ingest.writer import IncomingMessage, IngestWriter, clean_sender_name, strip_nul
+from yggdrasil.core.db import partitions
+from yggdrasil.domain.chat.writer import IncomingMessage, IngestWriter, clean_sender_name, strip_nul
 
 
 def test_snowluma_protobuf_card_becomes_plain_name():

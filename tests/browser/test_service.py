@@ -1,8 +1,8 @@
 import httpx
 import pytest
 
-from yggdrasil.browser import service
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.browser import service
 
 
 class _Engine:

@@ -129,18 +129,21 @@
     }
 }
 
-/* Positive state (diff additions, success marks); --destructive is its counterpart. */
+/* Positive state (diff additions, success marks); --destructive is its counterpart. --warning: held back, not broken. */
 @theme inline {
     --color-success: var(--success);
     --color-success-foreground: var(--success-foreground);
+    --color-warning: var(--warning);
 }
 
 :root {
     --success: oklch(0.527 0.154 150.069);
     --success-foreground: oklch(0.985 0 0);
+    --warning: oklch(0.52 0.12 65);
 }
 
 .dark {
     --success: oklch(0.723 0.219 149.579);
     --success-foreground: oklch(0.145 0 0);
+    --warning: oklch(0.8 0.15 80);
 }

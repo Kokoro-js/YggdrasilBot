@@ -14,14 +14,14 @@ from tests.support.groups import fresh_group
 from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
 from tests.support.triggers import TLDR, rule
-from yggdrasil.admin import triggers as triggers_api
-from yggdrasil.ingest.writer import IncomingMessage
-from yggdrasil.moderation import review
-from yggdrasil.ops import agent as ops_agent
-from yggdrasil.pipeline import invoke
+from yggdrasil.core.runtime import GroupInfo, Snapshot
+from yggdrasil.domain.chat.writer import IncomingMessage
+from yggdrasil.domain.moderation import review
+from yggdrasil.domain.triggers.commands import COMMANDS
+from yggdrasil.domain.triggers.index import Resolved
 from yggdrasil.qq.model import Login, QQError
-from yggdrasil.runtime import GroupInfo, Snapshot
-from yggdrasil.triggers.index import Resolved
+from yggdrasil.runs.ops import agent as ops_agent
+from yggdrasil.runs.pipeline import invoke
 
 GROUP, SELF, MEMBER, OWNER = fresh_group(), 10001, 20001, 20005
 
@@ -69,7 +69,7 @@ async def test_the_request_reaches_the_run_as_written(
 
 def test_every_handler_a_rule_can_name_exists(plugin: ModuleType) -> None:
     # A rule whose handler has no code behind it would start nothing, silently.
-    assert set(plugin.HANDLERS) == set(triggers_api.HANDLERS)
+    assert set(plugin.HANDLERS) == set(COMMANDS)
 
 
 async def test_a_review_command_decides_the_review_it_names(

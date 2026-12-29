@@ -12,17 +12,17 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
 from tests.support.run import Script, answer, quiet_ports, resolved_model
-from yggdrasil.agent.deps import Deps, Handles
-from yggdrasil.execution import record
-from yggdrasil.execution.runner import RunExecutor
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.transcript.capture import UNFINISHED, TranscriptRecorder, entries
+from yggdrasil.domain.transcript.notes import TraceNotes
+from yggdrasil.domain.transcript.schema import TextPart
+from yggdrasil.domain.transcript.store import LiveWriter
 from yggdrasil.llm.streaming import INVISIBLE_RUN, MeteredModel, drain_events
-from yggdrasil.pipeline.reply import run_reply
 from yggdrasil.qq.model import Login
-from yggdrasil.settings import Settings
-from yggdrasil.transcript.capture import UNFINISHED, TranscriptRecorder, entries
-from yggdrasil.transcript.notes import TraceNotes
-from yggdrasil.transcript.schema import TextPart
-from yggdrasil.transcript.store import LiveWriter
+from yggdrasil.runs.agent.deps import Deps, Handles
+from yggdrasil.runs.execution import record
+from yggdrasil.runs.execution.runner import RunExecutor
+from yggdrasil.runs.pipeline.reply import run_reply
 
 GROUP, SELF, ALICE = fresh_group(), 10001, 20001
 # The writer's intervals and the waits below pass on a simulated clock, in order: a slow machine changes nothing.

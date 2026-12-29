@@ -12,17 +12,16 @@ from sqlalchemy import select
 
 from tests.support.files import color_of, png
 from tests.support.groups import fresh_group
-from tests.support.models import streaming_model
-from yggdrasil.db.models import Sticker, StickerBlob, StickerUsage, TranscriptBlob
-from yggdrasil.db.session import get_session
-from yggdrasil.ingest.writer import IncomingMessage, IngestWriter
-from yggdrasil.memory import llm
-from yggdrasil.runtime import Snapshot
-from yggdrasil.stickers import collect, tagging
-from yggdrasil.stickers.collect import COLLECTOR, TOO_LARGE, PendingFetch
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.transcript import store
-from yggdrasil.transcript.notes import Blob, blob_id
+from tests.support.models import override_models, streaming_model
+from yggdrasil.core.db.models import Sticker, StickerBlob, StickerUsage, TranscriptBlob
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.errors import ToolError
+from yggdrasil.core.runtime import Snapshot
+from yggdrasil.domain.chat.writer import IncomingMessage, IngestWriter
+from yggdrasil.domain.stickers import collect, tagging
+from yggdrasil.domain.stickers.collect import COLLECTOR, TOO_LARGE, PendingFetch
+from yggdrasil.domain.transcript import store
+from yggdrasil.domain.transcript.notes import Blob, blob_id
 
 pytestmark = pytest.mark.db
 
@@ -197,7 +196,7 @@ async def test_tagging_fills_the_tags_and_only_flags_unsafe_stickers_by_default(
     cat, gore = _sha1(), _sha1()
     await _untagged(cat, 2)
     await _untagged(gore)
-    with llm.override_models(sticker=_model([SAFE, GORE])):
+    with override_models(sticker=_model([SAFE, GORE])):
         assert await tagging.tag_pending() == {"tagged": 2, "unsafe": 1, "failed": 0}
     st = await _sticker(cat)
     assert (st.status, st.description, st.ocr_text, st.emotions, st.usage) == (
@@ -216,7 +215,7 @@ async def test_the_moderation_setting_disables_unsafe_stickers(snapshot: Callabl
     snapshot(global_settings_doc={"moderation": {"disable_unsafe_stickers": True}})
     gore = _sha1()
     await _untagged(gore)
-    with llm.override_models(sticker=_model([GORE])):
+    with override_models(sticker=_model([GORE])):
         await tagging.tag_pending()
     st = await _sticker(gore)
     assert (st.enabled, st.unsafe_category) == (False, "gore")
@@ -226,7 +225,7 @@ async def test_tagging_gives_up_after_three_failures() -> None:
     broken = _sha1()
     await _untagged(broken)
     for expected in ("untagged", "untagged", "failed"):
-        with llm.override_models(sticker=_model([RuntimeError("model down")])):
+        with override_models(sticker=_model([RuntimeError("model down")])):
             await tagging.tag_pending()
         assert (await _sticker(broken)).status == expected
     st = await _sticker(broken)

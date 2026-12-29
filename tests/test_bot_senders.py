@@ -11,9 +11,9 @@ from tests.support.groups import fresh_group
 from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
 from tests.support.triggers import TLDR
-from yggdrasil.ingest.writer import IncomingMessage
+from yggdrasil.core.runtime import GroupInfo, Snapshot
+from yggdrasil.domain.chat.writer import IncomingMessage
 from yggdrasil.qq.model import Incoming, Member, QQError
-from yggdrasil.runtime import GroupInfo, Snapshot
 
 GROUP, SELF = fresh_group(), 10001
 MEMBER, TAGGED, LISTED, OFFICIAL, OWNER, NEWCOMER = 20001, 20002, 20003, 20004, 20005, 20006

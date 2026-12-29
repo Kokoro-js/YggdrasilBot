@@ -11,19 +11,18 @@ from tests.support.groups import fresh_group
 from tests.support.models import Respond
 from tests.support.qq import FakeQQ
 from tests.support.run import Script, resolved_model
-from yggdrasil.agent.budget import ToolBudget
-from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.skills import draw, skills_for
-from yggdrasil.agent.tools import tools_for
-from yggdrasil.execution.runner import RunExecutor
-from yggdrasil.ops import agent as ops_agent
-from yggdrasil.pipeline import plan
-from yggdrasil.pipeline.prompt import instructions, nonce_note
-from yggdrasil.pipeline.reply import build_reply_agent
-from yggdrasil.prompts import render
-from yggdrasil.runtime import GroupInfo
-from yggdrasil.schema import BotReply, Section, SourceRef, reply_format
-from yggdrasil.settings import Settings
+from yggdrasil.core.prompts import render
+from yggdrasil.core.runtime import GroupInfo
+from yggdrasil.core.schema import BotReply, Section, SourceRef, reply_format
+from yggdrasil.core.settings import Settings
+from yggdrasil.runs.agent.budget import ToolBudget
+from yggdrasil.runs.agent.deps import Deps
+from yggdrasil.runs.agent.skills import draw, skills_for
+from yggdrasil.runs.agent.tools import tools_for
+from yggdrasil.runs.execution.runner import RunExecutor
+from yggdrasil.runs.pipeline import plan
+from yggdrasil.runs.pipeline.prompt import instructions, nonce_note
+from yggdrasil.runs.pipeline.reply import build_reply_agent
 
 RENDER = ["render_mermaid", "render_markdown", "render_html"]
 DONE = ToolCallPart("final_result", {"mode": "done"})
@@ -182,9 +181,3 @@ async def test_prompt_prefix_keeps_static_rules_before_group_context_and_nonce(s
     )
     assert "北京时间" not in ops.splitlines()[0]
     assert ops.index("## 输出") < ops.index("## 当前上下文") < ops.index("ops123")
-
-    ops_prompt = ops_agent._prompt("查一下", None, "", None, "opsabc", "", now="2026-12-07 16:00 Monday")  # pyright: ignore[reportPrivateUsage]
-    assert (
-        ops_prompt
-        == "<指令-opsabc>\n查一下\n</指令-opsabc>\n\n现在是 2026-12-07 16:00 Monday（北京时间），以这个时间为准。"
-    )

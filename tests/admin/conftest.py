@@ -5,9 +5,9 @@ import pytest
 from fastapi import FastAPI
 
 from tests.admin.helpers import ADMIN
-from yggdrasil import runtime
-from yggdrasil.admin import mount
-from yggdrasil.config import APP_CONFIG
+from yggdrasil.app.admin import mount
+from yggdrasil.core import runtime
+from yggdrasil.core.config import APP_CONFIG
 
 
 @pytest.fixture

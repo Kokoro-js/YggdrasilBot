@@ -14,7 +14,7 @@ import loguru
 import orjson
 from opentelemetry import trace
 
-from yggdrasil.config import LOG_CONFIG
+from yggdrasil.core.config import LOG_CONFIG
 
 LOGGER = loguru.logger
 _configured = False
@@ -96,6 +96,3 @@ def setup_logging() -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
     # kubelet probes every 10s would drown the access log.
     logging.getLogger("uvicorn.access").addFilter(_not_probe)
-
-
-__all__ = ["LOGGER", "LoguruHandler", "setup_logging"]

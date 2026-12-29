@@ -11,17 +11,17 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ModelResponsePart,
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.usage import UsageLimits
 
 from tests.support.models import Respond, prompt_of, streaming_model
-from yggdrasil.agent import context
-from yggdrasil.execution.runner import RunPorts
+from yggdrasil.domain.chat import history
+from yggdrasil.domain.chat.people import People
+from yggdrasil.domain.memory import search
+from yggdrasil.domain.moderation.guard import Verdict
+from yggdrasil.domain.triggers.index import Resolved
 from yggdrasil.llm.registry import ResolvedModel
-from yggdrasil.memory import search
-from yggdrasil.moderation.guard import Verdict
-from yggdrasil.people import People
-from yggdrasil.pipeline import invoke
-from yggdrasil.triggers.index import Resolved
+from yggdrasil.runs.agent import context
+from yggdrasil.runs.execution.runner import RunPorts
+from yggdrasil.runs.pipeline import invoke
 
 CHAT = Resolved("chat", 2, "", (), "quoted_or_self", 0, False)  # what a message to the bot resolves to
 
@@ -79,11 +79,11 @@ class HeldModel:
 
 
 def resolved_model(
-    model: Model | Respond, *, task: str = "chat", limits: UsageLimits | None = None, prompted: bool = False
+    model: Model | Respond, *, task: str = "chat", limits: Mapping[str, int] | None = None, prompted: bool = False
 ) -> ResolvedModel:
     """``model`` as a route hands it to a run."""
     served = model if isinstance(model, Model) else streaming_model(model)
-    return ResolvedModel(task, served, {}, limits or UsageLimits(), "test", prompted=prompted)
+    return ResolvedModel(task, served, {}, limits or {}, "test", prompted=prompted)
 
 
 def quiet_ports(model: Model | Respond | None = None, /, *, rows: bool = False, **ports: Any) -> RunPorts:
@@ -131,11 +131,11 @@ def without_database(monkeypatch: pytest.MonkeyPatch, names: Mapping[int, str] |
         return None
 
     monkeypatch.setattr(context, "resolve", resolve)
-    monkeypatch.setattr(context, "_glossary_hits", nothing)
+    monkeypatch.setattr(search, "glossary_in", nothing)
     monkeypatch.setattr(context.WRITER, "flush", nothing)
-    monkeypatch.setattr(search, "recent_messages", nothing)
-    monkeypatch.setattr(search, "find_by_qq_id", no_row)
-    monkeypatch.setattr(search, "find_by_qq_ids", no_rows)
+    monkeypatch.setattr(history, "recent_messages", nothing)
+    monkeypatch.setattr(history, "find_by_qq_id", no_row)
+    monkeypatch.setattr(history, "find_by_qq_ids", no_rows)
     monkeypatch.setattr(search, "profiles", no_rows)
     monkeypatch.setattr(search, "open_topics", nothing)
     monkeypatch.setattr(invoke, "find_by_qq_id", no_row)

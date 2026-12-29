@@ -190,10 +190,6 @@ const SANDBOX_GROUPS: { id: string; label: string; fields: ParamFieldSpec[] }[] 
     fields: [
       { key: "sandbox_max_jobs", label: "每群并发后台任务上限", hint: "设为 0 关闭后台任务", type: "int", unit: "个", min: 0, max: 10 },
       { key: "sandbox_job_command_min", label: "后台命令最长运行时间", type: "int", unit: "分钟", min: 1, max: 600 },
-      { key: "sandbox_delegate", label: "启用后台大任务（delegate）", hint: "需同时配置 YGG_RELAY_URL 与 agent 模型路由", type: "bool" },
-      { key: "sandbox_job_agent_min", label: "后台大任务最长运行时间", type: "int", unit: "分钟", min: 1, max: 240 },
-      { key: "sandbox_job_max_input_tokens", label: "后台大任务输入 Token 上限", type: "int", min: 10000 },
-      { key: "sandbox_job_max_output_tokens", label: "后台大任务输出 Token 上限", type: "int", min: 1000 },
     ],
   },
 ];

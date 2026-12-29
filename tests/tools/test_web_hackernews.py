@@ -4,8 +4,8 @@ import httpx
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.web import paginate
 from yggdrasil.tools.web.adapters import hackernews
+from yggdrasil.tools.web.page import paginate
 
 HN_ITEM = {
     "id": 1,

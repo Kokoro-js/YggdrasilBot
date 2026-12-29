@@ -10,11 +10,12 @@ import pytest
 from sqlalchemy import select
 
 from tests.support.groups import fresh_group
-from yggdrasil import cli, runtime
-from yggdrasil.audit import audited_write
-from yggdrasil.db.models import Admin, ConfigAudit, Invocation, ReviewItem
-from yggdrasil.db.session import get_session
-from yggdrasil.moderation import review as review_mod
+from yggdrasil.app import cli
+from yggdrasil.core import runtime
+from yggdrasil.core.audit import audited_write
+from yggdrasil.core.db.models import Admin, ConfigAudit, Invocation, ReviewItem
+from yggdrasil.core.db.session import get_session
+from yggdrasil.domain.moderation import review as review_mod
 
 
 async def test_cli_admin_add_rejects_non_numeric_qq() -> None:

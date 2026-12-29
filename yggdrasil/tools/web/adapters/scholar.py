@@ -7,10 +7,11 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from yggdrasil.core.errors import ToolError
 from yggdrasil.core.log import LOGGER
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.adapters.common import optional_json
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.tools.shapes import as_dict, as_list
+from yggdrasil.tools.web.adapters.common import API_HEADERS, optional_json
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 # Checked from the production network on 2026-11-28: each answers the plain tier with Cloudflare's 403 challenge on a
 # /doi/ URL. www.annualreviews.org has the same URL shape but reads, so it is left out.
@@ -60,7 +61,6 @@ _S2_FIELDS = (
     "title,abstract,authors,venue,year,publicationDate,externalIds,openAccessPdf,tldr,citationCount,"
     "publicationTypes,journal"
 )
-_HEADERS = {"User-Agent": API_USER_AGENT}
 _MAX_AUTHORS = 20
 _MAX_LINKS = 8
 _MAX_ABSTRACT = 6000
@@ -122,9 +122,9 @@ async def paper(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         return None
     s2_api = f"https://api.semanticscholar.org/graph/v1/paper/DOI:{doi}?fields={_S2_FIELDS}"
     crossref, openalex, s2, registered = await asyncio.gather(
-        optional_json(client.get(f"https://api.crossref.org/works/{doi}", headers=_HEADERS), "crossref api"),
-        optional_json(client.get(f"https://api.openalex.org/works/doi:{doi}", headers=_HEADERS), "openalex api"),
-        optional_json(client.get(s2_api, headers=_HEADERS), "semantic scholar api"),
+        optional_json(client.get(f"https://api.crossref.org/works/{doi}", headers=API_HEADERS), "crossref api"),
+        optional_json(client.get(f"https://api.openalex.org/works/doi:{doi}", headers=API_HEADERS), "openalex api"),
+        optional_json(client.get(s2_api, headers=API_HEADERS), "semantic scholar api"),
         _registered(client, doi),
     )
     if not registered:
@@ -143,10 +143,10 @@ async def doi_link(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         return None
     if arxiv := _ARXIV_DOI_RE.fullmatch(doi):
         return f"https://arxiv.org/abs/{arxiv.group(1)}"
-    record = await optional_json(client.get(f"{_HANDLE_API}/{doi}", headers=_HEADERS), "doi handle api")
-    for value in _list(record.get("values") if isinstance(record, dict) else None):
+    record = await optional_json(client.get(f"{_HANDLE_API}/{doi}", headers=API_HEADERS), "doi handle api")
+    for value in as_list(as_dict(record).get("values")):
         if isinstance(value, dict) and value.get("type") == "URL":
-            target = _text(_dict(value.get("data")).get("value"))
+            target = _text(as_dict(value.get("data")).get("value"))
             if target.startswith(("https://", "http://")):
                 return target
     return None
@@ -168,7 +168,7 @@ def _walled(host: str) -> bool:
 async def _registered(client: httpx.AsyncClient, doi: str) -> bool:
     """``False`` only when the DOI registry says for certain that ``doi`` does not exist."""
     try:
-        resp = await client.get(f"{_HANDLE_API}/{doi}", headers=_HEADERS)
+        resp = await client.get(f"{_HANDLE_API}/{doi}", headers=API_HEADERS)
     except (httpx.HTTPError, ToolError) as exc:
         LOGGER.warning("doi handle api failed: {!r}", exc)
         return True
@@ -234,13 +234,13 @@ def format_paper(doi: str, crossref: object, openalex: object, s2: object) -> st
 
 def _records(doi: str, crossref: object, openalex: object, s2: object) -> list[_Record]:
     """What each database that has ``doi`` says about it, Crossref (the publisher's own deposit) first."""
-    work = crossref.get("message") if isinstance(crossref, dict) else None
+    work = as_dict(as_dict(crossref).get("message"))
     records = []
-    if isinstance(work, dict) and _same_doi(work.get("DOI"), doi):
+    if _same_doi(work.get("DOI"), doi):
         records.append(_crossref_record(work))
     if isinstance(openalex, dict) and _same_doi(openalex.get("doi"), doi):
         records.append(_openalex_record(openalex))
-    if isinstance(s2, dict) and _same_doi(_dict(s2.get("externalIds")).get("DOI"), doi):
+    if isinstance(s2, dict) and _same_doi(as_dict(s2.get("externalIds")).get("DOI"), doi):
         records.append(_s2_record(s2))
     return records
 
@@ -251,7 +251,7 @@ def _same_doi(value: object, doi: str) -> bool:
 
 def _crossref_record(work: dict) -> _Record:
     authors = []
-    for author in _list(work.get("author")):
+    for author in as_list(work.get("author")):
         if isinstance(author, dict):
             given, family = _text(author.get("given")), _text(author.get("family"))
             if name := _text(author.get("name")) or " ".join(part for part in (given, family) if part):
@@ -277,7 +277,7 @@ def _crossref_record(work: dict) -> _Record:
 def _crossref_date(work: dict) -> str:
     """``2003-06-01`` / ``2003-06`` / ``2003`` from Crossref's date parts."""
     for key in ("published", "issued"):
-        parts = _dict(work.get(key)).get("date-parts")
+        parts = as_dict(work.get(key)).get("date-parts")
         first = parts[0] if isinstance(parts, list) and parts and isinstance(parts[0], list) else []
         numbers: list[int] = []
         for part in first[:3]:
@@ -290,13 +290,13 @@ def _crossref_date(work: dict) -> str:
 
 
 def _openalex_record(work: dict) -> _Record:
-    primary = _dict(work.get("primary_location"))
-    source = _dict(primary.get("source"))
-    biblio = _dict(work.get("biblio"))
+    primary = as_dict(work.get("primary_location"))
+    source = as_dict(primary.get("source"))
+    biblio = as_dict(work.get("biblio"))
     authors = []
-    for authorship in _list(work.get("authorships")):
+    for authorship in as_list(work.get("authorships")):
         if isinstance(authorship, dict):
-            name = _text(_dict(authorship.get("author")).get("display_name"))
+            name = _text(as_dict(authorship.get("author")).get("display_name"))
             if name := name or _text(authorship.get("raw_author_name")):
                 authors.append(name)
     kind = _text(work.get("type"))
@@ -316,25 +316,28 @@ def _openalex_record(work: dict) -> _Record:
         citations=count if isinstance(count, int) else None,
         abstract=_inverted_text(work.get("abstract_inverted_index")),
         links=_openalex_links(work),
-        open_access=_dict(work.get("open_access")).get("is_oa") is True,
+        open_access=as_dict(work.get("open_access")).get("is_oa") is True,
         retracted=work.get("is_retracted") is True,
     )
 
 
 def _openalex_links(work: dict) -> list[tuple[str, str]]:
     """The best open location first, then the other open ones, then OpenAlex's pick of an open URL."""
-    located = [work.get("best_oa_location"), *(loc for loc in _list(work.get("locations")) if _dict(loc).get("is_oa"))]
+    located = [
+        work.get("best_oa_location"),
+        *(loc for loc in as_list(work.get("locations")) if as_dict(loc).get("is_oa")),
+    ]
     links = []
     for location in located:
         if not isinstance(location, dict):
             continue
-        name = _text(_dict(location.get("source")).get("display_name"))
+        name = _text(as_dict(location.get("source")).get("display_name"))
         what = " · ".join(part for part in (name, _VERSIONS.get(_text(location.get("version")), "")) if part)
         if pdf := _text(location.get("pdf_url")):
             links.append((pdf, f"{what} · PDF" if what else "PDF"))
         if landing := _text(location.get("landing_page_url")):
             links.append((landing, what))
-    if oa_url := _text(_dict(work.get("open_access")).get("oa_url")):
+    if oa_url := _text(as_dict(work.get("open_access")).get("oa_url")):
         links.append((oa_url, ""))
     return links
 
@@ -355,12 +358,12 @@ def _inverted_text(index: object) -> str:
 
 
 def _s2_record(data: dict) -> _Record:
-    journal = _dict(data.get("journal"))
-    authors = [name for a in _list(data.get("authors")) if (name := _text(_dict(a).get("name")))]
-    kinds = [_KINDS.get(kind.lower(), kind) for kind in _list(data.get("publicationTypes")) if isinstance(kind, str)]
+    journal = as_dict(data.get("journal"))
+    authors = [name for a in as_list(data.get("authors")) if (name := _text(as_dict(a).get("name")))]
+    kinds = [_KINDS.get(kind.lower(), kind) for kind in as_list(data.get("publicationTypes")) if isinstance(kind, str)]
     year = data.get("year")
     count = data.get("citationCount")
-    pdf = _text(_dict(data.get("openAccessPdf")).get("url"))
+    pdf = _text(as_dict(data.get("openAccessPdf")).get("url"))
     return _Record(
         "Semantic Scholar",
         title=_text(data.get("title")),
@@ -372,8 +375,8 @@ def _s2_record(data: dict) -> _Record:
         kind="、".join(dict.fromkeys(kinds)),
         citations=count if isinstance(count, int) else None,
         abstract=_text(data.get("abstract")),
-        tldr=_text(_dict(data.get("tldr")).get("text")),
-        arxiv=_text(_dict(data.get("externalIds")).get("ArXiv")),
+        tldr=_text(as_dict(data.get("tldr")).get("text")),
+        arxiv=_text(as_dict(data.get("externalIds")).get("ArXiv")),
         links=[(pdf, "Semantic Scholar 找到的开放 PDF")] if pdf else [],
         open_access=bool(pdf),
     )
@@ -455,11 +458,3 @@ def _text(value: object) -> str:
     if isinstance(value, int):
         return str(value)
     return value.strip() if isinstance(value, str) else ""
-
-
-def _dict(value: object) -> dict:
-    return value if isinstance(value, dict) else {}
-
-
-def _list(value: object) -> list:
-    return value if isinstance(value, list) else []

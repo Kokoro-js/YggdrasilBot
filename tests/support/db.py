@@ -4,11 +4,11 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from yggdrasil.db.base import EMBED_DIM
-from yggdrasil.db.models import EmbedSpace, Message, Provider, Topic
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.base import EMBED_DIM
+from yggdrasil.core.db.models import EmbedSpace, Message, Provider, Topic
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.runtime import EmbedSpaceInfo
 from yggdrasil.qq.segments import text as text_seg
-from yggdrasil.runtime import EmbedSpaceInfo
 
 
 async def insert_message(
@@ -66,4 +66,4 @@ async def embed_space() -> EmbedSpaceInfo:
         es = EmbedSpace(provider_id=provider.id, model="test-embed", dim=EMBED_DIM)
         s.add(es)
         await s.flush()
-        return EmbedSpaceInfo(es.id, provider.id, es.model, es.dim)
+        return EmbedSpaceInfo(es.id, provider.id, es.model)

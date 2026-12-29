@@ -7,8 +7,8 @@ import httpx
 import pytest
 
 from tests.support.groups import fresh_group
-from yggdrasil.db.models import Group, Sticker, StickerBlob, StickerDrop, StickerUsage
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.models import Group, Sticker, StickerBlob, StickerDrop, StickerUsage
+from yggdrasil.core.db.session import get_session
 
 pytestmark = pytest.mark.db
 

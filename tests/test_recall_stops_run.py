@@ -11,12 +11,13 @@ import pytest
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import CHAT, HeldModel, answer, quiet_ports, without_database
-from yggdrasil import runtime
-from yggdrasil.execution import recalls, runner
-from yggdrasil.ops import agent as ops_agent
-from yggdrasil.pipeline import invoke
+from yggdrasil.core import runtime
+from yggdrasil.core.settings import Settings
 from yggdrasil.qq.model import Login
-from yggdrasil.settings import Settings
+from yggdrasil.runs.agent import bridge
+from yggdrasil.runs.execution import recalls, runner
+from yggdrasil.runs.ops import agent as ops_agent
+from yggdrasil.runs.pipeline import invoke
 
 GROUP, SELF, ALICE = fresh_group(), 10001, 20001
 TRIGGER = 7
@@ -79,6 +80,10 @@ async def test_an_admin_stopping_the_run_cancels_it_and_has_the_asker_told(monke
     invocation = uuid4()
     said: list[tuple[int | None, str]] = []
     finished: list[tuple[str, str | None]] = []
+    closed: list[bool] = []
+
+    async def close_run(_deps: Any) -> None:
+        closed.append(not said)
 
     async def start_row(**_k: Any) -> Any:
         return invocation
@@ -89,11 +94,13 @@ async def test_an_admin_stopping_the_run_cancels_it_and_has_the_asker_told(monke
     async def say(_qq: Any, *, group_id: int | None, text: str, **_k: Any) -> None:
         said.append((group_id, text))
 
+    monkeypatch.setattr(bridge, "close_run", close_run)
     run = Run(monkeypatch, start_row=start_row, finish_row=finish_row, say=say)
     task = await run.start()
     assert runner.stop(invocation, "管理员在控制台终止", "这次回答被管理员终止了")
     async with asyncio.timeout(5):
         assert await task == "cancelled"
+    assert closed == [True]  # its workspace code could call no more tools when the asker was told
     assert said == [(GROUP, "这次回答被管理员终止了")]
     assert finished == [("cancelled", "管理员在控制台终止")]
     assert not runner.stop(invocation, "再来一次")  # the run is over: nothing of it is left to stop

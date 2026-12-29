@@ -6,12 +6,14 @@ import html
 import itertools
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from typing import Literal
 
 import httpx
 
-from yggdrasil.tools.web.adapters.common import cn_time, optional_get, optional_json
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.tools.post import Block, Count, Icon, Media, Post
+from yggdrasil.tools.shapes import as_dict, as_list, as_text, cn_count, cn_minute, cn_time, epoch
+from yggdrasil.tools.web.adapters.common import API_HEADERS, MAX_IMAGES, optional_get, optional_json
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 HOSTS = (
     "reddit.com",
@@ -45,7 +47,6 @@ _TREE_PARAMS = {"limit": _MAX_COMMENTS, "start_breadth": 3, "start_depth": 3}
 _MAX_THREAD = 100  # of _MAX_COMMENTS, for the comment a permalink points at and its replies
 _MAX_DEPTH = 12
 _MAX_GALLERY = 20
-_MAX_IMAGES = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +67,9 @@ class _Embed:
     subreddit: str
     text: str
     images: list[str]
+    author: str = ""
+    score: int | None = None
+    comments: int | None = None
 
 
 @dataclass(slots=True)
@@ -104,11 +108,11 @@ async def post(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
             _archive(client, "comments/tree", {"link_id": post_id, "parent_id": comment_id, "limit": _MAX_THREAD})
         )
     posts, tree, *thread = await asyncio.gather(*requests)
-    found = next((p for p in posts or [] if isinstance(p, dict) and p.get("id") == post_id), None)
+    found = _pick_post(posts, post_id)
     if found is None:
         return await _summary(client, post_id, comment_id, shared, archive_answered=posts is not None)
-    sub = _text(found.get("subreddit"))
-    title = _text(found.get("title")) or "Reddit 帖子"
+    sub = as_text(found.get("subreddit"))
+    title = as_text(found.get("title")) or "Reddit 帖子"
     return Extracted(
         final_url=_post_url(sub, post_id),
         title=f"{title} : r/{sub}" if sub else title,
@@ -116,6 +120,100 @@ async def post(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         via="reddit",
         images=_images(found),
     )
+
+
+def _pick_post(posts: list | None, post_id: str) -> dict | None:
+    return next((p for p in posts or [] if isinstance(p, dict) and p.get("id") == post_id), None)
+
+
+def card_key(url: httpx.URL) -> str | None:
+    target = _target(url)
+    if target is None:
+        return None
+    return f"reddit:{target.post_id or target.share_path}"
+
+
+async def card(client: httpx.AsyncClient, url: httpx.URL) -> Post | None:
+    """The post (also for a link to one of its comments), from the archive or vxReddit's summary."""
+    target = _target(url)
+    if target is not None and target.share_path:
+        target = _embed_target(await _embed(client, target.share_path))
+    if target is None:
+        return None
+    post_id = target.post_id
+    found = _pick_post(await _archive(client, "posts/ids", {"ids": post_id}), post_id)
+    if found is not None:
+        return _card_post(found)
+    summary = await _embed(client, f"/comments/{post_id}")
+    return _card_summary(summary, post_id) if summary is not None else None
+
+
+def _card_post(post: dict) -> Post:
+    origin = _origin(post)
+    kind, link = _linked(post)
+    removal = post.get("removed_by_category")
+    author = as_text(post.get("author"))
+    sub = as_text(post.get("subreddit"))
+    moment = epoch(post.get("created_utc"))
+    if gallery := _gallery(post):
+        media = [Media("photo", picture, alt=caption) for picture, caption in gallery]
+    elif kind == "image":
+        media = [Media("photo", link)]
+    elif kind == "video":
+        media = [Media("video", _cover(post), duration_s=_video_seconds(post))]
+    else:
+        media = []
+    blocks = [Block("title", as_text(post.get("title"))), Block("markdown", html.unescape(_post_body(post)))]
+    if kind == "page" and origin is post:
+        blocks.append(Block("text", link))
+    return Post(
+        site="reddit",
+        url=_post_url(sub, as_text(post.get("id"))),
+        author=f"u/{author}" if author and author != "[deleted]" else "[已删除]",
+        when=cn_minute(moment) if moment else "",
+        facts=[
+            fact
+            for fact in (
+                f"r/{sub}" if sub else "",
+                "NSFW" if post.get("over_18") is True else "",
+                ("作者已删除" if removal == "deleted" else "已被移除") if removal else "",
+            )
+            if fact
+        ],
+        blocks=blocks,
+        media=media if origin is post else [],
+        counts=_counts(_int(post.get("score")), _int(post.get("num_comments"))),
+        quote=_card_post(origin) if origin is not post else None,
+    )
+
+
+def _card_summary(summary: _Embed, post_id: str) -> Post:
+    return Post(
+        site="reddit",
+        url=_post_url(summary.subreddit, post_id),
+        author=f"u/{summary.author}" if summary.author else "Reddit",
+        facts=[f"r/{summary.subreddit}"] if summary.subreddit else [],
+        blocks=[Block("title", summary.title), Block("markdown", _markdown(summary.text))],
+        media=[Media("photo", link) for link in summary.images],
+        counts=_counts(summary.score, summary.comments),
+    )
+
+
+def _counts(score: int | None, comments: int | None) -> list[Count]:
+    counts: tuple[tuple[Icon, str, int | None], ...] = (("upvotes", "得分", score), ("replies", "评论", comments))
+    return [Count(icon, label, cn_count(n)) for icon, label, n in counts if n is not None]
+
+
+def _cover(post: dict) -> str:
+    """A video post's preview picture."""
+    images = as_list(as_dict(post.get("preview")).get("images"))
+    source = as_dict(as_dict(images[0]).get("source")) if images else {}
+    link = html.unescape(as_text(source.get("url")))
+    return link if link.startswith("https://") else ""
+
+
+def _video_seconds(post: dict) -> int | None:
+    return _int(as_dict(as_dict(post.get("media")).get("reddit_video")).get("duration"))
 
 
 def _target(url: httpx.URL) -> _Target | None:
@@ -147,10 +245,9 @@ def _ids(post_id: str, comment_id: str = "") -> _Target | None:
 async def _archive(client: httpx.AsyncClient, endpoint: str, params: dict[str, str | int]) -> list | None:
     """The ``data`` list of an Arctic Shift answer; ``None`` when the request failed."""
     answer = await optional_json(
-        client.get(f"{_ARCTIC_SHIFT}/{endpoint}", params=params, headers={"User-Agent": API_USER_AGENT}),
-        f"arctic shift {endpoint}",
+        client.get(f"{_ARCTIC_SHIFT}/{endpoint}", params=params, headers=API_HEADERS), f"arctic shift {endpoint}"
     )
-    data = answer.get("data") if isinstance(answer, dict) else None
+    data = as_dict(answer).get("data")
     return data if isinstance(data, list) else None
 
 
@@ -180,7 +277,7 @@ def _parse_embed(page: str) -> _Embed | None:
     site_name = (tags.get("og:site_name") or [""])[0]
     if not site_name:
         return None
-    facts, subreddit = site_name, ""
+    facts, subreddit, author, score, comments = site_name, "", "", None, None
     if match := _SITE_NAME_RE.match(site_name):
         author, subreddit, score, comments = match.groups()
         facts = f"r/{subreddit} · u/{author} · {score} 分" + (f" · {comments} 条评论" if comments else "")
@@ -191,6 +288,9 @@ def _parse_embed(page: str) -> _Embed | None:
         subreddit=subreddit,
         text=(tags.get("og:description") or [""])[0],
         images=[link for link in tags.get("og:image", []) if _host(link) == "i.redd.it"],
+        author=author,
+        score=int(score) if score else None,
+        comments=int(comments) if comments else None,
     )
 
 
@@ -225,7 +325,7 @@ async def _summary(
         title=f"{title} : r/{sub}" if title and sub else title or "Reddit 帖子",
         text=_format_summary(summary, comment, archive_answered=archive_answered),
         via="reddit",
-        images=summary.images[:_MAX_IMAGES] if summary is not None else [],
+        images=summary.images[:MAX_IMAGES] if summary is not None else [],
     )
 
 
@@ -253,13 +353,13 @@ def format_reddit(post: dict, tree: list | None, thread: list | None = None, com
     ``tree``: the archive's comment tree of the post (``None``: it could not be read); ``thread``: its tree under the
     linked comment ``comment_id``."""
     origin = _origin(post)
-    lines = [_text(post.get("title")) or "（无标题）", " · ".join(_post_facts(post)), _ARCHIVE_NOTE]
+    lines = [as_text(post.get("title")) or "（无标题）", " · ".join(_post_facts(post)), _ARCHIVE_NOTE]
     if removal := post.get("removed_by_category"):
         lines.append("（作者已删除这个帖子）" if removal == "deleted" else "（这个帖子已被版主或 Reddit 移除）")
-    if flair := _text(post.get("link_flair_text")).strip():
+    if flair := as_text(post.get("link_flair_text")).strip():
         lines.append(f"标签：{flair}")
     if origin is not post:
-        lines.append(f"转帖自：{_REDDIT}{_text(origin.get('permalink'))}")
+        lines.append(f"转帖自：{_REDDIT}{as_text(origin.get('permalink'))}")
     lines += _media_lines(origin)
     if body := _post_body(post) or _post_body(origin):
         lines += ["", body]
@@ -268,16 +368,16 @@ def format_reddit(post: dict, tree: list | None, thread: list | None = None, com
 
 
 def _post_facts(post: dict) -> list[str]:
-    facts = [f"r/{sub}"] if (sub := _text(post.get("subreddit"))) else []
-    author = _text(post.get("author"))
+    facts = [f"r/{sub}"] if (sub := as_text(post.get("subreddit"))) else []
+    author = as_text(post.get("author"))
     facts.append(f"u/{author}" if author and author != "[deleted]" else "作者 [已删除]")
     if (score := _int(post.get("score"))) is not None:
         ratio = post.get("upvote_ratio")
         facts.append(f"{score} 分（{ratio:.0%} 赞成）" if isinstance(ratio, float) else f"{score} 分")
     if (comments := _int(post.get("num_comments"))) is not None:
         facts.append(f"{comments} 条评论")
-    if when := _when(post.get("created_utc")):
-        facts.append(when)
+    if when := epoch(post.get("created_utc")):
+        facts.append(cn_time(when))
     flags = (("over_18", "NSFW"), ("spoiler", "剧透"), ("locked", "已锁定评论"))
     return facts + [label for key, label in flags if post.get(key) is True]
 
@@ -289,7 +389,7 @@ def _origin(post: dict) -> dict:
 
 
 def _post_body(post: dict) -> str:
-    body = _text(post.get("selftext")).strip()
+    body = as_text(post.get("selftext")).strip()
     return "" if body in _GONE else _markdown(body)
 
 
@@ -301,40 +401,45 @@ def _media_lines(post: dict) -> list[str]:
             f"图集（{len(gallery)} 张{more}）：",
             *(f"{link}（{caption}）" if caption else link for link, caption in shown),
         ]
-    link = _text(post.get("url"))
+    kind, link = _linked(post)
+    if kind == "image":
+        return [f"图片：{link}"]
+    if kind == "video":
+        return [f"视频：{link}（只能看到标题和文字，无法得知视频里的内容）"]
+    return [f"链接：{link}"] if kind == "page" else []
+
+
+def _linked(post: dict) -> tuple[Literal["image", "video", "page", ""], str]:
+    """What a post without a gallery links to, and the link; ``""`` for a text post."""
+    link = as_text(post.get("url"))
     link = _REDDIT + link if link.startswith("/") else link
     if post.get("is_self") is True or not link.startswith(("https://", "http://")):
-        return []
+        return "", ""
     host = _host(link)
     if host == "i.redd.it" or post.get("post_hint") == "image":
-        return [f"图片：{link}"]
+        return "image", link
     if host == "v.redd.it" or post.get("is_video") is True:
-        return [f"视频：{link}（只能看到标题和文字，无法得知视频里的内容）"]
-    return [f"链接：{link}"]
+        return "video", link
+    return "page", link
 
 
 def _gallery(post: dict) -> list[tuple[str, str]]:
     """The gallery's images in order, with their captions."""
-    data = post.get("gallery_data")
-    items = data.get("items") if isinstance(data, dict) else None
-    metadata = post.get("media_metadata")
-    if not isinstance(items, list) or not isinstance(metadata, dict):
-        return []
+    metadata = as_dict(post.get("media_metadata"))
     images = []
-    for item in items:
-        meta = metadata.get(str(item.get("media_id"))) if isinstance(item, dict) else None
-        source = meta.get("s") if isinstance(meta, dict) else None
-        link = (source.get("u") or source.get("gif")) if isinstance(source, dict) else None
+    for item in map(as_dict, as_list(as_dict(post.get("gallery_data")).get("items"))):
+        source = as_dict(as_dict(metadata.get(str(item.get("media_id")))).get("s"))
+        link = source.get("u") or source.get("gif")
         if isinstance(link, str) and link.startswith("https://"):
-            images.append((html.unescape(link), _text(item.get("caption")).strip()))
+            images.append((html.unescape(link), as_text(item.get("caption")).strip()))
     return images
 
 
 def _images(post: dict) -> list[str]:
     """The post's own images (a direct upload or the gallery's), for the caller to show."""
     origin = _origin(post)
-    links = [link for link, _ in _gallery(origin)] or [_text(origin.get("url"))]
-    return [link for link in links if _host(link) in ("i.redd.it", "preview.redd.it")][:_MAX_IMAGES]
+    links = [link for link, _ in _gallery(origin)] or [as_text(origin.get("url"))]
+    return [link for link in links if _host(link) in ("i.redd.it", "preview.redd.it")][:MAX_IMAGES]
 
 
 def _comment_section(post: dict, tree: list | None, thread: list | None, comment_id: str) -> list[str]:
@@ -388,18 +493,16 @@ def _comments(listing: object, depth: int = 0) -> list[_Comment]:
         data = node.get("data") if isinstance(node, dict) and node.get("kind") == "t1" else None
         if not isinstance(data, dict):
             continue
-        replies = data.get("replies")
-        inner = replies.get("data") if isinstance(replies, dict) else None
-        children = _comments(inner.get("children") if isinstance(inner, dict) else None, depth + 1)
-        body = _text(data.get("body")).strip()
+        children = _comments(as_dict(as_dict(data.get("replies")).get("data")).get("children"), depth + 1)
+        body = as_text(data.get("body")).strip()
         gone = not body or body in _GONE
         if gone and not children:
             continue
-        author = _text(data.get("author"))
+        author = as_text(data.get("author"))
         comments.append(
             _Comment(
-                id=_text(data.get("id")),
-                parent_id=_text(data.get("parent_id")),
+                id=as_text(data.get("id")),
+                parent_id=as_text(data.get("parent_id")),
                 author=author if author and author != "[deleted]" else "[已删除]",
                 text=_GONE.get(body, "[已删除]") if gone else _markdown(body),
                 gone=gone,
@@ -501,19 +604,6 @@ def _host(link: str) -> str:
         return ""
 
 
-def _when(stamp: object) -> str:
-    if isinstance(stamp, bool) or not isinstance(stamp, int | float):
-        return ""
-    try:
-        return cn_time(datetime.fromtimestamp(stamp, UTC))
-    except (OverflowError, OSError, ValueError):
-        return ""
-
-
 def _int(value: object) -> int | None:
     """A score or a count; ``None`` when missing or beyond any real one (ranking divides scores as floats)."""
     return value if isinstance(value, int) and not isinstance(value, bool) and abs(value) < 10**12 else None
-
-
-def _text(value: object) -> str:
-    return value if isinstance(value, str) else ""

@@ -4281,7 +4281,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/StatusGroup"
                 },
                 {
                   "type": "null"
@@ -5432,26 +5432,6 @@
             }
           },
           {
-            "name": "kind",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "enum": [
-                    "command",
-                    "agent"
-                  ],
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Kind"
-            }
-          },
-          {
             "name": "q",
             "in": "query",
             "required": false,
@@ -5563,7 +5543,7 @@
           "sandbox"
         ],
         "summary": "Get Job Transcript",
-        "description": "The job as a conversation: omp's messages for agent jobs (live while it runs), the script, the bot tools its\ncode called and its output for command jobs.",
+        "description": "The job as a conversation: the script, the bot tools its code called and its output. An archived agent job: what\nthe agent did, or its event log when that was not kept yet.",
         "operationId": "get_job_transcript",
         "parameters": [
           {
@@ -8489,10 +8469,6 @@
             "type": "string",
             "title": "Id"
           },
-          "kind": {
-            "type": "string",
-            "title": "Kind"
-          },
           "group_id": {
             "type": "integer",
             "title": "Group Id"
@@ -8535,34 +8511,9 @@
             ],
             "title": "Ended At"
           },
-          "progress": {
-            "type": "string",
-            "title": "Progress"
-          },
           "error": {
             "type": "string",
             "title": "Error"
-          },
-          "model": {
-            "type": "string",
-            "title": "Model"
-          },
-          "usage": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobUsageOut"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "links": {
-            "items": {
-              "$ref": "#/components/schemas/JobLinkOut"
-            },
-            "type": "array",
-            "title": "Links"
           },
           "cancel": {
             "type": "string",
@@ -8579,13 +8530,6 @@
           "result": {
             "type": "string",
             "title": "Result"
-          },
-          "images": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Images"
           },
           "report_invocation": {
             "anyOf": [
@@ -8609,7 +8553,6 @@
         "type": "object",
         "required": [
           "id",
-          "kind",
           "group_id",
           "workspace",
           "user_id",
@@ -8618,16 +8561,11 @@
           "created_at",
           "deadline",
           "ended_at",
-          "progress",
           "error",
-          "model",
-          "usage",
-          "links",
           "cancel",
           "report",
           "spec",
           "result",
-          "images",
           "report_invocation",
           "events"
         ],
@@ -8652,33 +8590,11 @@
         ],
         "title": "JobEventOut"
       },
-      "JobLinkOut": {
-        "properties": {
-          "port": {
-            "type": "integer",
-            "title": "Port"
-          },
-          "url": {
-            "type": "string",
-            "title": "Url"
-          }
-        },
-        "type": "object",
-        "required": [
-          "port",
-          "url"
-        ],
-        "title": "JobLinkOut"
-      },
       "JobOut": {
         "properties": {
           "id": {
             "type": "string",
             "title": "Id"
-          },
-          "kind": {
-            "type": "string",
-            "title": "Kind"
           },
           "group_id": {
             "type": "integer",
@@ -8722,34 +8638,9 @@
             ],
             "title": "Ended At"
           },
-          "progress": {
-            "type": "string",
-            "title": "Progress"
-          },
           "error": {
             "type": "string",
             "title": "Error"
-          },
-          "model": {
-            "type": "string",
-            "title": "Model"
-          },
-          "usage": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobUsageOut"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "links": {
-            "items": {
-              "$ref": "#/components/schemas/JobLinkOut"
-            },
-            "type": "array",
-            "title": "Links"
           },
           "cancel": {
             "type": "string",
@@ -8763,7 +8654,6 @@
         "type": "object",
         "required": [
           "id",
-          "kind",
           "group_id",
           "workspace",
           "user_id",
@@ -8772,11 +8662,7 @@
           "created_at",
           "deadline",
           "ended_at",
-          "progress",
           "error",
-          "model",
-          "usage",
-          "links",
           "cancel",
           "report"
         ],
@@ -8791,34 +8677,6 @@
           "timeout",
           "cancelled"
         ]
-      },
-      "JobUsageOut": {
-        "properties": {
-          "requests": {
-            "type": "integer",
-            "title": "Requests"
-          },
-          "input_tokens": {
-            "type": "integer",
-            "title": "Input Tokens"
-          },
-          "cached_tokens": {
-            "type": "integer",
-            "title": "Cached Tokens"
-          },
-          "output_tokens": {
-            "type": "integer",
-            "title": "Output Tokens"
-          }
-        },
-        "type": "object",
-        "required": [
-          "requests",
-          "input_tokens",
-          "cached_tokens",
-          "output_tokens"
-        ],
-        "title": "JobUsageOut"
       },
       "LinkOut": {
         "properties": {
@@ -9253,7 +9111,7 @@
           "mode"
         ],
         "title": "OpsReply",
-        "description": "The structured answer of the ops agent (``yggdrasil.ops.agent``)."
+        "description": "The structured answer of the ops agent."
       },
       "OutputPart": {
         "properties": {
@@ -11410,6 +11268,17 @@
         ],
         "title": "StatusCount"
       },
+      "StatusGroup": {
+        "type": "string",
+        "enum": [
+          "running",
+          "answered",
+          "silent",
+          "blocked",
+          "failed",
+          "cancelled"
+        ]
+      },
       "StickerDetail": {
         "properties": {
           "id": {
@@ -11953,6 +11822,10 @@
             "type": "string",
             "title": "Task"
           },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
           "route": {
             "anyOf": [
               {
@@ -11967,6 +11840,7 @@
         "type": "object",
         "required": [
           "task",
+          "label",
           "route"
         ],
         "title": "TaskRouteRow"

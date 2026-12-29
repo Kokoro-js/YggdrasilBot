@@ -8,25 +8,24 @@ token stored as the ``x`` search provider; every API request counts against that
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta, timezone
-from typing import Any, Literal
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 
+from yggdrasil.core.errors import ToolError
 from yggdrasil.core.log import LOGGER
-from yggdrasil.runtime import SearchProviderInfo
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.runtime import SearchProviderInfo
 from yggdrasil.tools.net import outbound_client
-from yggdrasil.tools.search import reserve_quota
+from yggdrasil.tools.post import Block, Count, Icon, Media, Post, media_label
+from yggdrasil.tools.quota import reserve_quota
+from yggdrasil.tools.shapes import as_count, as_dict, as_list, as_text, cn_count, cn_minute, epoch
 
-KIND = "x"
 FX_API = "https://api.fxtwitter.com"
 # FxTwitter sits behind Cloudflare, which challenges httpx's default UA but serves a bot that names itself.
 USER_AGENT = "yggdrasil-bot/0.1 (+https://github.com/FYWinds/YggdrasilBot)"
-_CN_TZ = timezone(timedelta(hours=8))
 HOSTS = frozenset(
     {
         "x.com",
@@ -67,67 +66,30 @@ _SEARCH_PARAMS = {
     "expansions": "author_id",
     "user.fields": "username,name",
 }
-_NEWS_FIELDS = "name,summary,category,updated_at,contexts,cluster_posts_results"
-
-type Reserve = Callable[[SearchProviderInfo], Awaitable[bool]]
-
-
-@dataclass(slots=True)
-class Media:
-    kind: Literal["photo", "video", "gif"]
-    url: str
-    """The photo, or the video's preview image."""
-    alt: str = ""
-    duration_s: float | None = None
-    video: str = ""
-    """The mp4 of a gif (FxTwitter only)."""
-
-
-@dataclass(slots=True)
-class Post:
-    id: str
-    author: str
-    handle: str
-    text: str
-    created_at: datetime | None = None
-    likes: int | None = None
-    reposts: int | None = None
-    quotes: int | None = None
-    replies: int | None = None
-    views: int | None = None
-    media: list[Media] = field(default_factory=list)
-    quote: "Post | None" = None
-    quote_gone: str = ""
-    """Why the quoted post can't be shown (deleted, private, ...), when it can't."""
-    replying_to: str = ""
-    avatar: str = ""
-    """The author's picture (FxTwitter only)."""
-    poll: list[tuple[str, int]] = field(default_factory=list)
-    community_note: str = ""
-    article_title: str = ""
-    article_text: str = ""
-    thread: list["Post"] = field(default_factory=list)
-    """Other posts of the same conversation, oldest first (FxTwitter only)."""
-    via: str = ""
-
-    @property
-    def url(self) -> str:
-        return f"https://x.com/{self.handle or 'i'}/status/{self.id}"
-
-    def images(self) -> list[Media]:
-        """Media of the post and its quoted post, then of each thread post: the numbering ``format_post`` uses."""
-        return [m for p in (self, *self.thread) for m in (p.media + (p.quote.media if p.quote else []))]
+_NEWS_FIELDS = "name,summary,updated_at,contexts,cluster_posts_results"
+# In the order X shows them under a post, which a card keeps.
+_COUNTS: tuple[tuple[Icon, str], ...] = (
+    ("replies", "回复"),
+    ("reposts", "转发"),
+    ("quotes", "引用"),
+    ("likes", "赞"),
+    ("views", "浏览"),
+)
+_COUNTS_IN_TEXT = ("赞", "转发", "引用", "回复", "浏览")
 
 
 @dataclass(slots=True)
 class NewsStory:
-    id: str
     name: str
     summary: str
-    category: str = ""
-    updated_at: datetime | None = None
+    updated: str = ""  # in China time
     topics: list[str] = field(default_factory=list)
     post_ids: list[str] = field(default_factory=list)
+
+    @property
+    def url(self) -> str:
+        """Its first post."""
+        return f"https://x.com/i/status/{self.post_ids[0]}" if self.post_ids else ""
 
 
 class PostGone(ToolError):
@@ -135,14 +97,6 @@ class PostGone(ToolError):
 
 
 _cache: OrderedDict[str, tuple[float, Any]] = OrderedDict()
-
-
-# --------------------------------------------------------------------------- providers, ids
-
-
-def provider(providers: Sequence[SearchProviderInfo]) -> SearchProviderInfo | None:
-    """The highest-priority enabled ``x`` provider with a key, or ``None``."""
-    return next((p for p in providers if p.kind == KIND and p.enabled and p.api_key), None)
 
 
 def post_id(ref: str) -> str | None:
@@ -163,43 +117,31 @@ def post_id(ref: str) -> str | None:
 # --------------------------------------------------------------------------- reading
 
 
-async def read_post(
-    pid: str,
-    api: SearchProviderInfo | None,
-    *,
-    client: httpx.AsyncClient | None = None,
-    reserve: Reserve | None = None,
-) -> Post:
+async def read_post(pid: str, api: SearchProviderInfo | None) -> Post:
     """FxTwitter first, then the official API when ``api`` is configured. Raises :class:`ToolError`."""
     key = f"post:{pid}"
     if (cached := _cache_get(key)) is not None:
         return cached
-    async with _client(client) as c:
-        fx = await _fetch_fx(c, pid)
-        if isinstance(fx, Post):
-            return _cache_put(key, fx)
-        if fx is not None:
-            raise PostGone(fx)  # a definite answer: the API would only confirm it
+    post = await _fetch_fx(pid)
+    if post is None:
         if api is None:
             raise ToolError("FxTwitter 暂时读不到这条帖子，也没有配置 X API")
-        if not await (reserve or reserve_quota)(api):
+        if not await reserve_quota(api):
             raise ToolError("FxTwitter 暂时读不到这条帖子，X API 本月额度已用完")
-        post = parse_api_post(await api_get(api, f"/2/tweets/{pid}", _POST_PARAMS, client=c))
+        post = parse_api_post(await api_get(api, f"/2/tweets/{pid}", _POST_PARAMS))
     return _cache_put(key, post)
 
 
-async def _fetch_fx(client: httpx.AsyncClient, pid: str) -> Post | str | None:
-    """The post from FxTwitter, a reason string when it says the post is unavailable, ``None`` on failure."""
+async def _fetch_fx(pid: str) -> Post | None:
+    """The post from FxTwitter, ``None`` on failure. Raises :class:`PostGone`: the API would only confirm that."""
     try:
-        resp = await client.get(f"{FX_API}/2/thread/{pid}", headers={"User-Agent": USER_AGENT}, timeout=_TIMEOUT)
+        async with outbound_client(target_url=FX_API) as client:
+            resp = await client.get(f"{FX_API}/2/thread/{pid}", headers={"User-Agent": USER_AGENT}, timeout=_TIMEOUT)
         payload = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
         LOGGER.warning("fxtwitter failed for {}: {!r}", pid, exc)
         return None
-    try:
-        return parse_fx_thread(payload)
-    except PostGone as gone:
-        return str(gone)
+    return parse_fx_thread(payload)
 
 
 def parse_fx_thread(payload: object) -> Post | None:
@@ -207,114 +149,93 @@ def parse_fx_thread(payload: object) -> Post | None:
 
     Raises :class:`PostGone` when FxTwitter says the post is unavailable (404 or a tombstone).
     """
-    if not isinstance(payload, dict):
-        return None
-    status = payload.get("status")
-    if payload.get("code") == 404:
+    answer = as_dict(payload)
+    if answer.get("code") == 404:
         raise PostGone("帖子不存在或已删除")
-    if not isinstance(status, dict):
-        return None
+    status = as_dict(answer.get("status"))
     if status.get("type") == "tombstone":
         raise PostGone(_gone_reason(status.get("reason")))
-    post = _fx_post(status, depth=1)
+    post = _fx_post(status)
     if post is None:
         return None
-    thread = payload.get("thread") or []
-    post.thread = [p for s in thread if isinstance(s, dict) and (p := _fx_post(s, depth=0)) and p.id != post.id]
     post.via = "fxtwitter"
+    quote = as_dict(status.get("quote"))
+    if quote.get("type") == "tombstone":
+        post.quote_gone = _gone_reason(quote.get("reason"))
+    else:
+        post.quote = _fx_post(quote)
+    # Ids grow with time, and a conversation holds the posts this one answers and the author's own that follow it.
+    at = int(status["id"])
+    for s in as_list(answer.get("thread")):
+        other = _fx_post(as_dict(s))
+        if other is not None and (n := int(s["id"])) != at:
+            (post.above if n < at else post.below).append(other)
     return post
 
 
-def _fx_post(s: dict[str, Any], *, depth: int) -> Post | None:
+def _fx_post(s: dict[str, Any]) -> Post | None:
+    """One status without the post it quotes; ``None`` when it has no content."""
     pid, text = s.get("id"), s.get("text")
     if not isinstance(pid, str) or not isinstance(text, str) or s.get("type") == "tombstone":
         return None
-    author = a if isinstance(a := s.get("author"), dict) else {}
-    ts = s.get("created_timestamp")
-    post = Post(
-        id=pid,
-        author=str(author.get("name") or ""),
-        handle=str(author.get("screen_name") or ""),
-        text=text,
-        created_at=datetime.fromtimestamp(ts, UTC) if isinstance(ts, int | float) else None,
-        likes=_int(s.get("likes")),
-        reposts=_int(s.get("reposts")),
-        quotes=_int(s.get("quotes")),
-        replies=_int(s.get("replies")),
-        views=_int(s.get("views")),
-        media=_fx_media(s.get("media")),
-        avatar=str(author.get("avatar_url") or ""),
+    author, article = as_dict(s.get("author")), as_dict(s.get("article"))
+    paragraphs = [
+        as_text(as_dict(b).get("text")).strip() for b in as_list(as_dict(article.get("content")).get("blocks"))
+    ]
+    choices = [as_dict(c) for c in as_list(as_dict(s.get("poll")).get("choices"))]
+    handle = as_text(author.get("screen_name"))
+    return Post(
+        site="x",
+        url=_url(handle, pid),
+        author=as_text(author.get("name")),
+        handle=handle,
+        avatar=as_text(author.get("avatar_url")),
+        when=cn_minute(moment) if (moment := epoch(s.get("created_timestamp"))) else "",
+        blocks=[
+            Block("text", text),
+            Block("title", as_text(article.get("title"))),
+            Block("article", "\n\n".join(filter(None, paragraphs)) or as_text(article.get("preview_text"))),
+            *(Block("option", as_text(c.get("label")), as_count(c.get("count")) or 0) for c in choices),
+            Block("note", as_text(as_dict(s.get("community_note")).get("text"))),
+        ],
+        media=_fx_media(as_dict(s.get("media"))),
+        counts=_counts(s.get("replies"), s.get("reposts"), s.get("quotes"), s.get("likes"), s.get("views")),
+        reply_to=as_text(as_dict(s.get("replying_to")).get("screen_name")),
     )
-    if isinstance(reply := s.get("replying_to"), dict):
-        post.replying_to = str(reply.get("screen_name") or "")
-    if isinstance(note := s.get("community_note"), dict):
-        post.community_note = str(note.get("text") or "")
-    if isinstance(poll := s.get("poll"), dict):
-        post.poll = [
-            (str(c.get("label", "")), _int(c.get("count")) or 0)
-            for c in poll.get("choices") or []
-            if isinstance(c, dict)
-        ]
-    if isinstance(article := s.get("article"), dict):
-        post.article_title = str(article.get("title") or "")
-        blocks = (article.get("content") or {}).get("blocks") or []
-        body = "\n\n".join(t for b in blocks if isinstance(b, dict) and (t := str(b.get("text") or "").strip()))
-        post.article_text = body or str(article.get("preview_text") or "")
-    if depth > 0 and isinstance(quote := s.get("quote"), dict):
-        if quote.get("type") == "tombstone":
-            post.quote_gone = _gone_reason(quote.get("reason"))
-        else:
-            post.quote = _fx_post(quote, depth=depth - 1)
-    return post
 
 
-def _fx_media(media: object) -> list[Media]:
-    if not isinstance(media, dict):
-        return []
-    items = media.get("all") or [*(media.get("photos") or []), *(media.get("videos") or [])]
+def _fx_media(media: dict[str, Any]) -> list[Media]:
     out = []
-    for m in items:
-        if not isinstance(m, dict):
-            continue
+    for m in map(as_dict, as_list(media.get("all")) or as_list(media.get("photos")) + as_list(media.get("videos"))):
         kind = m.get("type")
         if kind == "photo" and isinstance(url := m.get("url"), str):
-            out.append(Media("photo", _large(url), str(m.get("altText") or "")))
+            out.append(Media("photo", _large(url), as_text(m.get("altText"))))
         elif kind in ("video", "gif") and isinstance(thumb := m.get("thumbnail_url"), str):
-            duration = m.get("duration")
-            out.append(
-                Media(
-                    "gif" if kind == "gif" else "video",
-                    thumb,
-                    duration_s=float(duration) if isinstance(duration, int | float) else None,
-                    video=str(m.get("url") or "") if kind == "gif" else "",
-                )
-            )
+            video = as_text(m.get("url")) if kind == "gif" else ""
+            out.append(Media(kind, thumb, duration_s=m.get("duration"), video=video))
     return out
 
 
-def parse_api_post(payload: object) -> Post:
-    """A ``GET /2/tweets/{id}`` payload (with :data:`_POST_PARAMS`). Raises :class:`PostGone` / :class:`ToolError`."""
-    if not isinstance(payload, dict):
-        raise ToolError("X API 返回了无法识别的内容")
+def parse_api_post(payload: dict[str, Any]) -> Post:
+    """A ``GET /2/tweets/{id}`` payload (with :data:`_POST_PARAMS`). Raises :class:`PostGone`."""
     data = payload.get("data")
     if not isinstance(data, dict):
         raise PostGone(_api_error(payload) or "帖子不存在、已删除或不公开")
-    includes = payload.get("includes") or {}
+    includes = as_dict(payload.get("includes"))
     users = _by(includes.get("users"), "id")
     media = _by(includes.get("media"), "media_key")
     polls = _by(includes.get("polls"), "id")
     tweets = _by(includes.get("tweets"), "id")
     post = _api_post(data, users, media, polls)
-    if reply_to := users.get(str(data.get("in_reply_to_user_id") or "")):
-        post.replying_to = str(reply_to.get("username") or "")
-    for ref in data.get("referenced_tweets") or []:
-        if isinstance(ref, dict) and ref.get("type") == "quoted":
+    post.via = "x-api"
+    post.reply_to = as_text(users.get(str(data.get("in_reply_to_user_id")), {}).get("username"))
+    for ref in map(as_dict, as_list(data.get("referenced_tweets"))):
+        if ref.get("type") == "quoted":
             quoted = tweets.get(str(ref.get("id")))
             if quoted is None:
                 post.quote_gone = "不可用"
             else:
                 post.quote = _api_post(quoted, users, media, polls)
-    post.via = "x-api"
     return post
 
 
@@ -324,53 +245,54 @@ def _api_post(
     media: Mapping[str, dict[str, Any]],
     polls: Mapping[str, dict[str, Any]],
 ) -> Post:
-    author = users.get(str(t.get("author_id") or "")) or {}
-    note = t.get("note_tweet") if isinstance(t.get("note_tweet"), dict) else None
-    text = _expand_links(str((note or t).get("text") or ""), (note or t).get("entities"))
-    metrics = t.get("public_metrics") or {}
-    post = Post(
-        id=str(t.get("id") or ""),
-        author=str(author.get("name") or ""),
-        handle=str(author.get("username") or ""),
-        text=text,
-        created_at=_iso(t.get("created_at")),
-        likes=_int(metrics.get("like_count")),
-        reposts=_int(metrics.get("retweet_count", metrics.get("repost_count"))),
-        quotes=_int(metrics.get("quote_count")),
-        replies=_int(metrics.get("reply_count")),
-        views=_int(metrics.get("impression_count")),
+    author = users.get(str(t.get("author_id")), {})
+    handle = as_text(author.get("username"))
+    source = as_dict(t.get("note_tweet")) or t  # the whole text of a long post
+    metrics, attachments = as_dict(t.get("public_metrics")), as_dict(t.get("attachments"))
+    options = [
+        as_dict(o)
+        for pid in as_list(attachments.get("poll_ids"))
+        for o in as_list(polls.get(str(pid), {}).get("options"))
+    ]
+    return Post(
+        site="x",
+        url=_url(handle, str(t.get("id") or "")),
+        author=as_text(author.get("name")),
+        handle=handle,
+        when=_iso_minute(t.get("created_at")),
+        blocks=[
+            Block("text", _expand_links(as_text(source.get("text")), as_dict(source.get("entities")))),
+            Block("title", as_text(as_dict(t.get("article")).get("title"))),
+            *(Block("option", as_text(o.get("label")), as_count(o.get("votes")) or 0) for o in options),
+        ],
+        media=_api_media([media.get(str(key), {}) for key in as_list(attachments.get("media_keys"))]),
+        counts=_counts(
+            metrics.get("reply_count"),
+            metrics.get("retweet_count", metrics.get("repost_count")),
+            metrics.get("quote_count"),
+            metrics.get("like_count"),
+            metrics.get("impression_count"),
+        ),
     )
-    attachments = t.get("attachments") or {}
-    for key in attachments.get("media_keys") or []:
-        m = media.get(str(key)) or {}
+
+
+def _api_media(items: list[dict[str, Any]]) -> list[Media]:
+    out = []
+    for m in items:
         kind = m.get("type")
         if kind == "photo" and isinstance(url := m.get("url"), str):
-            post.media.append(Media("photo", _large(url), str(m.get("alt_text") or "")))
+            out.append(Media("photo", _large(url), as_text(m.get("alt_text"))))
         elif kind in ("video", "animated_gif") and isinstance(preview := m.get("preview_image_url"), str):
             ms = m.get("duration_ms")
-            post.media.append(
-                Media(
-                    "gif" if kind == "animated_gif" else "video",
-                    preview,
-                    duration_s=ms / 1000 if isinstance(ms, int | float) else None,
-                )
-            )
-    for poll_id in attachments.get("poll_ids") or []:
-        options = (polls.get(str(poll_id)) or {}).get("options") or []
-        post.poll = [(str(o.get("label", "")), _int(o.get("votes")) or 0) for o in options if isinstance(o, dict)]
-    if isinstance(article := t.get("article"), dict):
-        post.article_title = str(article.get("title") or "")
-    return post
+            out.append(Media("video" if kind == "video" else "gif", preview, duration_s=ms / 1000 if ms else None))
+    return out
 
 
-def _expand_links(text: str, entities: object) -> str:
+def _expand_links(text: str, entities: dict[str, Any]) -> str:
     """Replace t.co links with their targets; links to the post's own media are dropped."""
-    urls = entities.get("urls") if isinstance(entities, dict) else None
-    for u in urls or []:
-        if not isinstance(u, dict) or not isinstance(short := u.get("url"), str):
-            continue
-        target = "" if u.get("media_key") else str(u.get("expanded_url") or short)
-        text = text.replace(short, target)
+    for u in map(as_dict, as_list(entities.get("urls"))):
+        if isinstance(short := u.get("url"), str):
+            text = text.replace(short, "" if u.get("media_key") else as_text(u.get("expanded_url")) or short)
     return text.strip()
 
 
@@ -378,63 +300,41 @@ def _expand_links(text: str, entities: object) -> str:
 
 
 async def search_news(
-    api: SearchProviderInfo,
-    query: str,
-    *,
-    hours: int,
-    n: int,
-    client: httpx.AsyncClient | None = None,
-    reserve: Reserve | None = None,
+    api: SearchProviderInfo, query: str, *, hours: int, n: int, counted: bool = False
 ) -> list[NewsStory]:
     """X News stories (Grok-written summaries of what posts are saying) matching ``query``.
 
-    ``reserve`` charges the provider's monthly limit before a request (cached answers are free); ``None`` skips it.
+    A cached answer does not count against the monthly limit. ``counted``: the caller has counted this one already.
     """
     hours = max(1, min(hours, NEWS_MAX_HOURS))
     params = {"query": query, "max_results": str(max(1, min(n, 100))), "max_age_hours": str(hours)}
     key = f"news:{query}:{hours}:{params['max_results']}"
     if (cached := _cache_get(key)) is not None:
         return cached
-    await _charge(api, reserve)
-    async with _client(client) as c:
-        payload = await api_get(api, "/2/news/search", {**params, "news.fields": _NEWS_FIELDS}, client=c)
-    return _cache_put(key, parse_news(payload))
+    if not counted:
+        await _count_request(api)
+    return _cache_put(key, _news(await api_get(api, "/2/news/search", {**params, "news.fields": _NEWS_FIELDS})))
 
 
-def parse_news(payload: object) -> list[NewsStory]:
-    data = payload.get("data") if isinstance(payload, dict) else None
-    stories = []
-    for d in data or []:
-        if not isinstance(d, dict) or not d.get("name"):
-            continue
-        contexts = c if isinstance(c := d.get("contexts"), dict) else {}
-        stories.append(
-            NewsStory(
-                id=str(d.get("id") or ""),
-                name=str(d["name"]),
-                summary=str(d.get("summary") or ""),
-                category=str(d.get("category") or ""),
-                updated_at=_iso(d.get("updated_at")),
-                topics=[str(t) for t in contexts.get("topics") or []],
-                post_ids=[
-                    str(p["post_id"])
-                    for p in d.get("cluster_posts_results") or []
-                    if isinstance(p, dict) and p.get("post_id")
-                ],
-            )
+def _news(payload: dict[str, Any]) -> list[NewsStory]:
+    return [
+        NewsStory(
+            name=str(d["name"]),
+            summary=as_text(d.get("summary")),
+            updated=_iso_minute(d.get("updated_at")),
+            topics=[str(t) for t in as_list(as_dict(d.get("contexts")).get("topics"))],
+            post_ids=[
+                str(p["post_id"]) for p in map(as_dict, as_list(d.get("cluster_posts_results"))) if p.get("post_id")
+            ],
         )
-    return stories
+        for d in map(as_dict, as_list(payload.get("data")))
+        if d.get("name")
+    ]
 
 
-async def search_posts(
-    api: SearchProviderInfo,
-    query: str,
-    *,
-    hours: int,
-    client: httpx.AsyncClient | None = None,
-    reserve: Reserve | None = None,
-) -> list[Post]:
-    """Up to 10 original posts (no reposts) from the last ``hours`` matching ``query``, by relevance."""
+async def search_posts(api: SearchProviderInfo, query: str, *, hours: int) -> list[Post]:
+    """Up to 10 original posts (no reposts) from the last ``hours`` matching ``query``, by relevance. A cached answer
+    does not count against the monthly limit."""
     if "is:retweet" not in query:
         query = f"{query} -is:retweet"
     params = {"query": query, "max_results": "10", "sort_order": "relevancy", **_SEARCH_PARAMS}
@@ -443,32 +343,24 @@ async def search_posts(
     key = f"posts:{query}:{min(hours, POSTS_MAX_HOURS)}"
     if (cached := _cache_get(key)) is not None:
         return cached
-    await _charge(api, reserve)
-    async with _client(client) as c:
-        payload = await api_get(api, "/2/tweets/search/recent", params, client=c)
-    return _cache_put(key, parse_search_posts(payload))
+    await _count_request(api)
+    payload = await api_get(api, "/2/tweets/search/recent", params)
+    users = _by(as_dict(payload.get("includes")).get("users"), "id")
+    found = map(as_dict, as_list(payload.get("data")))
+    return _cache_put(key, [_api_post(t, users, {}, {}) for t in found if t.get("id")])
 
 
-async def _charge(api: SearchProviderInfo, reserve: Reserve | None) -> None:
-    if reserve is not None and not await reserve(api):
+async def _count_request(api: SearchProviderInfo) -> None:
+    if not await reserve_quota(api):
         raise ToolError("X API 本月额度已用完")
 
 
-def parse_search_posts(payload: object) -> list[Post]:
-    if not isinstance(payload, dict):
-        return []
-    users = _by((payload.get("includes") or {}).get("users"), "id")
-    return [_api_post(t, users, {}, {}) for t in payload.get("data") or [] if isinstance(t, dict) and t.get("id")]
-
-
-async def api_get(
-    api: SearchProviderInfo, path: str, params: dict[str, str], *, client: httpx.AsyncClient | None = None
-) -> dict[str, Any]:
+async def api_get(api: SearchProviderInfo, path: str, params: dict[str, str]) -> dict[str, Any]:
     """One authenticated GET against the X API; HTTP and API errors become :class:`ToolError`."""
     headers = {"Authorization": f"Bearer {api.api_key}", "User-Agent": USER_AGENT}
     try:
-        async with _client(client, target_url=api.base_url) as c:
-            resp = await c.get(api.base_url.rstrip("/") + path, params=params, headers=headers, timeout=_TIMEOUT)
+        async with outbound_client(target_url=api.base_url) as client:
+            resp = await client.get(api.base_url.rstrip("/") + path, params=params, headers=headers, timeout=_TIMEOUT)
     except httpx.TimeoutException as exc:
         raise ToolError("X API 超时") from exc
     except httpx.HTTPError as exc:
@@ -492,50 +384,56 @@ async def api_get(
 # --------------------------------------------------------------------------- formatting
 
 
+def images(post: Post) -> list[Media]:
+    """Media of the post and its quoted post, then of the rest of the conversation: the numbering of
+    :func:`format_post`."""
+    quoted = post.quote.media if post.quote else []
+    return [*post.media, *quoted, *(m for p in (*post.above, *post.below) for m in p.media)]
+
+
 def format_post(post: Post) -> str:
-    """The post as labelled text; images are numbered in :meth:`Post.images` order (图 1, 图 2, ...).
+    """The post as labelled text; images are numbered in :func:`images` order (图 1, 图 2, ...).
 
     The other posts of the conversation (usually the author's own thread) are shown in full, with their media: a
     thread is often the whole point of the link, and they can't be read one by one.
     """
     lines = _post_lines(post, image_no=1)
+    others = [*post.above, *post.below]
+    if others:
+        lines += ["", f"同一对话里的其他帖子（共 {len(others)} 条，按时间）："]
     image_no = 1 + len(post.media) + (len(post.quote.media) if post.quote else 0)
-    if post.thread:
-        lines += ["", f"同一对话里的其他帖子（共 {len(post.thread)} 条，按时间）："]
-    for k, p in enumerate(post.thread, 1):
-        at = f" {p.created_at.astimezone(_CN_TZ):%m-%d %H:%M}（北京时间）" if p.created_at else ""
-        lines += ["", f"【第 {k} 条】{who(p)}{at}", *_body_lines(p, image_no=image_no)]
-        image_no += len(p.media) + (len(p.quote.media) if p.quote else 0)
+    for k, p in enumerate(others, 1):
+        lines += ["", f"【第 {k} 条】{p.who}{_short_when(p)}", *_body_lines(p, image_no=image_no)]
+        image_no += len(p.media)
     return "\n".join(lines)
 
 
 def _post_lines(post: Post, *, image_no: int) -> list[str]:
-    lines = [f"作者：{who(post)}"]
-    if post.created_at:
-        lines.append(f"发布时间：{when(post)}（北京时间）")
-    if shown := stats(post):
+    lines = [f"作者：{post.who}"]
+    if post.when:
+        lines.append(f"发布时间：{post.when}（北京时间）")
+    if shown := _stats(post):
         lines.append(f"数据：{shown}")
-    if post.replying_to:
-        lines.append(f"回复给：@{post.replying_to}")
+    if post.reply_to:
+        lines.append(f"回复给：@{post.reply_to}")
     return [*lines, "", *_body_lines(post, image_no=image_no)]
 
 
 def _body_lines(post: Post, *, image_no: int) -> list[str]:
     """Text, article, poll, media, note and quoted post: everything below the header."""
-    lines = [post.text or "（没有文字）"]
-
-    if post.article_title or post.article_text:
-        lines += ["", f"文章《{post.article_title}》：" if post.article_title else "文章：", post.article_text]
-    if post.poll:
-        total = sum(votes for _, votes in post.poll)
-        lines += ["", f"投票（共 {count(total)} 票）："]
-        lines += [f"- {label}：{count(votes)}" for label, votes in post.poll]
+    said = {b.kind: b.text for b in post.blocks}
+    lines = [said["text"] or "（没有文字）"]
+    title, article = said["title"], said.get("article", "")
+    if title or article:
+        lines += ["", f"文章《{title}》：" if title else "文章：", article]
+    if options := [b for b in post.blocks if b.kind == "option"]:
+        lines += ["", f"投票（共 {cn_count(sum(b.votes for b in options))} 票）："]
+        lines += [f"- {b.text}：{cn_count(b.votes)}" for b in options]
     if post.media:
         lines += ["", "附件："]
-        for i, m in enumerate(post.media, image_no):
-            lines.append(f"- 图 {i}：{media_label(m)}")
-    if post.community_note:
-        lines += ["", f"社区笔记：{post.community_note}"]
+        lines += [f"- 图 {i}：{media_label(m)}" for i, m in enumerate(post.media, image_no)]
+    if note := said.get("note"):
+        lines += ["", f"社区笔记：{note}"]
     if post.quote:
         quoted = "\n".join(_post_lines(post.quote, image_no=image_no + len(post.media))).split("\n")
         lines += ["", "引用的帖子：", *(f"> {line}" if line else ">" for line in quoted)]
@@ -547,10 +445,7 @@ def _body_lines(post: Post, *, image_no: int) -> list[str]:
 def format_news(stories: Sequence[NewsStory]) -> str:
     blocks = []
     for i, s in enumerate(stories, 1):
-        head = f"{i}. {s.name}"
-        if s.updated_at:
-            head += f"（更新于北京时间 {s.updated_at.astimezone(_CN_TZ):%m-%d %H:%M}）"
-        block = [head, s.summary]
+        block = [f"{i}. {s.name}" + (f"（更新于北京时间 {s.updated[5:]}）" if s.updated else ""), s.summary]
         if s.topics:
             block.append("话题：" + "、".join(s.topics))
         if s.post_ids:
@@ -567,64 +462,34 @@ def format_news(stories: Sequence[NewsStory]) -> str:
 def format_posts(posts: Sequence[Post]) -> str:
     blocks = []
     for i, p in enumerate(posts, 1):
-        head = f"{i}. {who(p)}"
-        if p.created_at:
-            head += f" {p.created_at.astimezone(_CN_TZ):%m-%d %H:%M}（北京时间）"
-        if shown := stats(p):
+        head = f"{i}. {p.who}{_short_when(p)}"
+        if shown := _stats(p):
             head += f" · {shown}"
-        blocks.append(f"{head}\n{p.text}\n{p.url}")
+        blocks.append(f"{head}\n{p.blocks[0].text}\n{p.url}")
     return "\n\n".join(blocks)
 
 
-def who(post: Post) -> str:
-    """``Name（@handle）`` for display."""
-    if post.author and post.handle:
-        return f"{post.author}（@{post.handle}）"
-    return f"@{post.handle}" if post.handle else post.author or "未知作者"
+def _short_when(post: Post) -> str:
+    """When it was posted, without the year."""
+    return f" {post.when[5:]}（北京时间）" if post.when else ""
 
 
-def when(post: Post) -> str:
-    """When it was posted, in Beijing time; "" when unknown."""
-    return f"{post.created_at.astimezone(_CN_TZ):%Y-%m-%d %H:%M}" if post.created_at else ""
-
-
-def stats(post: Post) -> str:
-    counters = (
-        ("赞", post.likes),
-        ("转发", post.reposts),
-        ("引用", post.quotes),
-        ("回复", post.replies),
-        ("浏览", post.views),
-    )
-    return " · ".join(f"{label} {count(v)}" for label, v in counters if v is not None)
-
-
-def count(value: int) -> str:
-    if value >= 100_000_000:
-        return f"{value / 100_000_000:.1f}亿"
-    if value >= 10_000:
-        return f"{value / 10_000:.1f}万"
-    return str(value)
-
-
-def media_label(m: Media) -> str:
-    if m.kind == "photo":
-        return f"图片（{m.alt}）" if m.alt else "图片"
-    label = "GIF 动图的封面" if m.kind == "gif" else "视频封面"
-    if m.duration_s:
-        minutes, seconds = divmod(round(m.duration_s), 60)
-        label += f"，时长 {minutes}:{seconds:02d}"
-    return label
+def _stats(post: Post) -> str:
+    shown = {c.label: c.shown for c in post.counts}
+    return " · ".join(f"{label} {shown[label]}" for label in _COUNTS_IN_TEXT if label in shown)
 
 
 # --------------------------------------------------------------------------- helpers
 
 
-def _client(
-    client: httpx.AsyncClient | None, *, target_url: str | None = None
-) -> AbstractAsyncContextManager[httpx.AsyncClient]:
-    """``async with`` over the caller's client (left open) or a fresh proxy-aware one."""
-    return nullcontext(client) if client is not None else outbound_client(target_url=target_url)
+def _url(handle: str, pid: str) -> str:
+    return f"https://x.com/{handle or 'i'}/status/{pid}"
+
+
+def _counts(*values: object) -> list[Count]:
+    """``values`` in the order of :data:`_COUNTS`, without those X does not tell."""
+    named = zip(_COUNTS, values, strict=True)
+    return [Count(icon, label, cn_count(n)) for (icon, label), v in named if (n := as_count(v)) is not None]
 
 
 def _large(url: str) -> str:
@@ -647,29 +512,22 @@ def _gone_reason(reason: object) -> str:
 
 def _api_error(payload: dict[str, Any]) -> str:
     """The first error's text from an X API problem response or ``errors`` array."""
-    if detail := payload.get("detail") or payload.get("title"):
-        return str(detail)[:200]
-    for err in payload.get("errors") or []:
-        if isinstance(err, dict) and (text := err.get("detail") or err.get("title") or err.get("message")):
+    for err in (payload, *map(as_dict, as_list(payload.get("errors")))):
+        if text := err.get("detail") or err.get("title") or err.get("message"):
             return str(text)[:200]
     return ""
 
 
 def _by(items: object, key: str) -> dict[str, dict[str, Any]]:
-    return {str(i[key]): i for i in items or [] if isinstance(i, dict) and key in i} if isinstance(items, list) else {}
+    return {str(i[key]): i for i in map(as_dict, as_list(items)) if key in i}
 
 
-def _int(value: object) -> int | None:
-    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
-
-
-def _iso(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
+def _iso_minute(stamp: object) -> str:
+    """An API timestamp in China time, "" when there is none."""
     try:
-        return datetime.fromisoformat(value)
+        return cn_minute(datetime.fromisoformat(as_text(stamp)))
     except ValueError:
-        return None
+        return ""
 
 
 def _cache_get(key: str) -> Any:

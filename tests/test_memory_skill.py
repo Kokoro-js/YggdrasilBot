@@ -12,15 +12,15 @@ from sqlalchemy import select
 from tests.support.agent import run_ctx
 from tests.support.db import topic
 from tests.support.groups import fresh_group
-from yggdrasil import runtime
-from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.skills import memory
-from yggdrasil.agent.tools.base import ToolResult
-from yggdrasil.db.models import ConfigAudit, GlossaryTerm, Topic, UserProfile, UserProfileFact
-from yggdrasil.db.session import get_session
-from yggdrasil.memory.common import topic_weight
-from yggdrasil.memory.search import open_topics
-from yggdrasil.settings import Settings
+from yggdrasil.core import runtime
+from yggdrasil.core.db.models import ConfigAudit, GlossaryTerm, Topic, UserProfile, UserProfileFact
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.memory.common import topic_weight
+from yggdrasil.domain.memory.search import open_topics
+from yggdrasil.runs.agent.deps import Deps
+from yggdrasil.runs.agent.skills import memory
+from yggdrasil.runs.agent.tools.base import ToolResult
 
 pytestmark = pytest.mark.db
 

@@ -3,9 +3,9 @@ import dataclasses
 import pytest
 
 from tests.support.triggers import rule
+from yggdrasil.core.runtime import GroupInfo, Snapshot, TriggerRule
+from yggdrasil.domain.triggers.index import MatchInput, TriggerIndex, with_mentions
 from yggdrasil.qq import segments as seg
-from yggdrasil.runtime import GroupInfo, Snapshot, TriggerRule
-from yggdrasil.triggers.index import MatchInput, TriggerIndex, with_mentions
 
 GROUP = 100
 

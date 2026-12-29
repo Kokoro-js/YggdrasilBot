@@ -21,14 +21,17 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from tests.support.db import embed_space, unit_vector
-from yggdrasil import kv, media, runtime
-from yggdrasil.config import APP_CONFIG, DB_CONFIG, DbConfig
-from yggdrasil.db import session
-from yggdrasil.db.base import Base
-from yggdrasil.delivery import send
-from yggdrasil.ingest.writer import WRITER, IncomingMessage
+from yggdrasil.app.admin import build_api
+from yggdrasil.core import kv, runtime
+from yggdrasil.core.config import APP_CONFIG, DB_CONFIG, DbConfig
+from yggdrasil.core.db import session
+from yggdrasil.core.db.base import Base
+from yggdrasil.domain import media
+from yggdrasil.domain.chat.writer import WRITER, IncomingMessage
+from yggdrasil.domain.delivery import send
 from yggdrasil.llm import registry
 from yggdrasil.qq import state as qq_state
+from yggdrasil.runs.ops import panel
 from yggdrasil.tools import grok, x
 from yggdrasil.tools.web import fetch
 
@@ -39,6 +42,12 @@ TEST_DB_MARKER = "_ygg_test_db"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _REDIS = fakeredis.FakeServer()
 _reached_db = pytest.StashKey[bool]()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _console() -> None:
+    """The admin API the ops agent calls, connected as at the bot's startup."""
+    panel.connect(build_api(panel.actor))
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:

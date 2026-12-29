@@ -10,10 +10,10 @@ import pytest
 
 from tests.support.files import png
 from tests.support.routes import Routes
-from yggdrasil import runtime
-from yggdrasil.admin import providers as providers_api
-from yggdrasil.admin import routes as routes_api
-from yggdrasil.db.models import Provider
+from yggdrasil.app.admin import providers as providers_api
+from yggdrasil.app.admin import routes as routes_api
+from yggdrasil.core import runtime
+from yggdrasil.core.db.models import Provider
 from yggdrasil.llm import registry
 from yggdrasil.llm.catalog import ModelCaps
 from yggdrasil.llm.images import ImageError, ImageOptions
@@ -316,7 +316,7 @@ async def test_fetch_models_supports_native_gemini_provider(monkeypatch: pytest.
         }
     )
     upstream.install(monkeypatch)
-    from yggdrasil.stores import providers as providers_store
+    from yggdrasil.domain.stores import providers as providers_store
 
     monkeypatch.setattr(providers_store, "decrypt", lambda blob: blob.decode())
     p = Provider(
@@ -337,7 +337,7 @@ async def test_fetch_models_supports_native_gemini_provider(monkeypatch: pytest.
 
 
 async def test_route_validation_allows_gemini_api_for_images_only() -> None:
-    from yggdrasil.audit import Invalid
+    from yggdrasil.core.audit import Invalid
 
     with pytest.raises(Invalid) as exc_info:
         await routes_api.upsert_route(

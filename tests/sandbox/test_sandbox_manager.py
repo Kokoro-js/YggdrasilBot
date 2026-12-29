@@ -10,9 +10,9 @@ import fakeredis
 import pytest
 
 from tests.sandbox.helpers import GROUP, FakeKube, MemorySandboxd, reserve
+from yggdrasil.core.settings import ToolSettings
 from yggdrasil.sandbox import SandboxError, WorkspaceManager
 from yggdrasil.sandbox.state import ws_key
-from yggdrasil.settings import ToolSettings
 
 WS = "notes"
 
@@ -37,10 +37,8 @@ async def test_lazy_session_creates_renews_and_releases(mgr: WorkspaceManager, k
     session = mgr.session(GROUP, invocation_id="inv-1", cfg=_cfg())
     opened = await session.open(WS, new=True, description="测试用")
     assert opened.created
-    assert not session.used
     assert kube.claims() == []
     await session.put_bytes("in-ws.txt", b"hi\n")
-    assert session.used
     [claim] = kube.claims()
     name = claim["metadata"]["name"]
     assert re.fullmatch(rf"ygg-sbx-{GROUP}-{WS}-[a-z0-9]{{6}}", name)
@@ -54,9 +52,9 @@ async def test_lazy_session_creates_renews_and_releases(mgr: WorkspaceManager, k
     # A long run keeps renewing the claim from its commands, throttled.
     patches = kube.patches
     session._renewed_at -= 3600  # pyright: ignore[reportPrivateUsage] - pretend the last renewal is long past
-    await session.backend.run("true", shell=True)
+    await session.backend.exec(["true"])
     assert kube.patches == patches + 1
-    await session.backend.run("true", shell=True)
+    await session.backend.exec(["true"])
     assert kube.patches == patches + 1
     # A second invocation selects the same workspace and sees the file.
     other = mgr.session(GROUP, invocation_id="inv-2", cfg=_cfg())
@@ -71,7 +69,7 @@ async def test_lazy_session_creates_renews_and_releases(mgr: WorkspaceManager, k
     info = await mgr.get(GROUP, WS)
     assert info is not None
     assert info.active == 0
-    assert [w.claim for w in await mgr.list()] == [name]
+    assert [w.claim for w in await mgr.workspaces()] == [name]
 
 
 async def test_expired_claim_is_dropped_or_replaced(
@@ -100,8 +98,8 @@ async def test_expired_claim_is_dropped_or_replaced(
     third = mgr.session(GROUP, invocation_id="c", cfg=_cfg(), workspace=WS)
     # second still counts as active on the vanished claim; the attaching session gets a fresh pod under the same
     # name and a notice.
-    result = await third.backend.run("true", shell=True)
-    assert "过期" in result.stderr
+    await third.backend.working_dir()
+    assert "过期" in (third.backend.take_notice() or "")
     await second.close()
     await third.close()
     assert len(kube.claims()) == 1
@@ -138,7 +136,7 @@ async def test_destroying_everything_leaves_no_record(
 async def test_command_limits_surface_as_tool_errors(mgr: WorkspaceManager) -> None:
     await reserve(mgr, WS)
     s = mgr.session(GROUP, invocation_id="lim", cfg=_cfg(sandbox_max_commands=1), workspace=WS)
-    await s.backend.run("true", shell=True)
+    await s.backend.admit(1)
     with pytest.raises(SandboxError, match="上限"):
-        await s.backend.run("true", shell=True)
+        await s.backend.admit(1)
     await s.close()

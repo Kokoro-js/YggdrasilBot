@@ -6,9 +6,8 @@ import httpx
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.web import Extracted
 from yggdrasil.tools.web.adapters import steam
-from yggdrasil.tools.web.model import API_USER_AGENT
+from yggdrasil.tools.web.model import API_USER_AGENT, Extracted
 
 APPDETAILS = "https://store.steampowered.com/api/appdetails"
 GET_ITEMS = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"

@@ -19,21 +19,21 @@ from sqlalchemy import update
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import CHAT, Script, answer, quiet_ports, resolved_model
-from yggdrasil.agent.deps import Handles
-from yggdrasil.agent.skills import qq as qq_skill
-from yggdrasil.db.models import Invocation, InvocationSession
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.models import Invocation, InvocationSession
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.schema import BotReply
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.transcript import store as transcripts
+from yggdrasil.domain.transcript.capture import TranscriptRecorder, entries
+from yggdrasil.domain.transcript.notes import TraceNotes
+from yggdrasil.domain.transcript.schema import QQContextDisplay, QQMessage
 from yggdrasil.llm.registry import Pinned, ResolvedModel
-from yggdrasil.pipeline import invoke
-from yggdrasil.pipeline import session as sessions
 from yggdrasil.qq.model import Login, Message, Sender, Sent
 from yggdrasil.qq.segments import text as text_seg
-from yggdrasil.schema import BotReply
-from yggdrasil.settings import Settings
-from yggdrasil.transcript import store as transcripts
-from yggdrasil.transcript.capture import TranscriptRecorder, entries
-from yggdrasil.transcript.notes import TraceNotes
-from yggdrasil.transcript.schema import QQContextDisplay, QQMessage
+from yggdrasil.runs.agent.deps import Handles
+from yggdrasil.runs.agent.skills import qq as qq_skill
+from yggdrasil.runs.pipeline import invoke
+from yggdrasil.runs.pipeline import session as sessions
 
 
 async def test_a_continued_run_shows_only_its_own_turns() -> None:

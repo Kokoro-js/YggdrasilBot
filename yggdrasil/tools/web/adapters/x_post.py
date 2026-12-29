@@ -2,29 +2,38 @@
 
 import httpx
 
+from yggdrasil.core.errors import ToolError
 from yggdrasil.core.log import LOGGER
+from yggdrasil.core.runtime import snapshot
 from yggdrasil.tools import x
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.tools.post import Post
 from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 
 async def post(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
-    pid = x.post_id(str(url))
-    if pid is None:
-        return None
-    from yggdrasil.runtime import snapshot
-
     try:
-        post = await x.read_post(pid, x.provider(snapshot().search_providers), client=client)
+        post = await card(client, url)
     except x.PostGone:
         raise
     except ToolError as exc:
-        LOGGER.warning("x post {} unreadable: {}", pid, exc)
+        LOGGER.warning("x post {} unreadable: {}", url, exc)
         return None  # FxTwitter down and no X API: the generic path may still get the text
+    if post is None:
+        return None
     return Extracted(
         final_url=post.url,
-        title=f"{x.who(post)} 在 X 上的帖子",
+        title=f"{post.who} 在 X 上的帖子",
         text=x.format_post(post),
         via=post.via,
-        images=[m.url for m in post.images()],
+        images=[m.url for m in x.images(post)],
     )
+
+
+def card_key(url: httpx.URL) -> str | None:
+    pid = x.post_id(str(url))
+    return f"x:{pid}" if pid is not None else None
+
+
+async def card(_client: httpx.AsyncClient, url: httpx.URL) -> Post | None:
+    pid = x.post_id(str(url))
+    return await x.read_post(pid, snapshot().search_provider("x")) if pid is not None else None

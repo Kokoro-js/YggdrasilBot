@@ -10,14 +10,15 @@ from pydantic_ai import Agent, BinaryContent, ModelRetry, RunContext, ToolReturn
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from yggdrasil.db.models import Message
+from yggdrasil.core.db.models import Message
+from yggdrasil.core.prompts import render
+from yggdrasil.core.schema import Hit
 from yggdrasil.devtools.seed.chat import FORWARDS, Chat, format_lines
 from yggdrasil.devtools.seed.data import MEDIA, TECH, Media
-from yggdrasil.ingest.normalize import normalize
-from yggdrasil.prompts import render
-from yggdrasil.transcript.capture import TranscriptRecorder
-from yggdrasil.transcript.notes import TraceNotes
-from yggdrasil.transcript.schema import ForwardNode, Hit, HitsDisplay, PageDisplay, QQForwardDisplay
+from yggdrasil.domain.transcript.capture import TranscriptRecorder
+from yggdrasil.domain.transcript.notes import TraceNotes
+from yggdrasil.domain.transcript.schema import ForwardNode, HitsDisplay, PageDisplay, QQForwardDisplay
+from yggdrasil.qq.normalize import normalize
 
 
 @dataclass

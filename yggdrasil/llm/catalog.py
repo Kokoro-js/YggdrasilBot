@@ -15,8 +15,8 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
-from yggdrasil.config import APP_CONFIG
-from yggdrasil.schema import ModelCaps
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.schema import ModelCaps
 
 CATALOG_URL = "https://models.dev/api.json"
 _TTL_S = 3600

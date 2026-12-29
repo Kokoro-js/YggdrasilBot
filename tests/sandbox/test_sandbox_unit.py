@@ -1,28 +1,19 @@
-"""Pure sandbox rules: argv building, path mapping, listings, limits, renewal math, links, workspace names, record
-encoding and the model-facing workspace list."""
+"""Pure sandbox rules: path mapping, limits, the helper's answers, renewal math, links, workspace names, record encoding
+and the model-facing workspace list."""
 
-import json
 from typing import Any
 
 import pytest
-from pydantic_ai.workspaces import FileEntry
 
-from yggdrasil.sandbox.backend import (
-    CommandBudget,
-    CommandLimits,
-    Endpoint,
-    is_protected,
-    parse_listing,
-    rest_path,
-    shell_argv,
-)
+from tests.sandbox.helpers import Executed, FakeStub, direct_workspace
+from yggdrasil.core.settings import ToolSettings
+from yggdrasil.sandbox.backend import CommandBudget, Endpoint, rest_path
 from yggdrasil.sandbox.cluster import claim_ready
 from yggdrasil.sandbox.errors import SandboxError, SandboxToolError
 from yggdrasil.sandbox.manager import parse_listener, reap_argv
 from yggdrasil.sandbox.state import (
     LinkRecord,
     Mapping,
-    WorkspaceInfo,
     claim_name,
     clean_description,
     name_error,
@@ -33,33 +24,6 @@ from yggdrasil.sandbox.state import (
     ws_key,
 )
 from yggdrasil.sandbox.text import format_tree, format_workspaces
-
-WRAP = ["/bin/sh", "-c", 'exec "$@" </dev/null', "sh"]
-
-
-def test_string_commands_run_under_bash_without_rc_files() -> None:
-    assert shell_argv("echo hi && ls", True) == [*WRAP, "/bin/bash", "--norc", "--noprofile", "-c", "echo hi && ls"]
-
-
-def test_argv_commands_are_passed_literally() -> None:
-    assert shell_argv(["printf", "%s", "$(x)"], False) == [*WRAP, "printf", "%s", "$(x)"]
-
-
-@pytest.mark.parametrize(
-    ("command", "shell", "error"),
-    [
-        ("true", False, TypeError),
-        (["true"], True, TypeError),
-        ([], False, TypeError),
-        (b"true", False, TypeError),
-        (["a", 1], False, TypeError),
-        (["a\x00b"], False, ValueError),
-        ("a\x00b", True, ValueError),
-    ],
-)
-def test_invalid_commands_are_rejected(command: object, shell: bool, error: type[Exception]) -> None:
-    with pytest.raises(error):
-        shell_argv(command, shell)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize(
@@ -75,38 +39,25 @@ def test_rest_path_maps_onto_the_sandboxd_root(path: str, expected: str | None) 
     assert rest_path("/workspace", path) == expected
 
 
-def test_remove_protects_root_and_ancestors_only() -> None:
-    assert is_protected("/workspace", "/workspace")
-    assert is_protected("/workspace", "/workspace/")
-    assert is_protected("/workspace", "/")
-    assert not is_protected("/workspace", "/workspace/a")
-    assert not is_protected("/workspace", "/workspaces")
-
-
 def test_endpoint_for_pod_handles_ipv6() -> None:
     assert Endpoint.for_pod("10.42.0.7") == Endpoint("http://10.42.0.7:8080", "10.42.0.7:9090")
     assert Endpoint.for_pod("fd00::7") == Endpoint("http://[fd00::7]:8080", "[fd00::7]:9090")
 
 
-def test_parse_listing_follows_symlinks_and_sorts() -> None:
-    raw = b"f\tf\t4\tb.txt\0d\td\t4096\tdir\0d\tl\t3\tlink\0L\tl\t4\tloop\0f\tl\t5\tfl\0"
-    assert parse_listing("/w", raw) == (
-        FileEntry(name="b.txt", path="/w/b.txt", is_dir=False, size=4),
-        FileEntry(name="dir", path="/w/dir", is_dir=True, size=None),
-        FileEntry(name="fl", path="/w/fl", is_dir=False, size=None),
-        FileEntry(name="link", path="/w/link", is_dir=True, size=None),
-        FileEntry(name="loop", path="/w/loop", is_dir=False, size=None),
+def _budget(max_commands: int = 3) -> CommandBudget:
+    return CommandBudget(
+        ToolSettings(
+            sandbox_max_commands=max_commands,
+            sandbox_invocation_s=100,
+            sandbox_command_max_s=50,
+            sandbox_command_timeout_s=20,
+        )
     )
 
 
-def _limits(**kw: float) -> CommandLimits:
-    base = {"max_commands": 3, "invocation_s": 100.0, "command_max_s": 50.0, "default_timeout_s": 20.0}
-    return CommandLimits(**{**base, **kw})  # pyright: ignore[reportArgumentType]
-
-
-def test_budget_defaults_caps_and_counts() -> None:
-    budget = CommandBudget(_limits())
-    assert budget.admit(None) == (20.0, None)
+def test_budget_caps_and_counts() -> None:
+    budget = _budget()
+    assert budget.admit(20.0) == (20.0, None)
     timeout, note = budget.admit(500)
     assert timeout == 50.0
     assert note is not None
@@ -121,16 +72,11 @@ def test_budget_defaults_caps_and_counts() -> None:
 
 
 def test_budget_refuses_when_time_is_spent() -> None:
-    budget = CommandBudget(_limits(max_commands=10))
+    budget = _budget(max_commands=10)
     budget.seconds = 99.5
     with pytest.raises(SandboxToolError, match="总时长"):
         budget.admit(5)
     assert budget.commands == 0
-
-
-def test_unlimited_budget_passes_timeout_through() -> None:
-    assert CommandBudget(None).admit(None) == (None, None)
-    assert CommandBudget(None).admit(7) == (7, None)
 
 
 def test_shutdown_time_idle_links_and_hard_cap() -> None:
@@ -179,13 +125,14 @@ def test_mapping_round_trips_through_a_redis_hash() -> None:
         last_used=1100.5,
         expires_at=2900.75,
         max_until=15400.5,
-        active=2,
         recreate=True,
         links=[link],
+        active=2,
+        jobs=("job1",),
     )
     data = m.to_hash()
     assert all(isinstance(v, str) for v in data.values())
-    back = Mapping.from_hash(10001, data)
+    back = Mapping.from_hash(10001, data, active=2, jobs=("job1",))  # who uses it is not stored in the hash
     assert back == m
 
 
@@ -225,10 +172,10 @@ def test_descriptions_are_one_short_line() -> None:
     assert len(clean_description("字" * 500)) == 200
 
 
-def _ws(name: str, now: float, jobs: tuple[str, ...] = (), **fields: Any) -> WorkspaceInfo:
+def _ws(name: str, now: float, **fields: Any) -> Mapping:
     base: dict[str, Any] = {"description": "", "claim": "c", "sandbox": None, "pod_ip": "", "created_at": now}
     base |= {"last_used": now, "expires_at": 0.0, "max_until": 0.0}
-    return Mapping(group_id=1, name=name, **(base | fields)).info(jobs)
+    return Mapping(group_id=1, name=name, **(base | fields))
 
 
 def test_workspace_list_for_the_model() -> None:
@@ -238,7 +185,7 @@ def test_workspace_list_for_the_model() -> None:
         "pelican-game", now, description=about, created_at=now - 3900, last_used=now - 180, expires_at=now + 1620
     )
     link = LinkRecord(id="a", port=8000, url="https://sbx-a.example.com", command="", created_at=0, pgid=None)
-    busy = _ws("site", now, ("job1",), created_at=now - 60, max_until=now + 7200, active=1, links=[link])
+    busy = _ws("site", now, jobs=("job1",), created_at=now - 60, max_until=now + 7200, active=1, links=[link])
     pending = _ws("new-one", now, description="还没用", claim="")
     text = format_workspaces([base, busy, pending], now=now, titles={"job1": "训练模型"}, current="site")
     assert text.splitlines() == [
@@ -258,24 +205,26 @@ def test_reap_skips_a_listener_whose_process_is_unknown() -> None:
     assert reap_argv({}, [link]) == ["/opt/ygg/reap"]
 
 
-def _port(**data: object) -> bytes:
-    return (json.dumps(data) + "\n").encode()
-
-
 def test_listener_must_listen_on_all_interfaces() -> None:
-    ok = parse_listener(
-        8000, 0, _port(listening=True, pid=5, pgid=4, addr="0.0.0.0", cmdline="python3 -m http.server"), b""
-    )
+    serving = {"listening": True, "pid": 5, "pgid": 4, "addr": "0.0.0.0", "cmdline": "python3 -m http.server"}
+    ok = parse_listener(8000, serving)
     assert (ok.pid, ok.pgid, ok.cmdline) == (5, 4, "python3 -m http.server")
-    assert parse_listener(8000, 0, _port(listening=True, pid=None, pgid=None, addr="::", cmdline=""), b"").pid is None
+    assert parse_listener(8000, {**serving, "pid": None, "pgid": None, "addr": "::"}).pid is None
     with pytest.raises(SandboxError, match="没有程序在监听"):
-        parse_listener(8000, 0, _port(listening=False, pid=None, pgid=None, addr=None, cmdline=""), b"")
+        parse_listener(8000, {"listening": False, "pid": None, "pgid": None, "addr": None, "cmdline": ""})
     with pytest.raises(SandboxError, match=r"0\.0\.0\.0:8000"):
-        parse_listener(8000, 0, _port(listening=True, pid=5, pgid=5, addr="127.0.0.1", cmdline="x"), b"")
-    with pytest.raises(SandboxError, match="usage"):
-        parse_listener(8000, 2, b"", b"usage: ygg port PORT")
-    with pytest.raises(SandboxError, match="查不到"):
-        parse_listener(8000, 0, b"not json", b"")
+        parse_listener(8000, {**serving, "addr": "127.0.0.1"})
+
+
+async def test_the_helpers_answer_is_its_last_line_or_an_error() -> None:
+    async def ygg(answer: Executed) -> dict[str, Any]:
+        return await direct_workspace(FakeStub(lambda _argv: answer)).ygg("port", "8000")
+
+    assert await ygg(Executed(0, b'a warning\n{"listening": false}\n')) == {"listening": False}
+    with pytest.raises(SandboxError, match=r"port 8000 .*退出码 2.*usage"):
+        await ygg(Executed(2, stderr=b"usage: ygg port PORT"))
+    with pytest.raises(SandboxError, match="not json"):
+        await ygg(Executed(0, b"not json"))
 
 
 def test_claim_readiness() -> None:

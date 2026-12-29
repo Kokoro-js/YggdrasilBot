@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from yggdrasil.sandbox.state import WorkspaceInfo
+    from yggdrasil.sandbox.state import Mapping
 
 _TREE_SKIP = (
     ".local",
@@ -83,7 +83,7 @@ def _span(seconds: float) -> str:
 
 
 def format_workspaces(
-    infos: Sequence[WorkspaceInfo], *, now: float, titles: dict[str, str], current: str | None = None
+    infos: Sequence[Mapping], *, now: float, titles: dict[str, str], current: str | None = None
 ) -> str:
     """The group's workspaces for the model: name, description, age, idle time, time left, links, jobs."""
     lines: list[str] = []

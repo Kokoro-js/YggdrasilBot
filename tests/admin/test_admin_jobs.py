@@ -9,10 +9,11 @@ import pytest
 
 from tests.support.groups import fresh_group
 from tests.support.jobs import job
-from yggdrasil.sandbox import archive
-from yggdrasil.sandbox.job_model import ACTIVE_KEY, Job, JobEvent, job_key
-from yggdrasil.transcript import store
-from yggdrasil.transcript.schema import Entry, TextPart
+from yggdrasil.core.db.models import Transcript
+from yggdrasil.core.db.session import get_session
+from yggdrasil.domain.jobs import archive
+from yggdrasil.domain.jobs.model import ACTIVE_KEY, Job, JobEvent
+from yggdrasil.sandbox.state import job_key
 
 pytestmark = pytest.mark.db
 
@@ -90,14 +91,17 @@ async def test_command_job_transcript_is_the_script_and_its_output(client: httpx
     assert (await client.get("/api/sandbox/jobs/nope/transcript")).status_code == 404
 
 
-async def test_agent_job_transcript_accumulates_appended_messages(client: httpx.AsyncClient) -> None:
+async def test_archived_agent_jobs_can_still_be_read(client: httpx.AsyncClient) -> None:
     recorded = _ended("recorded", "failed", ago=30, kind="agent", error="模型请求失败")
     unrecorded = _ended("unrecorded", "succeeded", ago=40, kind="agent")
     events = [JobEvent(at=time.time() - 35, text="开始工作")]
     for finished in (recorded, unrecorded):
         await archive.archive_job(finished, events)
-    await store.append_job("recorded", [Entry(kind="user", parts=[TextPart(text="搭个网站", chars=4)])], {}, full=True)
-    await store.append_job("recorded", [Entry(kind="assistant", parts=[TextPart(text="好的", chars=2)])], {}, full=True)
+    said = [
+        {"kind": k, "parts": [{"type": "text", "text": t}]} for k, t in (("user", "搭个网站"), ("assistant", "好的"))
+    ]
+    async with get_session() as s:
+        s.add(Transcript(job_id="recorded", source="omp", content="full", entries=said))
     body = (await client.get("/api/sandbox/jobs/recorded/transcript")).json()
     assert (body["available"], body["source"]) == (True, "omp")
     assert [e["kind"] for e in body["entries"]] == ["user", "assistant", "event"]

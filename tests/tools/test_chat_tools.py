@@ -12,19 +12,19 @@ from tests.support.agent import run_ctx
 from tests.support.db import insert_message, topic, unit_vector
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.tools.attachments import expand_forward
-from yggdrasil.agent.tools.history import lookup_glossary, recent_chat, search_history
-from yggdrasil.db.models import GlossaryTerm, MemoryVector, MessageChunk
-from yggdrasil.db.session import get_session
-from yggdrasil.delivery.forward import send_forward
-from yggdrasil.execution.record import Meta
-from yggdrasil.ingest.writer import IncomingMessage
+from yggdrasil.core.db.models import GlossaryTerm, MemoryVector, MessageChunk
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.schema import BotReply, Section, SourceRef
+from yggdrasil.core.settings import ContextSettings, InteractionSettings, Settings
+from yggdrasil.domain.chat.writer import IncomingMessage
+from yggdrasil.domain.delivery.forward import send_forward
 from yggdrasil.qq.model import Sent
 from yggdrasil.qq.segments import mention as mention_seg
 from yggdrasil.qq.segments import text as text_seg
-from yggdrasil.schema import BotReply, Section, SourceRef
-from yggdrasil.settings import ContextSettings, InteractionSettings, Settings
+from yggdrasil.runs.agent.deps import Deps
+from yggdrasil.runs.agent.tools.attachments import expand_forward
+from yggdrasil.runs.agent.tools.history import lookup_glossary, recent_chat, search_history
+from yggdrasil.runs.execution.record import Meta
 
 pytestmark = pytest.mark.db
 
@@ -69,8 +69,6 @@ async def test_the_bots_own_forward_shows_its_send_time_and_no_metadata(recorded
         reply=reply,
         meta_text=meta.render(["model", "tokens", "trace"]),
         cfg=InteractionSettings(),
-        self_id=SELF,
-        nickname="Yggdrasil",
     )
     [record] = recorded
 

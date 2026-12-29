@@ -8,12 +8,12 @@ from sqlalchemy import select
 from tests.admin.helpers import add_provider
 from tests.support.groups import fresh_group
 from tests.support.routes import Routes
-from yggdrasil.admin import providers as providers_api
-from yggdrasil.db.models import CommandTrigger, ConfigAudit, Group, Provider, SettingsDoc, TaskRoute
-from yggdrasil.db.session import get_session
+from yggdrasil.app.admin import providers as providers_api
+from yggdrasil.core.db.models import CommandTrigger, ConfigAudit, Group, Provider, SettingsDoc, TaskRoute
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.runtime import GroupInfo, Snapshot
+from yggdrasil.core.settings import Settings, effective_settings
 from yggdrasil.llm.catalog import DEFAULT_TWINS, Catalog
-from yggdrasil.runtime import GroupInfo, Snapshot
-from yggdrasil.settings import Settings, effective_settings
 
 VALID_TRIGGER = {"handler": "tldr", "match_type": "regex", "patterns": [r"总结最近(\d+)条"], "arg_template": "-n {0}"}
 

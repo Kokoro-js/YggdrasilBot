@@ -25,7 +25,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { statusVariant } from "@/pages/invocations";
+import { StatusBadge } from "@/pages/invocations";
 
 const STAGES: Record<string, string> = { input: "输入审核", output: "输出审核", ack: "快速响应审核" };
 
@@ -109,7 +109,7 @@ export function InvocationPage() {
             <ScrollArea viewportClassName="xl:max-h-[calc(100svh-3rem)]">
               <div className="grid gap-4 rounded-xl border p-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={statusVariant(d.status)}>{d.status}</Badge>
+                  <StatusBadge status={d.status} />
                   <span className="font-mono text-sm">{d.handler}</span>
                 </div>
                 <Facts

@@ -9,7 +9,7 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from yggdrasil.db.models import (
+from yggdrasil.core.db.models import (
     BotEvent,
     ChatImage,
     ChatImageBlob,
@@ -34,7 +34,7 @@ from yggdrasil.db.models import (
     UserProfile,
     UserProfileFact,
 )
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.session import get_session
 from yggdrasil.devtools.seed.chat import Chat, format_lines
 from yggdrasil.devtools.seed.data import (
     ADMIN,
@@ -52,10 +52,10 @@ from yggdrasil.devtools.seed.data import (
     mface_segment,
 )
 from yggdrasil.devtools.seed.scenarios import Verdict, bot_reply, verdict_record
-from yggdrasil.gallery.collect import pictures, record
-from yggdrasil.gallery.pictures import shrink
-from yggdrasil.memory.common import fact_weight, topic_weight
-from yggdrasil.memory.digest import DigestDraft, DigestEvent, render_digest
+from yggdrasil.domain.gallery.collect import pictures, record
+from yggdrasil.domain.gallery.pictures import shrink
+from yggdrasil.domain.memory.common import fact_weight, topic_weight
+from yggdrasil.domain.memory.digest import DigestDraft, DigestEvent, render_digest
 
 
 async def add_base() -> None:

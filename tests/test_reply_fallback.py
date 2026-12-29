@@ -6,14 +6,15 @@ from typing import Any
 
 import pytest
 
-from yggdrasil.agent import context as ctx_mod
-from yggdrasil.agent.context import build_context, quoted_message
-from yggdrasil.memory import search
-from yggdrasil.people import People
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.chat import history
+from yggdrasil.domain.chat.people import People
+from yggdrasil.domain.memory import search
+from yggdrasil.domain.triggers.index import Resolved
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.model import Incoming, Message, Sender
-from yggdrasil.settings import Settings
-from yggdrasil.triggers.index import Resolved
+from yggdrasil.runs.agent import context as ctx_mod
+from yggdrasil.runs.agent.context import build_context, quoted_message
 
 GROUP, SELF, ALICE, BOB = 172980117, 1334979673, 3532621505, 255622482
 CHAT = Resolved("chat", 0, "", (), "quoted_or_self", 0, False)
@@ -43,7 +44,7 @@ def _reply_incoming(
 
 
 async def test_quoted_message_falls_back_to_db_when_adapter_reply_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    stored = search.MessageView(
+    stored = history.MessageView(
         id=10025,
         qq_message_id=902246,
         user_id=BOB,
@@ -55,10 +56,10 @@ async def test_quoted_message_falls_back_to_db_when_adapter_reply_missing(monkey
         reply_to_qq_id=None,
     )
 
-    async def _find_by_qq_id(group_id: int, qq_id: int) -> search.MessageView | None:
+    async def _find_by_qq_id(group_id: int, qq_id: int) -> history.MessageView | None:
         return stored if (group_id, qq_id) == (GROUP, 902246) else None
 
-    monkeypatch.setattr(search, "find_by_qq_id", _find_by_qq_id)
+    monkeypatch.setattr(history, "find_by_qq_id", _find_by_qq_id)
 
     msg = _reply_incoming(reply_seq=902246, text="再看一下")
     quoted = await quoted_message(msg, SELF)
@@ -73,10 +74,10 @@ async def test_quoted_message_falls_back_to_db_when_adapter_reply_missing(monkey
 async def test_build_context_surfaces_missing_quote_notice_with_stub_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _none_by_qq_id(group_id: int, qq_id: int) -> search.MessageView | None:
+    async def _none_by_qq_id(group_id: int, qq_id: int) -> history.MessageView | None:
         return None
 
-    async def _empty_recent(*args: Any, **kwargs: Any) -> list[search.MessageView]:
+    async def _empty_recent(*args: Any, **kwargs: Any) -> list[history.MessageView]:
         return []
 
     async def _empty_dict(*args: Any, **kwargs: Any) -> dict[Any, Any]:
@@ -88,8 +89,8 @@ async def test_build_context_surfaces_missing_quote_notice_with_stub_metadata(
     async def _people(*args: Any, **kwargs: Any) -> People:
         return People("尤克特拉希尔", self_ids=frozenset({SELF}))
 
-    monkeypatch.setattr(search, "find_by_qq_id", _none_by_qq_id)
-    monkeypatch.setattr(search, "recent_messages", _empty_recent)
+    monkeypatch.setattr(history, "find_by_qq_id", _none_by_qq_id)
+    monkeypatch.setattr(history, "recent_messages", _empty_recent)
     monkeypatch.setattr(search, "profiles", _empty_dict)
     monkeypatch.setattr(search, "open_topics", _empty_list)
     monkeypatch.setattr(search, "glossary_terms", _empty_list)
@@ -126,10 +127,10 @@ async def test_tldr_reply_to_unreceived_message_does_not_fall_back_to_bare_tldr(
 ) -> None:
     recent_called = False
 
-    async def _none_by_qq_id(group_id: int, qq_id: int) -> search.MessageView | None:
+    async def _none_by_qq_id(group_id: int, qq_id: int) -> history.MessageView | None:
         return None
 
-    async def _spy_recent(*args: Any, **kwargs: Any) -> list[search.MessageView]:
+    async def _spy_recent(*args: Any, **kwargs: Any) -> list[history.MessageView]:
         nonlocal recent_called
         recent_called = True
         return []
@@ -140,8 +141,8 @@ async def test_tldr_reply_to_unreceived_message_does_not_fall_back_to_bare_tldr(
     async def _people(*args: Any, **kwargs: Any) -> People:
         return People("尤克特拉希尔", self_ids=frozenset({SELF}))
 
-    monkeypatch.setattr(search, "find_by_qq_id", _none_by_qq_id)
-    monkeypatch.setattr(search, "recent_messages", _spy_recent)
+    monkeypatch.setattr(history, "find_by_qq_id", _none_by_qq_id)
+    monkeypatch.setattr(history, "recent_messages", _spy_recent)
     monkeypatch.setattr(search, "glossary_terms", _empty_list)
     monkeypatch.setattr(ctx_mod, "resolve", _people)
 

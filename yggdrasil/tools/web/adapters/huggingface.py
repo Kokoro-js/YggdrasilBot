@@ -5,7 +5,8 @@ import re
 
 import httpx
 
-from yggdrasil.tools.web.adapters.common import cn_count, fragment_text, optional_get, optional_json
+from yggdrasil.tools.shapes import as_dict, cn_count
+from yggdrasil.tools.web.adapters.common import fragment_text, optional_get, optional_json
 from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 _HUGGING_FACE = "https://huggingface.co"
@@ -45,14 +46,14 @@ async def repo(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
 
 def format_hugging_face(kind: str, info: dict, card: str) -> str:
     noun = "数据集" if kind == "datasets" else "模型"
-    card_data = raw if isinstance(raw := info.get("cardData"), dict) else {}
+    card_data = as_dict(info.get("cardData"))
     lines = [f"{noun}：{info.get('id')}"]
     facts = [f"任务 {info['pipeline_tag']}"] if info.get("pipeline_tag") else []
     if library := info.get("library_name"):
         facts.append(f"库 {library}")
-    if isinstance(safetensors := info.get("safetensors"), dict) and safetensors.get("total"):
-        facts.append(f"参数量 {_hf_params(int(safetensors['total']))}")
-    gguf = raw if isinstance(raw := info.get("gguf"), dict) else {}
+    if parameters := as_dict(info.get("safetensors")).get("total"):
+        facts.append(f"参数量 {_hf_params(int(parameters))}")
+    gguf = as_dict(info.get("gguf"))
     if gguf.get("architecture"):
         facts.append(f"GGUF 架构 {gguf['architecture']}")
     if gguf.get("context_length"):

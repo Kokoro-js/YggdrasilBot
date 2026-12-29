@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from itertools import count
 
-from yggdrasil.memory.search import MessageView
+from yggdrasil.domain.chat.history import MessageView
 
 T0 = datetime(2026, 10, 1, 4, 0, tzinfo=UTC)  # 12:00 Asia/Shanghai
 _ids = count(1)

@@ -6,53 +6,35 @@ counts toward that provider's monthly limit. Docs: https://api-docs.deepseek.com
 """
 
 import re
-from collections.abc import Sequence
 
 import httpx
 
 from yggdrasil.core.log import LOGGER
-from yggdrasil.runtime import SearchProviderInfo
+from yggdrasil.core.runtime import SearchProviderInfo
 from yggdrasil.tools.net import shared_outbound_client
-from yggdrasil.tools.search import reserve_quota
-from yggdrasil.tools.web import Extracted, RemoteFetch
+from yggdrasil.tools.quota import reserve_quota
+from yggdrasil.tools.web.model import Extracted
 
 _TIMEOUT = 30.0
 # DeepSeek backslash-escapes ASCII punctuation all over its Markdown (`\:` `\-` `\.`): noise for the model.
 _MD_ESCAPE_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
-def remote_fetcher(providers: Sequence[SearchProviderInfo]) -> RemoteFetch | None:
-    """The fetcher for the highest-priority enabled DeepSeek provider with a key, or ``None`` when there is none."""
-    provider = next((p for p in providers if p.kind == "deepseek" and p.enabled and p.api_key), None)
-    if provider is None:
+async def deepseek_fetch(provider: SearchProviderInfo, url: str) -> Extracted | None:
+    """Fetch ``url`` through DeepSeek; ``None`` when it has no usable content, the call failed or the monthly limit
+    is used up."""
+    if not await reserve_quota(provider):
         return None
-
-    async def fetch(url: str) -> Extracted | None:
-        if not await reserve_quota(provider):
-            return None
-        return await deepseek_fetch(url, provider)
-
-    return fetch
-
-
-async def deepseek_fetch(
-    url: str, provider: SearchProviderInfo, *, client: httpx.AsyncClient | None = None
-) -> Extracted | None:
-    """Fetch ``url`` through DeepSeek; ``None`` when it has no usable content (or the call failed)."""
-    request = httpx.Request(
-        "POST",
-        provider.base_url + "/v1/tools/fetch",
-        json={"url": url},
-        headers={"Authorization": f"Bearer {provider.api_key or ''}"},
-    )
-    request.extensions["timeout"] = httpx.Timeout(_TIMEOUT).as_dict()
+    endpoint = provider.base_url.rstrip("/") + "/v1/tools/fetch"
     try:
-        if client is None:
-            provider_proxy = str(provider.params.get("proxy") or "").strip() or None
-            own = shared_outbound_client(target_url=str(request.url), proxy=provider_proxy)
-            resp = await own.send(request)
-        else:
-            resp = await client.send(request)
+        provider_proxy = str(provider.params.get("proxy") or "").strip() or None
+        own = shared_outbound_client(target_url=endpoint, proxy=provider_proxy)
+        resp = await own.post(
+            endpoint,
+            json={"url": url},
+            headers={"Authorization": f"Bearer {provider.api_key}"},
+            timeout=_TIMEOUT,
+        )
     except httpx.HTTPError as exc:
         LOGGER.warning("deepseek fetch failed for {}: {!r}", httpx.URL(url).host, exc)
         return None

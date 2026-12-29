@@ -1,19 +1,18 @@
 """Hacker News: an item and its whole comment tree from the Algolia API."""
 
-from datetime import UTC, datetime
-
 import httpx
 
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.adapters.common import cn_time, fragment_text
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.shapes import cn_time, epoch
+from yggdrasil.tools.web.adapters.common import API_HEADERS, fragment_text
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 
 async def item(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     item_id = url.params.get("id", "")
     if url.path != "/item" or not item_id.isdigit():
         return None
-    resp = await client.get(f"https://hn.algolia.com/api/v1/items/{item_id}", headers={"User-Agent": API_USER_AGENT})
+    resp = await client.get(f"https://hn.algolia.com/api/v1/items/{item_id}", headers=API_HEADERS)
     if resp.status_code == 404:
         raise ToolError("Hacker News 条目不存在")
     if resp.status_code != 200:
@@ -34,8 +33,8 @@ def format_hacker_news(item: dict) -> str:
     if item.get("points") is not None:
         facts.append(f"{item['points']} 分")
     facts.append(f"{comments} 条评论")
-    if created := item.get("created_at_i"):
-        facts.append(cn_time(datetime.fromtimestamp(int(created), UTC)))
+    if created := epoch(item.get("created_at_i")):
+        facts.append(cn_time(created))
     lines = [" · ".join(facts)]
     if link := item.get("url"):
         lines.append(f"链接：{link}")

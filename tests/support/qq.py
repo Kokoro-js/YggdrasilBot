@@ -54,6 +54,8 @@ class FakeQQ(QQ):
     async def _answer(self, method: str, **args: Any) -> Any:
         self.calls.append((method, args))
         if method not in self.answers:
+            if method == "login":
+                return Login(self.self_id, "Yggdrasil")
             if method in ("send", "send_forward"):
                 self._next_id += 1
                 return self._next_id if method == "send" else Sent(self._next_id)

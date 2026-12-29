@@ -12,7 +12,8 @@ from functools import cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.shapes import fmt_size
 
 if TYPE_CHECKING:
     import pypdfium2
@@ -200,7 +201,7 @@ def _parse_zip(data: bytes, *, max_chars: int) -> DocResult:
                 return _office(data, "epub", max_chars=max_chars)
         files = [info for info in infos if not info.is_dir()]
         lines = [f"压缩包内共 {len(files)} 个文件（只列出文件名，不解压）："]
-        lines += [f"- {_zip_name(info)} ({_human_size(info.file_size)})" for info in files[:_ZIP_LIST_LIMIT]]
+        lines += [f"- {_zip_name(info)} ({fmt_size(info.file_size)})" for info in files[:_ZIP_LIST_LIMIT]]
         if len(files) > _ZIP_LIST_LIMIT:
             lines.append(f"……另有 {len(files) - _ZIP_LIST_LIMIT} 个文件未列出")
     clipped, truncated = clip_text("\n".join(lines), max_chars)
@@ -215,17 +216,6 @@ def _zip_name(info: zipfile.ZipInfo) -> str:
         return info.filename.encode("cp437").decode("gb18030")
     except (UnicodeEncodeError, UnicodeDecodeError):
         return info.filename
-
-
-def _human_size(size: int) -> str:
-    if size < 1024:
-        return f"{size} B"
-    value = size / 1024
-    for unit in ("KB", "MB"):
-        if value < 1024:
-            return f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} GB"
 
 
 def _office(data: bytes, kind: str, *, max_chars: int) -> DocResult:

@@ -1,7 +1,7 @@
 """`/opt/ygg/ygg` command line. Each command the bot runs prints exactly one JSON line on success; usage errors
 exit 2 with a message on stderr. `tool` / `media` are for workspace scripts instead: they print plain text (the
 tool result, the written path) and exit 1 with the bridge's error on stderr. Subcommand modules are imported on
-demand so `sh` / `proc` / `port` / `rpc` start fast."""
+demand so `sh` / `proc` / `port` start fast."""
 
 import argparse
 import json
@@ -21,9 +21,6 @@ USAGE = """usage:
   ygg py run <cell_dir> --timeout S [--max-images N] [--head N] [--tail N]
   ygg py restart
   ygg port <port>
-  ygg rpc start <job_dir> [--env K=V]... [--cwd DIR] -- <argv...>
-  ygg rpc send <job_dir> (--json STR | --file PATH)
-  ygg rpc close <job_dir>
 """ + BRIDGE_USAGE.removeprefix("usage:\n")
 
 HEAD, TAIL, MAX_IMAGES = 2000, 6000, 6
@@ -122,51 +119,12 @@ def main(argv: list[str]) -> int:
         from ygg import _common, _port
 
         return _common.emit(_port.info(ns.port))
-    if cmd == "rpc start":
-        own, sep, child = _split(rest[1:])
-        if not sep:
-            _parser("ygg rpc start").error("rpc start needs -- before the command")
-        p = _parser("ygg rpc start")
-        p.add_argument("job_dir")
-        p.add_argument("--env", action="append", default=[])
-        p.add_argument("--cwd")
-        ns = p.parse_args(own)
-        from ygg import _rpc
-
-        return _rpc.start(cli, ns.job_dir, ns.env, ns.cwd, child)
-    if cmd == "rpc send":
-        p = _parser("ygg rpc send")
-        p.add_argument("job_dir")
-        p.add_argument("--json")
-        p.add_argument("--file")
-        ns = p.parse_args(rest[1:])
-        from ygg import _rpc
-
-        return _rpc.send(ns.job_dir, ns.json, ns.file)
-    if cmd == "rpc close":
-        p = _parser("ygg rpc close")
-        p.add_argument("job_dir")
-        ns = p.parse_args(rest[1:])
-        from ygg import _rpc
-
-        return _rpc.close(ns.job_dir)
     if cmd == "_supervise sh" and len(rest) == 2:
         from ygg import _sh
 
         return _sh.supervise(rest[1])
-    if cmd == "_supervise rpc" and len(rest) >= 4 and rest[2] == "--":
-        from ygg import _rpc
-
-        return _rpc.supervise(rest[1], rest[3:])
     sys.stderr.write(f"ygg: unknown command {' '.join(args[:2])!r}\n{USAGE}\n")
     return 2
-
-
-def _split(args: list[str]) -> tuple[list[str], bool, list[str]]:
-    if "--" not in args:
-        return args, False, []
-    i = args.index("--")
-    return args[:i], True, args[i + 1 :]
 
 
 def _tool(rest: list[str]) -> int:

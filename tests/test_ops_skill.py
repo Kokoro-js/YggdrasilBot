@@ -14,33 +14,34 @@ from tests.support.agent import run_ctx
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import CHAT, Script, answer, quiet_ports
-from yggdrasil import runtime
-from yggdrasil.agent.deps import Deps, OpsState, QuotedMessage
-from yggdrasil.agent.skills import SKILLS, skill_names
-from yggdrasil.agent.tools import ALL_TOOLS, action_tools
-from yggdrasil.agent.tools import sandbox as sandbox_tools
-from yggdrasil.db.models import Ban, CommandTrigger
-from yggdrasil.db.session import get_session
-from yggdrasil.kv import redis_client
-from yggdrasil.ops import panel
-from yggdrasil.ops import skill as ops_skill
-from yggdrasil.ops import tools as ops_tools
-from yggdrasil.ops.tools import (
+from yggdrasil.core import runtime
+from yggdrasil.core.db.models import Ban, CommandTrigger
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.kv import redis_client
+from yggdrasil.core.settings import Settings
+from yggdrasil.qq import segments as seg
+from yggdrasil.qq.model import Login, Message, Sender
+from yggdrasil.runs.agent.deps import Deps, OpsState, QuotedMessage
+from yggdrasil.runs.agent.skills import SKILLS, skill_names
+from yggdrasil.runs.agent.tools import ALL_TOOLS, action_tools
+from yggdrasil.runs.agent.tools import sandbox as sandbox_tools
+from yggdrasil.runs.ops import panel
+from yggdrasil.runs.ops import skill as ops_skill
+from yggdrasil.runs.ops import tools as ops_tools
+from yggdrasil.runs.ops.tools import (
     TriggerSpec,
     api_call,
     ban_user,
     chat_tools,
     confirm_pending,
     decide_review,
+    delete_trigger,
     qq_api,
     save_trigger,
     unban_user,
     undo_last_change,
 )
-from yggdrasil.pipeline import invoke
-from yggdrasil.qq import segments as seg
-from yggdrasil.qq.model import Login, Message, Sender
-from yggdrasil.settings import Settings
+from yggdrasil.runs.pipeline import invoke
 
 GROUP, OWNER, MEMBER, BOT = fresh_group(), 39101, 39102, 10002
 
@@ -72,7 +73,7 @@ def test_only_a_superusers_chat_run_can_load_it() -> None:
 
 
 def test_its_tools_share_no_name_with_what_a_chat_run_already_has() -> None:
-    from yggdrasil.agent.skills import schedule as schedule_skill
+    from yggdrasil.runs.agent.skills import schedule as schedule_skill
 
     # Two tools of one name fail the whole run when the agent is built.
     ours = {tool.name for tool in chat_tools()}
@@ -146,6 +147,27 @@ async def test_an_undo_that_failed_can_be_tried_again(monkeypatch: pytest.Monkey
     ctx = run_ctx(group_id=None, user_id=OWNER, task="ops", ops=OpsState())
     assert "db write failed" in await undo_last_change(ctx)
     assert await redis_client().lrange(key, 0, -1) == [entry]  # pyright: ignore[reportGeneralTypeIssues]
+
+
+@pytest.mark.db
+async def test_changes_before_a_rules_deletion_can_still_be_undone() -> None:
+    ctx = run_ctx(group_id=None, user_id=OWNER, task="ops", ops=OpsState())
+    rule = {"handler": "chat", "scope": "group", "group_id": GROUP, "match_type": "keyword_prefix"}
+
+    async def patterns() -> list[list[str]]:
+        async with get_session() as s:
+            return [t.patterns for t in await s.scalars(select(CommandTrigger).where(CommandTrigger.group_id == GROUP))]
+
+    assert "已保存" in await save_trigger(ctx, TriggerSpec.model_validate(rule | {"patterns": ["before"]}))
+    async with get_session() as s:
+        rule_id = await s.scalar(select(CommandTrigger.id).where(CommandTrigger.group_id == GROUP))
+    assert rule_id is not None
+    assert "已保存" in await save_trigger(ctx, TriggerSpec.model_validate(rule | {"patterns": ["after"]}), rule_id)
+    assert "已删除" in await delete_trigger(ctx, rule_id)
+
+    for left in ([["after"]], [["before"]], []):
+        assert "已撤销" in await undo_last_change(ctx)
+        assert await patterns() == left
 
 
 async def test_nobody_else_can_run_them() -> None:

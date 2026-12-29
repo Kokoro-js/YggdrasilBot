@@ -13,16 +13,16 @@ from tests.support.agent import run_ctx
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import Script, quiet_ports
-from yggdrasil import runtime
-from yggdrasil.agent.deps import Deps, OpsState
-from yggdrasil.db.models import ConfigAudit, Provider, UserAlias
-from yggdrasil.db.session import get_session
-from yggdrasil.ingest.writer import IncomingMessage
-from yggdrasil.ops import agent as ops_agent
-from yggdrasil.ops import panel
-from yggdrasil.ops.tools import api_call, api_reference, confirm_pending, ops_tools
+from yggdrasil.core import runtime
+from yggdrasil.core.db.models import ConfigAudit, Provider, UserAlias
+from yggdrasil.core.db.session import get_session
+from yggdrasil.domain.chat.writer import IncomingMessage
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.model import Login, Message, Sender
+from yggdrasil.runs.agent.deps import Deps, OpsState
+from yggdrasil.runs.ops import agent as ops_agent
+from yggdrasil.runs.ops import panel
+from yggdrasil.runs.ops.tools import api_call, api_reference, confirm_pending, ops_tools
 
 OWNER, BOT = 39001, 10002
 SAID = ToolCallPart("final_result", {"mode": "reply", "text": "好"})

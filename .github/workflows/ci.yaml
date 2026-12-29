@@ -142,7 +142,7 @@ jobs:
             if printf '%s\n' "$changed" | grep -Eq '^render/'; then
               render=true
             fi
-            if printf '%s\n' "$changed" | grep -Eq '^(browser/|yggdrasil/browser/|yggdrasil/tools/(ssrf|errors)\.py$)'; then
+            if printf '%s\n' "$changed" | grep -Eq '^(browser/|yggdrasil/tools/browser/|yggdrasil/tools/(ssrf|errors)\.py$)'; then
               browser=true
             fi
           fi
@@ -291,8 +291,9 @@ jobs:
           cache-from: type=gha,scope=render
           cache-to: type=gha,mode=max,scope=render
 
-  # Browser service image (browser/): builds on browser/ or yggdrasil/browser/ changes to main, browser-vX.Y.Z tags,
-  # or manual runs. Built from the repository root: it copies yggdrasil/browser and the SSRF guard.
+  # Browser service image (browser/): builds on browser/ or yggdrasil/tools/browser/ changes to main,
+  # browser-vX.Y.Z tags, or manual runs. Built from the repository root: it copies yggdrasil/tools/browser
+  # and the SSRF guard.
   browser:
     needs: [check, changes]
     if: needs.changes.outputs.browser == 'true'

@@ -9,8 +9,8 @@ import pytest
 from sqlalchemy import func, select
 
 from tests.support.groups import fresh_group
-from yggdrasil.db.models import Invocation, Message, Transcript
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.models import Invocation, Message, Transcript
+from yggdrasil.core.db.session import get_session
 from yggdrasil.devtools import seed
 from yggdrasil.devtools.seed.data import GROUPS, JOB_IDS, TRACE_PREFIX
 from yggdrasil.devtools.seed.scenarios import RUNS

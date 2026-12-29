@@ -6,8 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from yggdrasil.core.schema import BotReply, OpsReply, Section, SourceRef
 from yggdrasil.devtools.seed.data import GAME, SUPERUSER, TECH
-from yggdrasil.schema import BotReply, OpsReply, Section, SourceRef
 
 
 @dataclass(frozen=True)
@@ -263,7 +263,7 @@ RUNS: list[Run] = [
         "cancelled",
         [Turn([("read_file", {"handle": "file#1"})], say="我打开表格看看。")],
     ),
-    Run("ask_rl", "chat", "ratelimited"),
+    Run("ask_rl", "chat", "ratelimited", error="这个人一分钟内请求太多"),
     Run(
         "ops_reviews",
         "ops",

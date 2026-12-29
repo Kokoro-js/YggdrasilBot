@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 
+from yggdrasil.tools.shapes import as_dict
 from yggdrasil.tools.web.adapters.common import capped_json
 from yggdrasil.tools.web.model import MB, AdapterResult, Extracted
 
@@ -53,11 +54,10 @@ async def incident(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         full = await _statuspage_json(client, own)
         if isinstance(full, dict) and full.get("postmortem_published_at"):
             postmortem = str(full.get("postmortem_body") or "").strip()
-    page = data.get("page")
     return Extracted(
         final_url=str(url.copy_with(path=f"/incidents/{incident_id}", query=None)),
         title=str(incident["name"]),
-        text=format_statuspage_incident(page if isinstance(page, dict) else {}, incident, postmortem),
+        text=format_statuspage_incident(as_dict(data.get("page")), incident, postmortem),
         via="statuspage",
     )
 

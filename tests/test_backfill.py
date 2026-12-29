@@ -1,4 +1,4 @@
-"""Importing a group's history (``yggdrasil.backfill``): what is stored already is told apart page by page. And a
+"""Importing a group's history (``domain.chat.backfill``): what is stored already is told apart page by page. And a
 message the bot knows only from the quote in a reply to it."""
 
 import asyncio
@@ -13,13 +13,13 @@ from tests.support.db import insert_message
 from tests.support.groups import fresh_group
 from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
-from yggdrasil import backfill
-from yggdrasil.db.models import Message as StoredMessage
-from yggdrasil.db.session import get_session
-from yggdrasil.ingest.writer import WRITER
+from yggdrasil.core.db.models import Message as StoredMessage
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.runtime import GroupInfo
+from yggdrasil.domain.chat import backfill
+from yggdrasil.domain.chat.writer import WRITER
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.model import Message, Sender
-from yggdrasil.runtime import GroupInfo
 
 GROUP, SELF, MEMBER = fresh_group(), 10001, 20001
 

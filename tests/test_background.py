@@ -17,23 +17,23 @@ from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import CHAT, Script, answer, quiet_ports
 from tests.support.triggers import rule
-from yggdrasil.agent import background
-from yggdrasil.agent.deps import Handles
-from yggdrasil.agent.tools import history
-from yggdrasil.db.models import Invocation, Message, Topic
-from yggdrasil.db.session import get_session
-from yggdrasil.pipeline import invoke
-from yggdrasil.pipeline import session as sessions
+from yggdrasil.core.db.models import Invocation, Message, Topic
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.runtime import GroupInfo, Snapshot
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.triggers.commands import COMMANDS
 from yggdrasil.qq.model import Login, QQError, Sender
 from yggdrasil.qq.model import Message as QQMessage
 from yggdrasil.qq.segments import text as text_seg
-from yggdrasil.runtime import GroupInfo, Snapshot
-from yggdrasil.seed import DEFAULT_TRIGGERS
-from yggdrasil.settings import Settings
+from yggdrasil.runs.agent import background
+from yggdrasil.runs.agent.deps import Handles
+from yggdrasil.runs.agent.tools import history
+from yggdrasil.runs.pipeline import invoke
+from yggdrasil.runs.pipeline import session as sessions
 
 SELF, ALICE, BOB = 10001, 20001, 20002
 SETTINGS = Settings.model_validate({"moderation": {"enabled": False}, "privacy": {"capture_llm_content": True}})
-[CLEAR] = [t for t in DEFAULT_TRIGGERS if t["handler"] == "context.clear"]
+[CLEAR] = COMMANDS["context.clear"].rules
 
 
 @pytest.mark.usefixtures("recorded")
@@ -79,7 +79,7 @@ async def test_the_command_cuts_the_chat_off_and_answers_what_follows_it(
 
 @pytest.mark.parametrize("said", ["/clearance 是什么意思", "看看 https://example.com/clear", "怎么用 ygg /clear"])
 async def test_other_words_are_no_command(snapshot: Callable[..., Snapshot], said: str) -> None:
-    from yggdrasil.triggers.index import MatchInput, TriggerIndex
+    from yggdrasil.domain.triggers.index import MatchInput, TriggerIndex
 
     clear = rule(1, "context.clear", CLEAR["match_type"], tuple(CLEAR["patterns"]), require_mention=True)
     index = TriggerIndex(snapshot(triggers=(clear, rule(2, "chat", "mention"))))

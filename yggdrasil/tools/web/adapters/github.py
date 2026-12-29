@@ -4,9 +4,10 @@ import re
 
 import httpx
 
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.adapters.common import cn_datetime, optional_get, optional_json, raw_file
-from yggdrasil.tools.web.model import MAX_HTML_BYTES, MB, AdapterResult, Extracted
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.shapes import cn_datetime, fmt_size
+from yggdrasil.tools.web.adapters.common import optional_get, optional_json, raw_file
+from yggdrasil.tools.web.model import MAX_HTML_BYTES, AdapterResult, Extracted
 
 _GITHUB_RESERVED = frozenset(
     "about advisories apps codespaces collections copilot dashboard enterprise events explore features issues login "
@@ -127,17 +128,9 @@ async def _github_dir(
 def _github_entry_lines(entries: list[dict]) -> list[str]:
     """One line per contents-API entry, folders first as on GitHub."""
     return [
-        f"{e.get('name')}/" if e.get("type") == "dir" else f"{e.get('name')}（{_fmt_size(int(e.get('size') or 0))}）"
+        f"{e.get('name')}/" if e.get("type") == "dir" else f"{e.get('name')}（{fmt_size(int(e.get('size') or 0))}）"
         for e in sorted(entries, key=lambda e: e.get("type") != "dir")
     ]
-
-
-def _fmt_size(size: int) -> str:
-    if size < 1024:
-        return f"{size} B"
-    if size < MB:
-        return f"{size / 1024:.1f} KB"
-    return f"{size / MB:.1f} MB"
 
 
 async def _github_repo(client: httpx.AsyncClient, owner: str, repo: str, ref: str | None) -> AdapterResult:

@@ -8,11 +8,12 @@ import pytest
 
 from tests.support.agent import run_ctx
 from tests.support.routes import Routes
-from yggdrasil import runtime
-from yggdrasil.agent.tools import web as web_tools
-from yggdrasil.runtime import SearchProviderInfo
+from yggdrasil.core import runtime
+from yggdrasil.core.errors import ToolError
+from yggdrasil.core.runtime import SearchProviderInfo
+from yggdrasil.runs.agent.tools import web as web_tools
 from yggdrasil.tools import grok
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.tools.quota import monthly_usage
 
 GROK = SearchProviderInfo(7, "grok", "grok", "https://api.x.ai", "xai-key", True, 1, 300, {"model": "grok-test"})
 XAPI = SearchProviderInfo(9, "x", "x", "https://api.x.com", "tok", True, 2, 300, {})
@@ -32,15 +33,15 @@ def _response(text: str, urls: list[str], *, ticks: int = 650_000_000, posts: in
     }
 
 
-async def test_x_search_asks_grok_with_x_search_tool_and_parses_citations() -> None:
+async def test_x_search_asks_grok_with_x_search_tool_and_parses_citations(monkeypatch: pytest.MonkeyPatch) -> None:
     text = f"@alice 说发布了 {POST_A}"
     routes = Routes({"api.x.ai": httpx.Response(200, json=_response(text, [POST_A, POST_B, POST_A]))})
-    async with routes.client() as client:
-        answer = await grok.x_search(GROK, "LongCat-2.5 发布了吗", hours=48, client=client)
-        again = await grok.x_search(GROK, "LongCat-2.5 发布了吗", hours=48, client=client)
+    routes.install(monkeypatch)
+    answer = await grok.x_search(GROK, "LongCat-2.5 发布了吗", hours=48)
+    again = await grok.x_search(GROK, "LongCat-2.5 发布了吗", hours=48)
 
-    assert again is answer  # cached
-    assert len(routes.seen) == 1
+    assert again is answer  # cached, and counted all the same
+    assert (len(routes.seen), await monthly_usage(GROK.id)) == (1, 2)
     request = routes.seen[0]
     sent = json.loads(request.content)
     assert (request.url.path, request.headers["authorization"]) == ("/v1/responses", "Bearer xai-key")
@@ -57,12 +58,12 @@ async def test_x_search_asks_grok_with_x_search_tool_and_parses_citations() -> N
     assert f"其他搜到的帖子：\n1. {POST_B}" in formatted
 
 
-async def test_x_search_reasoning_effort_comes_from_provider_params() -> None:
+async def test_x_search_reasoning_effort_comes_from_provider_params(monkeypatch: pytest.MonkeyPatch) -> None:
     high = dataclasses.replace(GROK, params={"model": "grok-test", "reasoning_effort": "high"})
     routes = Routes({"api.x.ai": httpx.Response(200, json=_response("t", []))})
-    async with routes.client() as client:
-        await grok.x_search(GROK, "q", hours=24, client=client)
-        await grok.x_search(high, "q", hours=24, client=client)  # not served from the "low" answer's cache entry
+    routes.install(monkeypatch)
+    await grok.x_search(GROK, "q", hours=24)
+    await grok.x_search(high, "q", hours=24)  # not served from the "low" answer's cache entry
 
     assert [json.loads(r.content)["reasoning"] for r in routes.seen] == [{"effort": "low"}, {"effort": "high"}]
 
@@ -75,11 +76,12 @@ async def test_x_search_reasoning_effort_comes_from_provider_params() -> None:
         (200, {"output": []}, "无法识别"),
     ],
 )
-async def test_x_search_failures_are_tool_errors(status: int, body: dict[str, Any], message: str) -> None:
-    routes = Routes({"api.x.ai": httpx.Response(status, json=body)})
-    async with routes.client() as client:
-        with pytest.raises(ToolError, match=message):
-            await grok.x_search(GROK, "q", hours=24, client=client)
+async def test_x_search_failures_are_tool_errors(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any], message: str
+) -> None:
+    Routes({"api.x.ai": httpx.Response(status, json=body)}).install(monkeypatch)
+    with pytest.raises(ToolError, match=message):
+        await grok.x_search(GROK, "q", hours=24)
 
 
 NEWS = {"data": [{"id": "1", "name": "API 兜底的新闻", "summary": "摘要", "cluster_posts_results": [{"post_id": "3"}]}]}

@@ -14,7 +14,8 @@ import pytest
 from pydantic_ai.workspaces import WorkspaceError, WorkspaceRef
 
 from tests.sandbox.helpers import GROUP, OTHER_GROUP, FakeKube, reserve
-from yggdrasil.sandbox import SandboxError, SandboxToolError, Session, WorkspaceInfo, WorkspaceManager
+from yggdrasil.core.settings import ToolSettings
+from yggdrasil.sandbox import SandboxError, SandboxToolError, Session, WorkspaceManager
 from yggdrasil.sandbox import records as records_mod
 from yggdrasil.sandbox.backend import ExecResult
 from yggdrasil.sandbox.manager import Listener
@@ -24,11 +25,11 @@ from yggdrasil.sandbox.state import (
     group_lock_key,
     index_key,
     keep_key,
+    leases_key,
     links_json,
     lock_key,
     ws_key,
 )
-from yggdrasil.settings import ToolSettings
 
 WS = "topic"
 CFG = ToolSettings()
@@ -104,7 +105,7 @@ def _session(
 
 
 async def _active(redis: fakeredis.FakeAsyncRedis, name: str = WS, group: int = GROUP) -> int:
-    return int(await redis.hget(ws_key(group, name), "active") or 0)  # pyright: ignore[reportGeneralTypeIssues]
+    return int(await redis.zcard(leases_key(group, name)))
 
 
 async def _claim(redis: fakeredis.FakeAsyncRedis, name: str = WS, group: int = GROUP) -> str | None:
@@ -222,7 +223,7 @@ async def test_failed_pod_is_replaced_under_the_same_name_with_a_notice(
     assert old is not None
     kube.claim(old)["status"]["conditions"] = [{"type": "Ready", "status": "False", "reason": "PodFailed"}]
     b = _session(mgr, "b")
-    attachment = await b.acquire(None, lambda _ref: None)
+    attachment = await b.acquire(None)
     assert attachment.notice is not None
     assert "文件都没了" in attachment.notice
     new = await _claim(fake_redis)
@@ -246,7 +247,7 @@ async def test_aged_workspace_in_use_is_retired_not_destroyed(
     # Fewer than sandbox_invocation_s seconds left before its hard cap: a new run must not start on it.
     await fake_redis.hset(ws_key(GROUP, WS), "max_until", repr(time.time() + CFG.sandbox_invocation_s / 2))  # pyright: ignore[reportGeneralTypeIssues]
     b = _session(mgr, "b")
-    attachment = await b.acquire(None, lambda _ref: None)
+    attachment = await b.acquire(None)
     assert attachment.notice is not None
     assert "最长存活时间" in attachment.notice
     new = await _claim(fake_redis)
@@ -277,6 +278,33 @@ async def test_the_lease_of_a_crashed_bot_expires_and_frees_the_workspace(fake_r
     assert await take() == (1, 0)
     now += records_mod.LEASE_TTL_S + 1  # no release_lease: the bot died
     assert await take() == (0, 1)
+
+
+async def test_a_live_run_takes_its_lease_again_when_it_ran_out(
+    mgr: WorkspaceManager, fake_redis: fakeredis.FakeAsyncRedis
+) -> None:
+    await reserve(mgr, WS)
+    s = _session(mgr, "a", cfg=ToolSettings(sandbox_idle_min=240))
+
+    async def command(argv: Sequence[str], **_: Any) -> ExecResult:
+        await s.backend._touch()  # pyright: ignore[reportPrivateUsage]  # as every command does first
+        return ExecResult(0, b"", b"")
+
+    s.backend.exec = command  # pyright: ignore[reportAttributeAccessIssue]
+    await s.backend.working_dir()
+    leases = leases_key(GROUP, WS)
+    [lease] = await fake_redis.zrange(leases, 0, -1)
+    await fake_redis.zadd(leases, {str(lease): time.time() - 1})  # nothing ran for longer than the lease lives
+    s._renewed_at -= records_mod.LEASE_TTL_S + 1  # pyright: ignore[reportPrivateUsage]
+    await s.backend.exec(["true"])
+    m = await mgr.records.load(GROUP, WS)
+    assert m is not None
+    assert m.active == 1
+    assert await mgr.records.take_if_idle(m, max_active=0) == 0
+    # The release is final: the reap's own command, due for a renewal, does not bring the lease back.
+    s._renewed_at -= records_mod.LEASE_TTL_S  # pyright: ignore[reportPrivateUsage]
+    await s.close()
+    assert await _active(fake_redis) == 0
 
 
 async def test_reset_and_destroy_respect_other_users(
@@ -346,8 +374,11 @@ async def test_keep_hash_is_spared_by_reap_and_cleared_with_the_workspace(
     await fake_redis.hset(keep_key(GROUP, WS), "job:abc", "30")  # pyright: ignore[reportGeneralTypeIssues]
     await a.close()
     assert reaper.calls == [["/opt/ygg/reap", "--keep-tree", "30", "--keep-tree", "12"]]
-    await a.keep_kernel(None)
+    b = _session(mgr, "b")
+    await b.backend.working_dir()
+    await b.keep_kernel(None)
     assert await fake_redis.hgetall(keep_key(GROUP, WS)) == {"job:abc": "30"}  # pyright: ignore[reportGeneralTypeIssues]
+    await b.close()
     assert await mgr.destroy(GROUP, WS, reason="admin")  # admin destroy ignores jobs
     assert not await fake_redis.exists(keep_key(GROUP, WS))
     assert not await fake_redis.exists(ws_key(GROUP, WS))
@@ -420,7 +451,7 @@ async def test_publish_links_the_listener_and_unpublish_removes_it(
     assert await mgr.unpublish(GROUP, WS, 8000, cfg, audit={"job": "x"})
     assert not await mgr.unpublish(GROUP, WS, 8000, cfg, audit={})
     assert f"/api/v1/namespaces/ns/services/sbx-{rid}" not in kube.objects
-    assert (await mgr.get(GROUP, WS)).links == ()  # pyright: ignore[reportOptionalMemberAccess]
+    assert (await mgr.get(GROUP, WS)).links == []  # pyright: ignore[reportOptionalMemberAccess]
 
 
 # --- the deployment-wide cap --------------------------------------------------------------------------------
@@ -609,7 +640,7 @@ async def test_group_cap_evicts_the_least_recently_used_idle_workspace(
     mine = await holder.open("fourth", new=True, description="换个话题")
     assert [w.name for w in mine.evicted] == ["busy"]
     assert mine.left is None  # it made room: nothing of it is left behind
-    assert not holder.used
+    assert holder.backend.ref is None
     await holder.close()  # "fourth" was never used: the reservation goes
     await late.close()
     assert await _names(mgr) == ["third"]
@@ -631,7 +662,7 @@ async def test_concurrent_creates_in_two_replicas_respect_the_group_cap(
     for m in (one, two):
         original = m.workspaces
 
-        async def held(group_id: int, original: Any = original) -> list[WorkspaceInfo]:
+        async def held(group_id: int, original: Any = original) -> list[Mapping]:
             seen = await original(group_id)
             await locks.refused(group_lock_key(group_id))  # held until the other replica is refused the group lock
             return seen
@@ -664,7 +695,7 @@ async def test_eviction_skips_a_workspace_an_invocation_attached_to_meanwhile(
     await busy.backend.working_dir()
     original = mgr.workspaces
 
-    async def snapshot(group_id: int) -> list[WorkspaceInfo]:
+    async def snapshot(group_id: int) -> list[Mapping]:
         await original(group_id)
         return stale
 
@@ -699,7 +730,7 @@ async def test_extend_pushes_the_hard_cap_and_attach_honours_it(
     # Past the default max age, but the extended cap keeps it usable: no retirement on attach.
     await fake_redis.hset(ws_key(GROUP, WS), "created_at", repr(time.time() - 2 * CFG.sandbox_max_age_min * 60))  # pyright: ignore[reportGeneralTypeIssues]
     b = _session(mgr, "b")
-    attachment = await b.acquire(None, lambda _ref: None)
+    attachment = await b.acquire(None)
     assert attachment.notice is None
     assert await _claim(fake_redis) == claim
     await b.close()

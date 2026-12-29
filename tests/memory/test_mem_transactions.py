@@ -13,10 +13,10 @@ from sqlalchemy import select, text, update
 
 from tests.support.db import embed_space, insert_message, unit_vector
 from tests.support.groups import fresh_group
-from yggdrasil.db.models import Message, MessageChunk
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.models import Message, MessageChunk
+from yggdrasil.core.db.session import get_session
+from yggdrasil.domain.memory import chunking, vectors
 from yggdrasil.llm import registry
-from yggdrasil.memory import chunking, vectors
 
 pytestmark = pytest.mark.db
 

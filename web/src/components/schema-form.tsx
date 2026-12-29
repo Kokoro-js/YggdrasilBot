@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { isPlainObject, stableJson } from "@/lib/format";
 
-/** The subset of JSON Schema that pydantic emits for yggdrasil.settings.Settings. */
+/** The subset of JSON Schema that pydantic emits for yggdrasil.core.settings.Settings. */
 export type JsonSchema = {
   type?: string | string[];
   title?: string;

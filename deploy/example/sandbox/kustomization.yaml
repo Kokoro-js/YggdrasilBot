@@ -1,5 +1,5 @@
 # Optional component: persistent Linux workspaces for the chat model (sh, a Python kernel with Chromium,
-# background jobs, delegate to an inner agent, public links). Enable with `components: [sandbox]` in
+# background jobs, public links). Enable with `components: [sandbox]` in
 # ../kustomization.yaml after installing gVisor and agent-sandbox (deploy/README.md, "Sandbox").
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component

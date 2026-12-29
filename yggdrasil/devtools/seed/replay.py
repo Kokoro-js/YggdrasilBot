@@ -20,27 +20,27 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 from sqlalchemy import update
 
-from yggdrasil.agent.context import build_context
-from yggdrasil.db.models import Invocation, Message, ModerationResult, Transcript
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.models import Invocation, Message, ModerationResult, Transcript
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.prompts import render
+from yggdrasil.core.schema import BotReply, OpsReply
+from yggdrasil.core.settings import Settings
 from yggdrasil.devtools.seed.chat import Chat, bot_message, sender_label, text_segment
 from yggdrasil.devtools.seed.data import FAST, GROUPS, MEMBERS, MODEL, NOW, PERSONA, PRIVATE_TEXT, SELF, TRACE_PREFIX
 from yggdrasil.devtools.seed.scenarios import SAFE, MsgId, Run, Turn, verdict_record
 from yggdrasil.devtools.seed.tools import CHAT_TOOLS, OPS_TOOLS, SeedDeps
-from yggdrasil.memory import search
-from yggdrasil.memory.search import MessageView
-from yggdrasil.ops import panel
-from yggdrasil.people import self_label
-from yggdrasil.prompts import render
+from yggdrasil.domain.chat import history
+from yggdrasil.domain.chat.history import MessageView
+from yggdrasil.domain.chat.people import self_label
+from yggdrasil.domain.jobs.model import Job
+from yggdrasil.domain.transcript import store
+from yggdrasil.domain.transcript.capture import TranscriptRecorder
+from yggdrasil.domain.transcript.notes import TraceNotes
+from yggdrasil.domain.transcript.schema import QQContextDisplay, QQMessage
+from yggdrasil.domain.triggers.index import Resolved
 from yggdrasil.qq import model as qq
-from yggdrasil.sandbox.job_model import Job
-from yggdrasil.schema import BotReply, OpsReply
-from yggdrasil.settings import Settings
-from yggdrasil.transcript import store
-from yggdrasil.transcript.capture import TranscriptRecorder
-from yggdrasil.transcript.notes import TraceNotes
-from yggdrasil.transcript.schema import QQContextDisplay, QQMessage
-from yggdrasil.triggers.index import Resolved
+from yggdrasil.runs.agent.context import build_context
+from yggdrasil.runs.ops import panel
 
 
 def _resolve_args(args: dict[str, Any], keys: dict[str, Message]) -> dict[str, Any]:
@@ -113,14 +113,10 @@ def _request_text(m: Message) -> str:
     return "".join(s["data"]["text"] for s in m.segments if s["type"] == "text").strip()
 
 
-def _qq(m: Message) -> QQMessage:
-    return store.qq_from_row(m)
-
-
 @contextmanager
 def _as_of(when: datetime) -> Generator[None]:
     """``build_context`` reads "recent" chat relative to now; the seed replays past triggers, so answer as of then."""
-    real = search.recent_messages
+    real = history.recent_messages
 
     async def recent(
         group_id: int, *, limit: int = 40, minutes: int = 0, since: datetime | None = None
@@ -130,11 +126,11 @@ def _as_of(when: datetime) -> Generator[None]:
         in_window = next((i for i, m in enumerate(earlier) if m.sent_at >= cutoff), len(earlier))
         return earlier[min(max(0, len(earlier) - limit), in_window) :]
 
-    search.recent_messages = recent
+    history.recent_messages = recent
     try:
         yield
     finally:
-        search.recent_messages = real
+        history.recent_messages = real
 
 
 async def _prompt(run: Run, chat: Chat | None, trigger: Message | None, notes: TraceNotes) -> tuple[str, str]:
@@ -144,7 +140,8 @@ async def _prompt(run: Run, chat: Chat | None, trigger: Message | None, notes: T
     if run.handler == "ops":
         where = f"群「{GROUPS[run.group_id]}」（{run.group_id}）" if run.group_id is not None else "私聊"
         if trigger is not None:
-            text, who, asker = _request_text(trigger), sender_label(trigger), _qq(trigger)
+            text, who = _request_text(trigger), sender_label(trigger)
+            asker = QQMessage.model_validate(trigger, from_attributes=True)
         else:
             text, who = PRIVATE_TEXT, f"{MEMBERS[run.user_id]}({run.user_id})"
             asker = QQMessage(user_id=run.user_id, sender_name=MEMBERS[run.user_id], segments=[text_segment(text)])

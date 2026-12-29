@@ -9,7 +9,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
-from yggdrasil.settings import Settings
+from yggdrasil.core.settings import Settings
 
 TECH, GAME = 10001, 10002
 GROUPS = {TECH: "示例技术群", GAME: "示例游戏群"}
@@ -79,7 +79,6 @@ def _media() -> dict[str, Media]:
         "bench": _png("free-threading benchmark", (45, 85, 140), bars=[200, 190, 260, 300]),
         "map": _png("season 7 map", (40, 120, 70)),
         "render": _png("rendered markdown", (90, 60, 130), size=(800, 500)),
-        "screenshot": _png("pelican site", (180, 90, 40), size=(960, 600)),
         "drawing": _png("pixel poster", (60, 150, 200), size=(640, 640)),
         "doge": _gif("doge", [(200, 160, 60), (220, 180, 80), (240, 200, 100)]),
         "cat": _png("cat", (120, 120, 120), size=(240, 240)),
@@ -107,4 +106,4 @@ def broken_ref() -> str:
     return hashlib.sha1(b"seed-broken-sticker").hexdigest()
 
 
-JOB_IDS = [f"{JOB_PREFIX}{s}" for s in ("train", "crawl", "site", "scrape", "live")]
+JOB_IDS = [f"{JOB_PREFIX}{s}" for s in ("train", "crawl", "convert", "live")]

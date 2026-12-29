@@ -185,6 +185,15 @@ async def _alive(
         yield event
 
 
+def record_usage(task: str, model: str, *, input_tokens: int, output_tokens: int, cached: int = 0) -> None:
+    attrs = {"task": task, "model": model}
+    LLM_REQUESTS.add(1, attrs)
+    LLM_TOKENS.add(input_tokens, {**attrs, "direction": "input"})
+    LLM_TOKENS.add(output_tokens, {**attrs, "direction": "output"})
+    if cached:
+        LLM_TOKENS.add(cached, {**attrs, "direction": "cached"})
+
+
 class MeteredModel(WrapperModel):
     """Records ``ygg.llm.requests``, ``ygg.llm.tokens``, ``ygg.llm.ttft`` and ``ygg.llm.output_speed`` under the
     actual serving model label (primary or fallback, M25), and cuts a stream that says nothing."""
@@ -196,11 +205,13 @@ class MeteredModel(WrapperModel):
         self._display = display
 
     def _record_usage(self, usage: RequestUsage) -> None:
-        LLM_REQUESTS.add(1, self._attrs)
-        LLM_TOKENS.add(usage.input_tokens or 0, {**self._attrs, "direction": "input"})
-        LLM_TOKENS.add(usage.output_tokens or 0, {**self._attrs, "direction": "output"})
-        if usage.cache_read_tokens:
-            LLM_TOKENS.add(usage.cache_read_tokens, {**self._attrs, "direction": "cached"})
+        record_usage(
+            self._attrs["task"],
+            self._label,
+            input_tokens=usage.input_tokens or 0,
+            output_tokens=usage.output_tokens or 0,
+            cached=usage.cache_read_tokens,
+        )
 
     async def request(
         self,

@@ -12,13 +12,13 @@ from tests.support.db import insert_message
 from tests.support.files import png
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil import media
-from yggdrasil.agent.deps import Handle
-from yggdrasil.agent.tools import attachments
-from yggdrasil.agent.tools.base import resolve_ref
+from yggdrasil.core.errors import ToolError
+from yggdrasil.domain import media
 from yggdrasil.qq import segments as seg
 from yggdrasil.qq.model import ForwardNode, QQError
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.runs.agent.deps import Handle
+from yggdrasil.runs.agent.tools import attachments
+from yggdrasil.runs.agent.tools.base import resolve_ref
 
 GROUP, OTHER = fresh_group(), fresh_group()
 

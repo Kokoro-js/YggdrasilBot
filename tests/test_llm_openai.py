@@ -7,9 +7,9 @@ from openai import AsyncOpenAI
 from pydantic_ai import Agent
 from pydantic_ai.settings import ModelSettings
 
+from yggdrasil.core.runtime import ProviderInfo
 from yggdrasil.llm import registry
 from yggdrasil.llm.catalog import ModelCaps
-from yggdrasil.runtime import ProviderInfo
 
 
 def _provider(

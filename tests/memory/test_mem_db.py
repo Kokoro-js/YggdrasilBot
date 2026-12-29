@@ -13,11 +13,12 @@ from sqlalchemy import select, update
 
 from tests.support.db import insert_message
 from tests.support.groups import fresh_group
-from tests.support.models import prompt_of, streaming_model
-from yggdrasil.db.models import Message, PipelineState, Topic, TopicMessage, UserProfile
-from yggdrasil.db.session import get_session
-from yggdrasil.memory import glossary, llm, privacy, profiles, search, topics
-from yggdrasil.memory.topics import archive_closed, consolidate_group
+from tests.support.models import override_models, prompt_of, streaming_model
+from yggdrasil.core.db.models import Message, PipelineState, Topic, TopicMessage, UserProfile
+from yggdrasil.core.db.session import get_session
+from yggdrasil.domain.chat import history
+from yggdrasil.domain.memory import glossary, privacy, profiles, search, topics
+from yggdrasil.domain.memory.topics import archive_closed, consolidate_group
 from yggdrasil.qq.segments import mention as mention_seg
 from yggdrasil.qq.segments import text as text_seg
 
@@ -60,12 +61,12 @@ async def test_search_history_bm25_scoping() -> None:
     assert [h.msg_id for h in recent_only] == [sunrise]
     assert await search.search_history(SEARCH_GROUP, "   ") == []
 
-    recent = await search.recent_messages(SEARCH_GROUP, limit=10)
+    recent = await history.recent_messages(SEARCH_GROUP, limit=10)
     assert [v.text for v in recent] == ["周末一起去爬泰山吧", "泰山的日出真的很好看", "今天中午吃什么"]
-    around = await search.messages_around(SEARCH_GROUP, sunrise, before=1, after=5)
+    around = await history.messages_around(SEARCH_GROUP, sunrise, before=1, after=5)
     assert [v.id for v in around][:2] == [hike, sunrise]
     assert len(around) == 3
-    found = await search.find_by_qq_id(SEARCH_GROUP, recent[1].qq_message_id)
+    found = await history.find_by_qq_id(SEARCH_GROUP, recent[1].qq_message_id)
     assert found is not None
     assert found.id == sunrise
 
@@ -139,7 +140,7 @@ async def test_consolidation_validates_ops_closes_and_archives(group_settings) -
         await _insert(TOPIC_GROUP, 1, "香山吧", ago=3 * h - timedelta(minutes=2)),
         await _insert(TOPIC_GROUP, 3, "我不去了", ago=3 * h - timedelta(minutes=3)),
     ]
-    with llm.override_models(memory_topic=_segmenting_model(bogus_topic=123_456_789)):
+    with override_models(memory_topic=_segmenting_model(bogus_topic=123_456_789)):
         stats = await consolidate_group(TOPIC_GROUP)
     assert stats["new"] == 1
     assert stats["continued"] == 0
@@ -169,7 +170,7 @@ async def test_consolidation_validates_ops_closes_and_archives(group_settings) -
         args = {"title": "爬山", "summary": "讨论去哪座山", "keywords": ["山"]}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, json.dumps(args))])
 
-    with llm.override_models(memory_topic=streaming_model(rewrite)):
+    with override_models(memory_topic=streaming_model(rewrite)):
         stats = await consolidate_group(TOPIC_GROUP)
     assert stats["recomputed"] == 1
     async with get_session() as session:
@@ -212,13 +213,13 @@ async def test_consolidation_halves_windows_that_overflow_the_output(
 
     # Even the smallest window overflows: the error surfaces and nothing is skipped.
     fits = 1
-    with llm.override_models(memory_topic=streaming_model(respond)), pytest.raises(IncompleteToolCall):
+    with override_models(memory_topic=streaming_model(respond)), pytest.raises(IncompleteToolCall):
         await consolidate_group(TOPIC_GROUP)
     assert await watermark() in (None, 0)
 
     # 8 messages overflow; halved windows of 4 fit and cover everything in order.
     fits = 4
-    with llm.override_models(memory_topic=streaming_model(respond)):
+    with override_models(memory_topic=streaming_model(respond)):
         stats = await consolidate_group(TOPIC_GROUP)
     assert (stats["messages"], stats["new"]) == (8, 2)
     assert await watermark() == ids[-1]
@@ -260,7 +261,7 @@ async def test_consolidation_gets_past_what_the_model_refuses(group_settings, mo
 
     # Refused only together with the open topic: nothing is lost, and the idle topic closes, so it is not shown again.
     ids = [await _insert(TOPIC_GROUP, 1 + i % 2, f"第{i}条", ago=(30 - i) * m) for i in range(4)]
-    with llm.override_models(memory_topic=streaming_model(respond)):
+    with override_models(memory_topic=streaming_model(respond)):
         stats = await consolidate_group(TOPIC_GROUP)
     assert (stats["messages"], stats["skipped"], stats["closed"]) == (4, 0, 1)
     assert [len(window) for with_topics, window in asked if not with_topics] == [4]
@@ -269,7 +270,7 @@ async def test_consolidation_gets_past_what_the_model_refuses(group_settings, mo
     # Refused on its own: only the smallest window around it is left out, what comes before and after is not.
     more = [await _insert(TOPIC_GROUP, 1 + i % 2, f"又{i}条", ago=(20 - i) * m) for i in range(8)]
     refused.add(more[3])
-    with llm.override_models(memory_topic=streaming_model(respond)):
+    with override_models(memory_topic=streaming_model(respond)):
         stats = await consolidate_group(TOPIC_GROUP)
     assert (stats["messages"], stats["skipped"]) == (6, 2)
     assert await linked() == set(ids + more) - {more[2], more[3]}
@@ -287,7 +288,7 @@ async def test_a_topic_whose_rewrite_is_refused_goes(group_settings) -> None:
     async with get_session() as session:
         await session.execute(update(Message).where(Message.id == said[1]).values(recalled=True))
         await session.execute(update(Topic).where(Topic.id == topic_id).values(dirty=True))
-    with llm.override_models(memory_topic=streaming_model(_refuse)):
+    with override_models(memory_topic=streaming_model(_refuse)):
         stats = await consolidate_group(TOPIC_GROUP)
     assert (stats["recomputed"], stats["deleted"]) == (0, 1)
     async with get_session() as session:
@@ -367,7 +368,7 @@ async def test_a_refused_profile_update_keeps_the_profile_and_moves_on(group_set
         session.add(UserProfile(group_id=PROFILE_GROUP, user_id=1, summary="养猫的", interests=["猫"], traits=["细心"]))
     said = [await _insert(PROFILE_GROUP, 1, text, ago=3 * h) for text in ("被拒的一句", "被拒的两句")]
     await _topic(PROFILE_GROUP, said, closed_ago=30 * m)
-    with llm.override_models(memory_profile=streaming_model(_refuse)):
+    with override_models(memory_profile=streaming_model(_refuse)):
         assert (await profiles.update_group(PROFILE_GROUP))["failed"] == 0
     async with get_session() as session:
         profile = await session.get(UserProfile, (PROFILE_GROUP, 1))
@@ -389,7 +390,7 @@ async def _profiled(prompts: list[str]) -> int:
         prompts.append(prompt_of(messages))
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, json.dumps({"summary": "群友"}))])
 
-    with llm.override_models(memory_profile=streaming_model(respond)):
+    with override_models(memory_profile=streaming_model(respond)):
         return (await profiles.update_group(PROFILE_GROUP))["updated"]
 
 

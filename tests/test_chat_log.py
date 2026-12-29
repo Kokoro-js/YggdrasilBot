@@ -12,16 +12,14 @@ import pytest
 
 from tests.support.db import insert_message
 from tests.support.qq import FakeQQ
-from yggdrasil import relay
-from yggdrasil.agent import bridge
-from yggdrasil.memory import chat_log
-from yggdrasil.memory.common import LOCAL_TZ
-from yggdrasil.memory.privacy import set_opt_out
+from yggdrasil.core.runtime import Snapshot
+from yggdrasil.domain.memory import chat_log
+from yggdrasil.domain.memory.common import LOCAL_TZ
+from yggdrasil.domain.memory.privacy import set_opt_out
 from yggdrasil.qq import client as qq_client
 from yggdrasil.qq.segments import text as text_seg
-from yggdrasil.relay.grants import ToolScope
-from yggdrasil.relay.server import Relay
-from yggdrasil.runtime import Snapshot
+from yggdrasil.runs.agent import bridge_http
+from yggdrasil.sandbox import grants
 
 GROUP, OTHER = 10001, 10002
 
@@ -31,23 +29,18 @@ async def client(
     snapshot: Callable[..., Snapshot], monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[httpx.AsyncClient]:
     snapshot()
-    bridge.register_bridge()
     monkeypatch.setattr(qq_client, "connected", FakeQQ)
-    async with httpx.AsyncClient() as http:
-        transport = httpx.ASGITransport(app=Relay(http).app())
-        async with httpx.AsyncClient(transport=transport, base_url="http://relay.test") as c:
-            yield c
+    transport = httpx.ASGITransport(app=bridge_http.APP)
+    async with httpx.AsyncClient(transport=transport, base_url="http://bridge.test") as c:
+        yield c
 
 
 async def _chat(client: httpx.AsyncClient, ref: str, *tools: str) -> httpx.Response:
-    token = await relay.issue_token(
+    token = await grants.issue_token(
         group_id=GROUP,
         job_id="job1",
-        models=[],
-        max_input_tokens=0,
-        max_output_tokens=0,
         ttl_s=600,
-        scope=ToolScope(tools or ("search_history",), 20002, "inv-1", 30),
+        scope=grants.ToolScope(tools or ("search_history",), 20002, "inv-1", 30),
     )
     return await client.post("/v1/media", headers={"Authorization": f"Bearer {token}"}, json={"ref": ref})
 

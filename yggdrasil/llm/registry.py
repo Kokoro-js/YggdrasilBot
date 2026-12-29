@@ -8,7 +8,7 @@ latter). Embeddings, rerank and model listing always use OpenAI-compatible route
 import base64
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 from urllib.parse import urlparse
 
@@ -37,79 +37,27 @@ from pydantic_ai.providers.zai import ZaiProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 
-from yggdrasil.config import APP_CONFIG
-from yggdrasil.core.metrics import LLM_REQUESTS, LLM_TOKENS
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.metrics import LLM_REQUESTS
+from yggdrasil.core.runtime import ProviderInfo, Route, Snapshot, snapshot
 from yggdrasil.llm import decisions
 from yggdrasil.llm import images as image_api
 from yggdrasil.llm.catalog import MANUAL_PREFIX, UPSTREAM_PREFIX, ModelCaps
 from yggdrasil.llm.decisions import Answer, DecisionError, Question
+from yggdrasil.llm.errors import UpstreamError as UpstreamError
 from yggdrasil.llm.errors import note_fallback
 from yggdrasil.llm.images import GeneratedImages, ImageOptions, ImageVariant
 from yggdrasil.llm.protocols import gemini_root, resolve_api
-from yggdrasil.llm.streaming import MeteredModel
-from yggdrasil.runtime import ProviderInfo, Route, Snapshot, snapshot
+from yggdrasil.llm.streaming import MeteredModel, record_usage
+from yggdrasil.llm.tasks import TASKS
 
 type ApiFormat = Literal["openai", "openai_responses", "anthropic"]
 OPENAI_API_FORMATS = frozenset({"openai", "openai_responses"})
-
-TASKS = (
-    "chat",
-    "tldr",
-    # Translates X posts for the cards of the xcard command.
-    "translate",
-    "quick_ack",
-    "ops",
-    # Agent tasks inside sandboxes (omp via the LLM relay); Anthropic or OpenAI format providers.
-    "agent",
-    "vision",
-    # Describes, tags and moderates collected stickers (yggdrasil.stickers.tagging).
-    "sticker",
-    "moderation",
-    "embedding",
-    # Vectors of pictures and texts in one space (yggdrasil.gallery): a multimodal model on an OpenAI-style
-    # /embeddings that takes image_url items, such as wemm-embedding-2b.
-    "image_embedding",
-    "rerank",
-    "memory_topic",
-    "memory_glossary",
-    "memory_profile",
-    "memory_digest",
-    # Image generation (yggdrasil.llm.images): OpenRouter /images, OpenAI /images/generations + /edits,
-    # and Gemini native :generateContent.
-    "image",
-    "image_precise",
-    # Picks a sticker to drop into the chat (yggdrasil.stickers.drop): a decision model via OpenAI, OpenRouter,
-    # or Google's Decisions API, not a chat model.
-    "sticker_pick",
-)
 CHAT_TASKS = tuple(
     t
     for t in TASKS
-    if t
-    not in ("agent", "moderation", "embedding", "image_embedding", "rerank", "image", "image_precise", "sticker_pick")
+    if t not in ("moderation", "embedding", "image_embedding", "rerank", "image", "image_precise", "sticker_pick")
 )
-# Capabilities a route's models must have; checked on save when the catalog knows the model.
-# Agents with tools or structured output (pydantic-ai output tools) need tool calling.
-TASK_NEEDS: dict[str, tuple[str, ...]] = {
-    "vision": ("vision",),
-    "sticker": ("vision", "tools"),
-    "translate": ("vision", "tools"),
-    "image": ("image_output",),
-    "image_precise": ("image_output",),
-    **dict.fromkeys(
-        (
-            "chat",
-            "tldr",
-            "ops",
-            "agent",
-            "memory_topic",
-            "memory_glossary",
-            "memory_profile",
-            "memory_digest",
-        ),
-        ("tools",),
-    ),
-}
 
 _SETTING_KEYS = {
     "temperature",
@@ -195,10 +143,16 @@ class ResolvedModel:
     task: str
     model: Model
     settings: ModelSettings
-    limits: UsageLimits
+    limits: Mapping[str, int]  # what the route sets of request_limit, tool_calls_limit and total_tokens_limit
     label: str  # "provider/model" of the primary
     prompted: bool = False  # structured output is asked for in the instructions and answered as JSON text
-    route_limits: Mapping[str, int] = field(default_factory=dict)  # explicit per-route overrides from console (M24)
+
+    def usage_limits(self, requests: int = 50) -> UsageLimits:
+        """The hard limits of a run; ``requests`` is for a route that sets no request_limit."""
+        return UsageLimits(
+            request_limit=self.limits.get("request_limit", requests),
+            total_tokens_limit=self.limits.get("total_tokens_limit"),
+        )
 
 
 # Newer Claude models (and some gateways) reject a forced tool_choice, which pydantic-ai sends for
@@ -505,38 +459,28 @@ def chat_model(
     task: str,
     snap: Snapshot | None = None,
     *,
-    default_limits: UsageLimits | None = None,
     pinned: Pinned | None = None,
 ) -> ResolvedModel:
     """``pinned`` (see ``Pinned``) is for a route that ``pins``."""
     snap = snap or snapshot()
     r = route(task, snap)
-    primary_p = _provider(snap, r.provider_id, task)
+    served = _served(task, snap)
+    if not served:
+        raise TaskNotConfigured(task)
+    primary_p = served[0][0]
     forced = bool(r.params.get("forced_tool_choice", False))
-    primary = _build_model(task, r.model, primary_p, forced, pinned)
-    model = primary
-    if r.fallback_provider_id and r.fallback_model:
-        fb_p = snap.providers.get(r.fallback_provider_id)
-        if fb_p and fb_p.enabled:
-            fallback = _build_model(task, r.fallback_model, fb_p, forced, pinned)
-            model = FallbackModel(primary, fallback, fallback_on=note_fallback)
+    model, *fallbacks = (_build_model(task, name, p, forced, pinned) for p, name in served)
+    if fallbacks:
+        model = FallbackModel(model, *fallbacks, fallback_on=note_fallback)
     settings: dict[str, Any] = {k: v for k, v in r.params.items() if k in _SETTING_KEYS}
-    limits = default_limits or UsageLimits()
-    if r.limits:
-        limits = UsageLimits(
-            request_limit=r.limits.get("request_limit", limits.request_limit),
-            tool_calls_limit=r.limits.get("tool_calls_limit", limits.tool_calls_limit),
-            total_tokens_limit=r.limits.get("total_tokens_limit", limits.total_tokens_limit),
-        )
     prompted = primary_p.api_format == "anthropic" and not forced
     return ResolvedModel(
         task,
         model,
         ModelSettings(**settings),
-        limits,
+        r.limits,
         f"{primary_p.name}/{r.model}",
         prompted,
-        route_limits=dict(r.limits) if r.limits else {},
     )
 
 
@@ -574,27 +518,9 @@ def sees_images(task: str, snap: Snapshot | None = None) -> bool:
     return bool(caps) and all(c is not None and c.vision for c in caps)
 
 
-def record_usage(task: str, model: str, *, input_tokens: int, output_tokens: int, cached: int = 0) -> None:
-    attrs = {"task": task, "model": model}
-    LLM_REQUESTS.add(1, attrs)
-    LLM_TOKENS.add(input_tokens, {**attrs, "direction": "input"})
-    LLM_TOKENS.add(output_tokens, {**attrs, "direction": "output"})
-    if cached:
-        LLM_TOKENS.add(cached, {**attrs, "direction": "cached"})
-
-
-async def embed(
-    texts: list[str], *, snap: Snapshot | None = None, provider_id: int | None = None, model: str | None = None
-) -> list[list[float]]:
-    """Embed with the active embedding space (or an explicit provider/model during re-embedding)."""
-    snap = snap or snapshot()
-    if provider_id is None or model is None:
-        if snap.embed_space is not None:
-            provider_id, model = snap.embed_space.provider_id, snap.embed_space.model
-        else:
-            r = route("embedding", snap)
-            provider_id, model = r.provider_id, r.model
-    p = _provider(snap, provider_id, "embedding")
+async def embed(texts: list[str], *, provider_id: int, model: str) -> list[list[float]]:
+    """Embed with an embedding space's provider and model."""
+    p = _provider(snapshot(), provider_id, "embedding")
     out: list[list[float]] = []
     # CPU embedding runs ~220 tok/s and texts reach ~1900 tokens (EMBED_MAX_CHARS): 8 per request stays
     # well inside the client's 180 s timeout; 32 took ~270 s, timed out and was retried forever.
@@ -623,6 +549,10 @@ async def embed_mixed(task: str, inputs: Sequence[str | bytes]) -> list[list[flo
     return [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
 
 
+def _bearer(p: ProviderInfo) -> dict[str, str]:
+    return {"Authorization": f"Bearer {p.api_key}"} if p.api_key else {}
+
+
 async def rerank(
     query: str, documents: list[str], *, top_n: int | None = None, snap: Snapshot | None = None
 ) -> list[tuple[int, float]]:
@@ -632,14 +562,11 @@ async def rerank(
     snap = snap or snapshot()
     r = route("rerank", snap)
     p = _provider(snap, r.provider_id, "rerank")
-    headers = {"User-Agent": APP_CONFIG.llm_user_agent, **p.headers}
-    if p.api_key:
-        headers["Authorization"] = f"Bearer {p.api_key}"
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(
             f"{p.base_url}/rerank",
             json={"model": r.model, "query": query, "documents": documents, "top_n": top_n or len(documents)},
-            headers=headers,
+            headers={"User-Agent": APP_CONFIG.llm_user_agent, **p.headers, **_bearer(p)},
         )
         resp.raise_for_status()
         results = resp.json().get("results", [])

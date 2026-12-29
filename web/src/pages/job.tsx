@@ -3,14 +3,13 @@ import { Link, useParams } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cancelJobMutation, getJobOptions, getJobTranscriptOptions } from "@/client/@tanstack/react-query.gen";
-import { ConfirmButton, ExternalLink, PageHeader, QueryState, SectionHeader, useGroupName } from "@/components/common";
-import { Code, ContextUsage, Facts, Transcript } from "@/components/transcript";
+import { ConfirmButton, PageHeader, QueryState, useGroupName } from "@/components/common";
+import { Code, Facts, Transcript } from "@/components/transcript";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import { fmtTime } from "@/lib/format";
-import { JOB_KIND, JOB_STATUS, REPORT, fmtDuration, jobVariant } from "@/pages/sandbox";
+import { JOB_STATUS, REPORT, fmtDuration, jobVariant } from "@/pages/sandbox";
 
 export function JobPage() {
   const { id } = useParams({ from: "/sandbox/jobs/$id" });
@@ -66,32 +65,14 @@ export function JobPage() {
                   <Badge variant={jobVariant(d.status)}>{JOB_STATUS[d.status] ?? d.status}</Badge>
                   {d.cancel && running && <Badge variant="outline">取消中</Badge>}
                 </div>
-                {running && d.progress && <p className="text-sm text-muted-foreground">进度：{d.progress}</p>}
                 <Facts
                   items={[
-                    ["类型", JOB_KIND[d.kind] ?? d.kind],
                     ["群", groupName(d.group_id)],
                     ["请求者", <span className="font-mono">{d.user_id}</span>],
                     ["工作区", <span className="font-mono">{d.workspace}</span>],
-                    ["模型", d.model ? <span className="font-mono text-xs">{d.model}</span> : "—"],
                     ["开始", fmtTime(d.created_at)],
                     [d.ended_at ? "结束" : "截止", fmtTime(d.ended_at ?? d.deadline)],
                     ["耗时", fmtDuration(d)],
-                    [
-                      "用量",
-                      d.usage ? (
-                        <ContextUsage
-                          model={d.model}
-                          input={d.usage.input_tokens}
-                          cached={d.usage.cached_tokens}
-                          output={d.usage.output_tokens}
-                          requests={d.usage.requests}
-                          transcript={t}
-                        />
-                      ) : (
-                        "—"
-                      ),
-                    ],
                     [
                       "回报",
                       <div className="flex flex-wrap items-center gap-2">
@@ -108,30 +89,6 @@ export function JobPage() {
                   ]}
                 />
                 {d.error && <Code title="错误" value={d.error} variant="destructive" className="max-h-60" />}
-                {d.links.length > 0 && (
-                  <>
-                    <Separator />
-                    <div className="grid gap-1">
-                      <SectionHeader level={3} title="公开链接" />
-                      {d.links.map((l) => (
-                        <ExternalLink key={l.port} href={l.url} className="text-xs break-all" />
-                      ))}
-                    </div>
-                  </>
-                )}
-                {d.images.length > 0 && (
-                  <>
-                    <Separator />
-                    <div className="grid gap-1">
-                      <SectionHeader level={3} title="发到群里的图片" />
-                      {d.images.map((p) => (
-                        <span key={p} className="font-mono text-xs break-all">
-                          {p}
-                        </span>
-                      ))}
-                    </div>
-                  </>
-                )}
               </div>
             </ScrollArea>
           </aside>

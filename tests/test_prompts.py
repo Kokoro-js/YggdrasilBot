@@ -1,9 +1,9 @@
-"""Prompt templates (``yggdrasil.prompts``): a body can be typed into the console, so it must not run code."""
+"""Prompt templates (``yggdrasil.core.prompts``): a body can be typed into the console, so it must not run code."""
 
 import pytest
 from jinja2 import TemplateError
 
-from yggdrasil import prompts
+from yggdrasil.core import prompts
 
 
 @pytest.mark.parametrize(

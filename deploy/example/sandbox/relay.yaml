@@ -1,6 +1,6 @@
-# LLM relay: agents inside a workspace call models through the bot with a short-lived per-job token, never a
-# provider key. Workspaces have no cluster DNS, so the Service gets a pinned ClusterIP (pick a free address in
-# your Service CIDR; k3s uses 10.43.0.0/16) that YGG_RELAY_URL points at (kustomization.yaml).
+# Tool bridge: code inside a workspace calls the bot's tools with a short-lived token. Workspaces have no cluster
+# DNS, so the Service gets a pinned ClusterIP (pick a free address in your Service CIDR; k3s uses 10.43.0.0/16) that
+# YGG_RELAY_URL points at (kustomization.yaml).
 apiVersion: v1
 kind: Service
 metadata:
@@ -18,7 +18,7 @@ spec:
       targetPort: relay
       protocol: TCP
 ---
-# Admits workspace pods to the relay port (policies are additive with yggdrasil-bot-ingress).
+# Admits workspace pods to the bridge's port (policies are additive with yggdrasil-bot-ingress).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

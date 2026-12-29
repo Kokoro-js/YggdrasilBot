@@ -8,9 +8,10 @@ import re
 
 import httpx
 
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.adapters.common import cn_datetime
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.shapes import cn_datetime
+from yggdrasil.tools.web.adapters.common import API_HEADERS
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 _STORY_PATH = re.compile(r"/s/([a-z0-9]+)(?:/[^/]*)?/?")
 
@@ -19,7 +20,7 @@ async def story(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     m = _STORY_PATH.fullmatch(url.path)
     if m is None:
         return None
-    resp = await client.get(f"https://lobste.rs/s/{m[1]}.json", headers={"User-Agent": API_USER_AGENT})
+    resp = await client.get(f"https://lobste.rs/s/{m[1]}.json", headers=API_HEADERS)
     if resp.status_code == 404:
         raise ToolError("Lobsters 帖子不存在")
     if resp.status_code != 200:

@@ -10,10 +10,10 @@ from sqlalchemy import select
 from tests.memory.helpers import mv
 from tests.support.db import topic
 from tests.support.groups import fresh_group
-from yggdrasil.db.models import Topic, UserAlias, UserProfile, UserProfileFact
-from yggdrasil.db.session import get_session
-from yggdrasil.memory import topics
-from yggdrasil.memory.search import open_topics
+from yggdrasil.core.db.models import Topic, UserAlias, UserProfile, UserProfileFact
+from yggdrasil.core.db.session import get_session
+from yggdrasil.domain.memory import topics
+from yggdrasil.domain.memory.search import open_topics
 
 pytestmark = pytest.mark.db
 

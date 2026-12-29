@@ -8,11 +8,11 @@ import pytest
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
 from tests.support.run import quiet_ports
-from yggdrasil.db.models import Invocation
-from yggdrasil.db.session import get_session
-from yggdrasil.execution.record import fail_stale_running
-from yggdrasil.execution.runner import RunExecutor
-from yggdrasil.settings import Settings
+from yggdrasil.core.db.models import Invocation
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.settings import Settings
+from yggdrasil.runs.execution.record import fail_stale_running
+from yggdrasil.runs.execution.runner import RunExecutor
 
 GROUP, ALICE = fresh_group(), 20001
 

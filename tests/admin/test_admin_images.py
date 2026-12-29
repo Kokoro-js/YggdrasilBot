@@ -11,13 +11,13 @@ from tests.support.db import insert_message, unit_vector
 from tests.support.files import png
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil import media
-from yggdrasil.admin import images
-from yggdrasil.db.models import ChatImage, ChatImageBlob, ChatImageSighting, Sticker, StickerBlob
-from yggdrasil.db.session import get_session
-from yggdrasil.gallery import TASK, index
+from yggdrasil.app.admin import images
+from yggdrasil.core.db.models import ChatImage, ChatImageBlob, ChatImageSighting, Sticker, StickerBlob
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.runtime import Route
+from yggdrasil.domain import media
+from yggdrasil.domain.gallery import TASK, index
 from yggdrasil.qq.model import QQError
-from yggdrasil.runtime import Route
 
 pytestmark = pytest.mark.db
 

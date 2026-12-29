@@ -1,4 +1,4 @@
-from yggdrasil.memory.glossary import acceptable, clean, mine_candidates
+from yggdrasil.domain.memory.glossary import acceptable, clean, mine_candidates
 
 
 def _recent(texts: list[str]) -> list[tuple[int, str]]:

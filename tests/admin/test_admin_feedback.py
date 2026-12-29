@@ -9,8 +9,8 @@ import pytest
 
 from tests.admin.helpers import ADMIN
 from tests.support.groups import fresh_group
-from yggdrasil.db.models import Feedback, Invocation
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.models import Feedback, Invocation
+from yggdrasil.core.db.session import get_session
 
 pytestmark = pytest.mark.db
 

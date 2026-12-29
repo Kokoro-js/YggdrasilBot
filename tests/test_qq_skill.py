@@ -13,13 +13,13 @@ from tests.support.agent import run_ctx
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
 from tests.support.run import Script
-from yggdrasil.agent.deps import Deps, Handles
-from yggdrasil.agent.skills import qq as qq_skill
-from yggdrasil.agent.skills import skill_names, skills_for
-from yggdrasil.agent.skills.qq import upload_file
+from yggdrasil.core.schema import BotReply
+from yggdrasil.core.settings import Settings, ToolSettings
+from yggdrasil.runs.agent.deps import Deps, Handles
+from yggdrasil.runs.agent.skills import qq as qq_skill
+from yggdrasil.runs.agent.skills import skill_names, skills_for
+from yggdrasil.runs.agent.skills.qq import upload_file
 from yggdrasil.sandbox import Session
-from yggdrasil.schema import BotReply
-from yggdrasil.settings import Settings, ToolSettings
 
 GROUP, SELF, ALICE = fresh_group(), 10000, 20001
 QQ_TOOLS = {"member_info", "group_info", "get_avatar", "group_files", "upload_file", "nudge", "bot_status"}
@@ -67,7 +67,7 @@ async def test_the_model_sees_the_catalog_line_until_it_loads_the_skill_and_can_
     assert avatar is not None
     # A handle with a source: view_image and the reply fetch it through the SSRF guard.
     assert avatar.data == {"url": f"https://p.qlogo.cn/gh/{GROUP}/{GROUP}/640/", "source": "qq"}
-    assert deps.tool_counts["get_avatar"] == 1
+    assert deps.spend.calls["get_avatar"] == 1
 
 
 async def test_nudge_pokes_the_requester_once_per_run() -> None:

@@ -110,7 +110,7 @@ services:
   worker:
     <<: *app-common
     restart: unless-stopped
-    command: ["taskiq", "worker", "yggdrasil.worker.broker:broker", "yggdrasil.worker.tasks"]
+    command: ["taskiq", "worker", "yggdrasil.app.worker.broker:broker", "yggdrasil.app.worker.tasks"]
     depends_on:
       migration:
         condition: service_completed_successfully
@@ -120,7 +120,7 @@ services:
   scheduler:
     <<: *app-common
     restart: unless-stopped
-    command: ["taskiq", "scheduler", "yggdrasil.worker.broker:scheduler", "yggdrasil.worker.tasks"]
+    command: ["taskiq", "scheduler", "yggdrasil.app.worker.broker:scheduler", "yggdrasil.app.worker.tasks"]
     depends_on:
       migration:
         condition: service_completed_successfully

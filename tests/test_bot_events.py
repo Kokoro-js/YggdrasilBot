@@ -1,15 +1,16 @@
 from collections.abc import Callable
 
 import pytest
+from sqlalchemy import select
 
 from tests.support.groups import fresh_group
 from tests.support.qq import FakeQQ
-from yggdrasil import events
-from yggdrasil.db.models import BotEvent
-from yggdrasil.db.session import get_session
+from yggdrasil.core.db.models import BotEvent, ConfigAudit
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.runtime import GroupInfo, Snapshot
+from yggdrasil.domain import events
 from yggdrasil.qq import client as qq_client
 from yggdrasil.qq.model import Observed
-from yggdrasil.runtime import GroupInfo, Snapshot
 
 BOT, ENABLED, OTHER = 1000, 2000, 3000
 
@@ -68,4 +69,14 @@ async def test_a_request_is_answered_only_through_the_protocol_that_recorded_it(
         "onebot",
         group_id,
         {"flag": "abc", "comment": ""},
+    )
+    async with get_session() as s:  # whoever decided, console, chat or the bot itself
+        audits = await s.scalars(
+            select(ConfigAudit).where(ConfigAudit.entity == "event", ConfigAudit.entity_id == str(event_id))
+        )
+        [audit] = audits.all()
+    assert (audit.actor, audit.action, audit.detail) == (
+        "qq:1",
+        "approve",
+        {"kind": "request.group.invite", "status": "approved"},
     )

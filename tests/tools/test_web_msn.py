@@ -5,9 +5,9 @@ import pytest
 
 from tests.support.routes import Routes
 from tests.support.web import ask, read
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web import read_url
+from yggdrasil.core.errors import ToolError
 from yggdrasil.tools.web.adapters import msn
+from yggdrasil.tools.web.fetch import read_url
 from yggdrasil.tools.web.model import Unreadable
 
 MSN_ARTICLE = {

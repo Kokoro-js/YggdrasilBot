@@ -35,7 +35,7 @@ spec:
         - name: worker
           image: yggdrasil-bot
           imagePullPolicy: IfNotPresent
-          command: ["taskiq", "worker", "yggdrasil.worker.broker:broker", "yggdrasil.worker.tasks"]
+          command: ["taskiq", "worker", "yggdrasil.app.worker.broker:broker", "yggdrasil.app.worker.tasks"]
           envFrom:
             - configMapRef:
                 name: yggdrasil-config

@@ -4,9 +4,10 @@ import re
 
 import httpx
 
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.adapters.common import cn_datetime, main_response
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.shapes import as_dict, as_list, cn_datetime
+from yggdrasil.tools.web.adapters.common import API_HEADERS, json_body, main_response
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
 _CVE_API = "https://cveawg.mitre.org/api"
 _CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,19}\Z", re.IGNORECASE)
@@ -34,17 +35,16 @@ async def record(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     if url.path.rstrip("/").lower() != "/cverecord" or not _CVE_ID_RE.match(cve_id):
         return None
     cve_id = cve_id.upper()
-    headers = {"User-Agent": API_USER_AGENT}
-    resp = await main_response(client.get(f"{_CVE_API}/cve/{cve_id}", headers=headers), "cve api")
+    resp = await main_response(client.get(f"{_CVE_API}/cve/{cve_id}", headers=API_HEADERS), "cve api")
     if resp is not None and resp.status_code == 404:
         # Reserved ids have no record; the id endpoint, which the site asks next, knows them.
-        resp = await main_response(client.get(f"{_CVE_API}/cve-id/{cve_id}", headers=headers), "cve id api")
+        resp = await main_response(client.get(f"{_CVE_API}/cve-id/{cve_id}", headers=API_HEADERS), "cve id api")
         if resp is not None and resp.status_code == 404:
             raise ToolError(f"{cve_id} 不存在：CVE 没有分配过这个编号")
-        info = _json(resp)
+        info = json_body(resp)
         text = format_cve_id(cve_id, info) if isinstance(info, dict) and info.get("state") else None
     else:
-        data = _json(resp)
+        data = json_body(resp)
         text = format_cve(data) if isinstance(data, dict) and isinstance(data.get("cveMetadata"), dict) else None
     if text is None:
         return None
@@ -65,9 +65,9 @@ def format_cve_id(cve_id: str, info: dict) -> str:
 def format_cve(data: dict) -> str:
     """Scores, weakness types, description, affected products, CISA's notes, fixes, then references."""
     meta = data["cveMetadata"]
-    containers = raw if isinstance(raw := data.get("containers"), dict) else {}
-    cna = raw if isinstance(raw := containers.get("cna"), dict) else {}
-    adps = [a for a in _list(containers.get("adp")) if isinstance(a, dict)]
+    containers = as_dict(data.get("containers"))
+    cna = as_dict(containers.get("cna"))
+    adps = [a for a in as_list(containers.get("adp")) if isinstance(a, dict)]
     cve_id = str(meta.get("cveId") or "CVE")
     state = str(meta.get("state") or "")
     lines = [f"{cve_id}：{cna['title']}" if cna.get("title") else cve_id]
@@ -75,13 +75,13 @@ def format_cve(data: dict) -> str:
     if assigner := meta.get("assignerShortName"):
         facts.append(f"分配者 {assigner}")
     for label, key in (("发布于", "datePublished"), ("更新于", "dateUpdated"), ("拒绝于", "dateRejected")):
-        if when := _when(meta.get(key)):
-            facts.append(f"{label} {when}")
+        if stamp := meta.get(key):
+            facts.append(f"{label} {cn_datetime(stamp)}")
     lines.append(" · ".join(facts))
     if state == "REJECTED":
         reasons = _english(cna.get("rejectedReasons"))
         lines += ["", "这个编号已被拒绝，不代表任何漏洞。", *(f"拒绝原因：{r}" for r in reasons)]
-        if replaced := [str(r) for r in _list(cna.get("replacedBy")) if r]:
+        if replaced := [str(r) for r in as_list(cna.get("replacedBy")) if r]:
             lines.append("由以下编号取代：" + "、".join(replaced))
         return "\n".join(lines)
 
@@ -110,7 +110,7 @@ def format_cve(data: dict) -> str:
 def _scores(container: dict, source: str) -> list[str]:
     """CVSS scores and other severity ratings of one container, each saying who gave it."""
     lines = []
-    for metric in _list(container.get("metrics")):
+    for metric in as_list(container.get("metrics")):
         if not isinstance(metric, dict):
             continue
         for key, version in _CVSS_KEYS:
@@ -131,8 +131,8 @@ def _scores(container: dict, source: str) -> list[str]:
 
 def _cwes(cna: dict) -> list[str]:
     found: list[str] = []
-    for problem in _list(cna.get("problemTypes")):
-        for entry in _list(problem.get("descriptions")) if isinstance(problem, dict) else []:
+    for problem in as_list(cna.get("problemTypes")):
+        for entry in as_list(as_dict(problem).get("descriptions")):
             if not isinstance(entry, dict):
                 continue
             cwe = str(entry.get("cweId") or "").strip()
@@ -148,12 +148,12 @@ def _cwes(cna: dict) -> list[str]:
 def _cisa_notes(adp: dict) -> list[str]:
     """CISA's SSVC decision and its Known Exploited Vulnerabilities entry, from its ADP container."""
     lines = []
-    for metric in _list(adp.get("metrics")):
+    for metric in as_list(adp.get("metrics")):
         kind, content = _other(metric)
         if kind == "ssvc":
             points = []
-            for option in _list(content.get("options")):
-                for name, value in option.items() if isinstance(option, dict) else ():
+            for option in as_list(content.get("options")):
+                for name, value in as_dict(option).items():
                     shown = _SSVC_VALUES.get(str(value).lower(), str(value))
                     points.append(f"{_SSVC_NAMES.get(name, name)} {shown}")
             if points:
@@ -170,19 +170,18 @@ def _cisa_notes(adp: dict) -> list[str]:
 
 def _other(metric: object) -> tuple[str, dict]:
     """The type and content of a metric that is not a CVSS score (``{"other": {"type": …, "content": {…}}}``)."""
-    other = metric.get("other") if isinstance(metric, dict) else None
-    if not isinstance(other, dict) or not isinstance(content := other.get("content"), dict):
-        return "", {}
-    return str(other.get("type") or ""), content
+    other = as_dict(as_dict(metric).get("other"))
+    content = other.get("content")
+    return (str(other.get("type") or ""), content) if isinstance(content, dict) else ("", {})
 
 
 def _affected(entries: object) -> list[str]:
     """Each product with its version ranges and their status, capped at about :data:`_MAX_AFFECTED_LINES` lines."""
-    products = [e for e in _list(entries) if isinstance(e, dict)]
+    products = [e for e in as_list(entries) if isinstance(e, dict)]
     lines: list[str] = []
     total = shown = listed = 0
     for product in products:
-        versions = [v for v in _list(product.get("versions")) if isinstance(v, dict)]
+        versions = [v for v in as_list(product.get("versions")) if isinstance(v, dict)]
         total += len(versions)
         if len(lines) >= _MAX_AFFECTED_LINES:
             continue
@@ -238,7 +237,7 @@ def _version_range(version: dict) -> str:
         line += "（git 提交）"
     changes = [
         f"自 {c['at']} 起{_VERSION_STATUSES.get(str(c.get('status')), str(c.get('status')))}"
-        for c in _list(version.get("changes"))
+        for c in as_list(version.get("changes"))
         if isinstance(c, dict) and c.get("at")
     ]
     return f"{line}（{'；'.join(changes)}）" if changes else line
@@ -247,11 +246,11 @@ def _version_range(version: dict) -> str:
 def _references(containers: list[dict]) -> list[str]:
     seen: dict[str, list[str]] = {}
     for container in containers:
-        for ref in _list(container.get("references")):
+        for ref in as_list(container.get("references")):
             if not isinstance(ref, dict) or not isinstance(ref.get("url"), str) or not ref["url"]:
                 continue
             tags = seen.setdefault(ref["url"], [])
-            for tag in _list(ref.get("tags")):
+            for tag in as_list(ref.get("tags")):
                 if isinstance(tag, str) and not tag.startswith("x_") and tag not in tags:
                     tags.append(tag)
     if not seen:
@@ -266,34 +265,11 @@ def _references(containers: list[dict]) -> list[str]:
 
 def _english(entries: object) -> list[str]:
     """The English texts of a list of ``{lang, value}`` (all of them if none is English), blank runs squeezed."""
-    texts = [e for e in _list(entries) if isinstance(e, dict) and isinstance(e.get("value"), str)]
+    texts = [e for e in as_list(entries) if isinstance(e, dict) and isinstance(e.get("value"), str)]
     english = [e for e in texts if str(e.get("lang") or "").lower().startswith("en")] or texts
     cleaned = ("\n".join(line.rstrip() for line in e["value"].splitlines()) for e in english)
     return [text for raw in cleaned if (text := re.sub(r"\n{3,}", "\n\n", raw).strip())]
 
 
-def _list(value: object) -> list:
-    return value if isinstance(value, list) else []
-
-
 def _provider(container: dict) -> str:
-    meta = container.get("providerMetadata")
-    return str(meta.get("shortName") or "") if isinstance(meta, dict) else ""
-
-
-def _when(stamp: object) -> str | None:
-    if not isinstance(stamp, str) or not stamp:
-        return None
-    try:
-        return cn_datetime(stamp)
-    except (ValueError, OverflowError):
-        return None
-
-
-def _json(resp: httpx.Response | None) -> object:
-    if resp is None or resp.status_code != 200:
-        return None
-    try:
-        return resp.json()
-    except (ValueError, RecursionError):  # not JSON, or nested too deep to decode
-        return None
+    return str(as_dict(container.get("providerMetadata")).get("shortName") or "")

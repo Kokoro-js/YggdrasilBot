@@ -5,28 +5,25 @@ import re
 
 import httpx
 
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.shapes import as_count, as_dict, as_list, cn_count, cn_datetime, fmt_size
 from yggdrasil.tools.web.adapters.common import (
-    cn_count,
-    cn_datetime,
-    fmt_size,
+    API_HEADERS,
     fragment_text,
+    json_body,
     main_response,
     optional_get,
     optional_json,
 )
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
+# Refuses requests without a User-Agent that identifies the client.
 _API = "https://crates.io/api/v1/crates"
-# crates.io refuses requests without a User-Agent that identifies the client.
-_HEADERS = {"User-Agent": API_USER_AGENT}
 _NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 # A version segment, as opposed to the page tabs (``versions``, ``dependencies``, ``reverse_dependencies``); only
 # matched against segments of up to _MAX_VERSION_CHARS.
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?")
 _MAX_VERSION_CHARS = 100
-# Counts and sizes above this are not real: they would only overflow the formatting.
-_MAX_COUNT = 10**15
 # A README larger than this is not worth converting.
 _MAX_README_BYTES = 1024 * 1024
 # ``downloads`` adds the recent (90-day) download count; ``default_version`` adds that one version, not all of them.
@@ -44,14 +41,13 @@ async def crate(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     version = segments[2] if len(segments) > 2 and _is_version(segments[2]) else None
     if version is None:
         params = {"include": f"default_version,{_CRATE_INCLUDE}"}
-        resp = await main_response(client.get(f"{_API}/{name}", params=params, headers=_HEADERS), "crates.io")
+        resp = await main_response(client.get(f"{_API}/{name}", params=params, headers=API_HEADERS), "crates.io")
         data = _crate_data(resp, name)
         if data is None:
             return None
         num = raw if isinstance(raw := data["crate"].get("default_version"), str) and _is_version(raw) else ""
-        listed = raw if isinstance(raw := data.get("versions"), list) else []
-        found = [v for v in listed if isinstance(v, dict) and v.get("num") == num]
-        version_doc = found[0] if found else {}
+        listed = as_list(data.get("versions"))
+        version_doc = next((v for v in listed if isinstance(v, dict) and v.get("num") == num), {})
         deps, readme = (
             await asyncio.gather(_dependencies(client, name, num), _readme(client, name, num)) if num else (None, "")
         )
@@ -59,9 +55,9 @@ async def crate(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         num = version
         resp, version_resp, deps, readme = await asyncio.gather(
             main_response(
-                client.get(f"{_API}/{name}", params={"include": _CRATE_INCLUDE}, headers=_HEADERS), "crates.io"
+                client.get(f"{_API}/{name}", params={"include": _CRATE_INCLUDE}, headers=API_HEADERS), "crates.io"
             ),
-            main_response(client.get(f"{_API}/{name}/{version}", headers=_HEADERS), "crates.io version"),
+            main_response(client.get(f"{_API}/{name}/{version}", headers=API_HEADERS), "crates.io version"),
             _dependencies(client, name, version),
             _readme(client, name, version),
         )
@@ -69,7 +65,7 @@ async def crate(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
             return None
         if version_resp is not None and version_resp.status_code == 404:
             raise ToolError(f"crates.io 上的 {name} 没有 {version} 这个版本")
-        found = raw.get("version") if isinstance(raw := _json(version_resp), dict) else None
+        found = as_dict(json_body(version_resp)).get("version")
         version_doc = found if isinstance(found, dict) else {"num": version}  # facts of the crate alone
     page = f"https://crates.io/crates/{name}" + (f"/{version}" if version else "")
     title = f"{name} {num} · crates.io" if num else f"{name} · crates.io"
@@ -80,38 +76,25 @@ def _is_version(segment: str) -> bool:
     return len(segment) <= _MAX_VERSION_CHARS and _VERSION_RE.fullmatch(segment) is not None
 
 
-def _count(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < _MAX_COUNT else None
-
-
 def _crate_data(resp: httpx.Response | None, name: str) -> dict | None:
     """The crate API answer; ``None`` when it is unavailable, :class:`ToolError` when the crate does not exist."""
     if resp is not None and resp.status_code == 404:
         raise ToolError(f"crates.io 上没有 {name} 这个 crate")
-    data = _json(resp)
+    data = json_body(resp)
     return data if isinstance(data, dict) and isinstance(data.get("crate"), dict) else None
-
-
-def _json(resp: httpx.Response | None) -> object:
-    if resp is None or resp.status_code != 200:
-        return None
-    try:
-        return resp.json()
-    except (ValueError, RecursionError):
-        return None
 
 
 async def _dependencies(client: httpx.AsyncClient, name: str, version: str) -> list[dict] | None:
     data = await optional_json(
-        client.get(f"{_API}/{name}/{version}/dependencies", headers=_HEADERS), "crates.io dependencies"
+        client.get(f"{_API}/{name}/{version}/dependencies", headers=API_HEADERS), "crates.io dependencies"
     )
-    deps = data.get("dependencies") if isinstance(data, dict) else None
+    deps = as_dict(data).get("dependencies")
     return [d for d in deps if isinstance(d, dict)] if isinstance(deps, list) else None
 
 
 async def _readme(client: httpx.AsyncClient, name: str, version: str) -> str:
     # Redirects to the README rendered as an HTML fragment on static.crates.io.
-    resp = await optional_get(client.get(f"{_API}/{name}/{version}/readme", headers=_HEADERS), "crates.io readme")
+    resp = await optional_get(client.get(f"{_API}/{name}/{version}/readme", headers=API_HEADERS), "crates.io readme")
     if resp is None or "html" not in resp.headers.get("content-type", "html") or len(resp.content) > _MAX_README_BYTES:
         return ""
     return await asyncio.to_thread(fragment_text, resp.text)
@@ -131,9 +114,9 @@ def format_crate(data: dict, version: dict, deps: list[dict] | None, readme: str
     facts = []
     if license_ := version.get("license"):
         facts.append(f"许可证 {license_}")
-    if (total := _count(info.get("downloads"))) is not None:
+    if (total := as_count(info.get("downloads"))) is not None:
         facts.append(f"总下载 {cn_count(total)}")
-    if (recent := _count(info.get("recent_downloads"))) is not None:
+    if (recent := as_count(info.get("recent_downloads"))) is not None:
         facts.append(f"近 90 天下载 {cn_count(recent)}")
     if version.get("created_at"):
         facts.append(f"发布于 {cn_datetime(version['created_at'])}")
@@ -141,7 +124,7 @@ def format_crate(data: dict, version: dict, deps: list[dict] | None, readme: str
         facts.append(f"最低 Rust {rust}")
     if edition := version.get("edition"):
         facts.append(f"Edition {edition}")
-    if (size := _count(version.get("crate_size"))) is not None:
+    if (size := as_count(version.get("crate_size"))) is not None:
         facts.append(f"包大小 {fmt_size(size)}")
     if facts:
         lines.append(" · ".join(facts))
@@ -152,7 +135,7 @@ def format_crate(data: dict, version: dict, deps: list[dict] | None, readme: str
         versions.append(f"当前默认版本 {default}")
     if info.get("updated_at"):
         versions.append(f"最近更新 {cn_datetime(info['updated_at'])}")
-    publisher = raw if isinstance(raw := version.get("published_by"), dict) else {}
+    publisher = as_dict(version.get("published_by"))
     if publisher.get("login"):
         versions.append(f"此版本发布者 {publisher['login']}")
     if versions:
@@ -160,18 +143,12 @@ def format_crate(data: dict, version: dict, deps: list[dict] | None, readme: str
     for label, key in (("仓库", "repository"), ("文档", "documentation"), ("主页", "homepage")):
         if link := version.get(key) or info.get(key):
             lines.append(f"{label}：{link}")
-    keywords = [str(k) for k in raw if k] if isinstance(raw := info.get("keywords"), list) else []
-    if keywords:
+    if keywords := [str(k) for k in as_list(info.get("keywords")) if k]:
         lines.append("关键词：" + "、".join(keywords))
-    known = raw if isinstance(raw := data.get("categories"), list) else []
-    named = {str(c.get("id")): str(c.get("category")) for c in known if isinstance(c, dict)}
-    categories = (
-        [named.get(str(c), str(c)) for c in raw if c] if isinstance(raw := info.get("categories"), list) else []
-    )
-    if categories:
+    named = {str(c.get("id")): str(c.get("category")) for c in as_list(data.get("categories")) if isinstance(c, dict)}
+    if categories := [named.get(str(c), str(c)) for c in as_list(info.get("categories")) if c]:
         lines.append("分类：" + "、".join(categories))
-    features = list(raw) if isinstance(raw := version.get("features"), dict) else []
-    if features:
+    if features := list(as_dict(version.get("features"))):
         more = f"，只列出前 {_MAX_FEATURES} 个" if len(features) > _MAX_FEATURES else ""
         lines.append(f"特性（{len(features)} 个{more}）：" + "、".join(features[:_MAX_FEATURES]))
     if deps is not None:

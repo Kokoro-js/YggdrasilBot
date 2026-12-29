@@ -925,7 +925,7 @@ export function Transcript({ transcript: t, startedAt }: { transcript: Transcrip
         {!t.available && !t.live && (
           <Alert>
             <InfoIcon />
-            <AlertTitle>这次运行早于完整记录功能，只能显示请求和结果</AlertTitle>
+            <AlertTitle>没有对话记录，只有请求和结果</AlertTitle>
           </Alert>
         )}
         {t.content === "metadata" && (

@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from yggdrasil.runtime import TriggerRule
+from yggdrasil.core.runtime import TriggerRule
 
 
 def rule(id: int, handler: str, match_type: str, patterns: tuple[str, ...] = (), **kw: Any) -> TriggerRule:

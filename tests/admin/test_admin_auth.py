@@ -5,8 +5,8 @@ import pytest
 from fastapi import FastAPI
 
 from tests.admin.helpers import ADMIN
-from yggdrasil.admin import mount
-from yggdrasil.config import APP_CONFIG
+from yggdrasil.app.admin import mount
+from yggdrasil.core.config import APP_CONFIG
 
 HEADER = APP_CONFIG.auth_email_header
 

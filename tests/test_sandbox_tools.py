@@ -12,19 +12,19 @@ from tests.sandbox.helpers import ENDPOINT, MemorySandboxd
 from tests.support.agent import run_ctx
 from tests.support.files import colors, png
 from tests.support.run import Script
-from yggdrasil.agent.deps import Deps
-from yggdrasil.agent.tools import sandbox as sandbox_tools
-from yggdrasil.agent.tools import suite_enabled, tool_names, tools_for
-from yggdrasil.agent.tools.base import ToolFailures
-from yggdrasil.agent.tools.images import reply_images
-from yggdrasil.agent.tools.sandbox import format_py, format_sh, open_workspace, py, sandbox_put, sh
-from yggdrasil.media import safe_name
-from yggdrasil.moderation.image import parse_answer
+from yggdrasil.core.schema import BotReply, Section
+from yggdrasil.core.settings import Settings, ToolSettings
+from yggdrasil.domain.media import safe_name
+from yggdrasil.domain.moderation.image import parse_answer
+from yggdrasil.runs.agent.deps import Deps
+from yggdrasil.runs.agent.tools import sandbox as sandbox_tools
+from yggdrasil.runs.agent.tools import suite_enabled, tool_names, tools_for
+from yggdrasil.runs.agent.tools.base import ToolFailures
+from yggdrasil.runs.agent.tools.images import reply_images
+from yggdrasil.runs.agent.tools.sandbox import format_py, format_sh, open_workspace, py, sandbox_put, sh
 from yggdrasil.sandbox import SandboxError, SandboxToolError
 from yggdrasil.sandbox.backend import Attachment, ExecResult, SandboxdWorkspace, StaticResolver
-from yggdrasil.sandbox.state import Link
-from yggdrasil.schema import BotReply, Section
-from yggdrasil.settings import Settings, ToolSettings
+from yggdrasil.sandbox.state import LinkRecord
 
 
 def _settings(**moderation: Any) -> Settings:
@@ -165,6 +165,8 @@ def test_py_result_explains_kernel_loss():
 
 
 class FakeBackend:
+    ygg = SandboxdWorkspace.ygg
+
     def __init__(self, result: dict[str, Any]) -> None:
         self.result = result
         self.files: dict[str, bytes] = {}
@@ -172,8 +174,7 @@ class FakeBackend:
         self.audits: list[str] = []
         self.notice: str | None = "[工作区] 这是新建的空工作区。"
 
-    async def admit(self, timeout: float | None) -> tuple[float | None, str | None]:  # noqa: ASYNC109
-        assert timeout is not None
+    async def admit(self, timeout: float) -> tuple[float, str | None]:  # noqa: ASYNC109
         return min(timeout, 100.0), "[工作区] 截到 100 秒" if timeout > 100 else None
 
     def take_notice(self) -> str | None:
@@ -215,12 +216,18 @@ class FakeSession:
         await self.backend.write_bytes(path, data)
         return path
 
-    async def publish(self, port: int) -> Link:
+    async def publish(self, port: int) -> LinkRecord:
         if port == 9999:
             raise SandboxError("端口 9999 上没有程序在监听。")
         self.published.append(port)
-        return Link(
-            port=port, url="https://sbx-abc.example.com", command="python3 -m http.server", created_at=0.0, pid=9
+        return LinkRecord(
+            id="abc",
+            port=port,
+            url="https://sbx-abc.example.com",
+            command="python3 -m http.server",
+            created_at=0.0,
+            pgid=9,
+            pid=9,
         )
 
     async def unpublish(self, port: int) -> bool:
@@ -248,7 +255,7 @@ async def test_sh_writes_the_script_and_runs_the_helper():
     assert session.backend.calls == [["/opt/ygg/ygg", "sh", "run", step, "--timeout", "100"]]
     assert session.backend.audits[0].startswith(f"sh {step}: echo ok")
     assert text == "[工作区] 这是新建的空工作区。\n[工作区] 截到 100 秒\n[退出码 0，用时 0.2 秒]\nok"
-    assert ctx.deps.tool_counts["sh"] == 1
+    assert ctx.deps.spend.calls["sh"] == 1
 
 
 async def test_sandbox_put_keeps_names_and_never_overwrites(monkeypatch: pytest.MonkeyPatch):
@@ -284,6 +291,15 @@ async def test_helper_failure_is_a_tool_error_text():
     text = str(await sh(_ctx(session), "true"))
     assert text.startswith("[工具错误]")
     assert "no such file" in text
+
+
+async def test_a_failed_kernel_restart_is_told_and_the_cell_does_not_run():
+    session = FakeSession(_py_result())
+    session.backend.exec = _broken  # pyright: ignore[reportAttributeAccessIssue]
+    text = str(await py(_ctx(session), "1 + 1", restart=True))
+    assert text.startswith("[工具错误]")
+    assert "py restart" in text
+    assert session.backend.files == {}
 
 
 async def _broken(argv: list[str], **_: Any) -> ExecResult:
@@ -327,7 +343,6 @@ async def test_py_applies_effects_keeps_the_kernel_and_returns_images(monkeypatc
     assert "show 失败：读取失败" in text
     assert "show 失败：这个文件不是能发的图片" in text
     assert "另有 2 张图没有返回" in text
-    assert ctx.deps.images == []  # shown, not attached: the reply sends it only by naming img#1
     reply = BotReply(mode="forward", sections=[Section(content="效果如图", images=["img#1"])])
     assert colors(await reply_images(ctx.deps, reply)) == {"img#1": ("blue", "蓝图")}
     content = list(cast(Any, result.content))
@@ -380,7 +395,7 @@ async def test_ws_file_tools_read_and_edit_next_to_the_bots_own_read_file(monkey
     assert "1\tone" in script.returned(1)[0]
     assert script.returned(2)[0].startswith("Edited a.txt")
     assert pods.files["ws"]["/workspace/a.txt"] == b"one\n2\n"
-    assert deps.tool_counts == {"ws_read_file": 1, "ws_edit_file": 1}
+    assert deps.spend.calls == {"ws_read_file": 1, "ws_edit_file": 1}
 
 
 async def test_a_tool_that_raises_fails_its_call_and_the_run_goes_on():
@@ -388,7 +403,7 @@ async def test_a_tool_that_raises_fails_its_call_and_the_run_goes_on():
     # a failed call only once it knows the working directory; this one came while it asked for it, and ended the run
     # with the message that told the model what to do next.
     class Unchosen(StaticResolver):
-        async def acquire(self, ref: Any, on_ref: Any) -> Attachment:
+        async def acquire(self, ref: Any) -> Attachment:
             raise SandboxToolError("还没有选工作区，先用 open_workspace")
 
     async def lookup(_ctx: RunContext[Deps], word: str) -> str:  # a tool written without ``chat_tool``

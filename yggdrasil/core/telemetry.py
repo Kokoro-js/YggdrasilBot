@@ -31,7 +31,7 @@ from opentelemetry.util.types import Attributes
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from yggdrasil import __version__
-from yggdrasil.config import TELEMETRY_CONFIG
+from yggdrasil.core.config import TELEMETRY_CONFIG
 
 TRACER = trace.get_tracer("yggdrasil")
 
@@ -133,6 +133,3 @@ def shutdown_telemetry() -> None:
 def current_trace_id() -> str | None:
     ctx = trace.get_current_span().get_span_context()
     return trace.format_trace_id(ctx.trace_id) if ctx.is_valid else None
-
-
-__all__ = ["TRACER", "current_trace_id", "instrument_engine", "setup_telemetry", "shutdown_telemetry"]

@@ -5,12 +5,19 @@ import { Empty, PageHeader, QueryState } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { statusLabel } from "@/pages/invocations";
 
 export function OverviewPage() {
   const stats = useQuery({ ...getStatsOptions(), refetchInterval: 30_000 });
   const s = stats.data;
   const totalMessages = s?.messages_24h.reduce((a, g) => a + g.count, 0) ?? 0;
   const totalInvocations = s?.invocations_24h.reduce((a, g) => a + g.count, 0) ?? 0;
+  // By name: ok and reply are both 已回复.
+  const outcomes = new Map<string, number>();
+  for (const x of s?.invocations_24h ?? []) {
+    const label = statusLabel(x.status);
+    outcomes.set(label, (outcomes.get(label) ?? 0) + x.count);
+  }
   return (
     <div>
       <PageHeader title="概览" description="最近 24 小时" />
@@ -45,10 +52,10 @@ export function OverviewPage() {
             <CardContent className="text-sm">
               {s.invocations_24h.length === 0 && <Empty>没有调用</Empty>}
               <dl className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1">
-                {s.invocations_24h.map((x) => (
-                  <div key={x.status} className="contents">
-                    <dt className="font-mono">{x.status}</dt>
-                    <dd className="font-mono tabular-nums">{x.count}</dd>
+                {[...outcomes].map(([label, count]) => (
+                  <div key={label} className="contents">
+                    <dt>{label}</dt>
+                    <dd className="font-mono tabular-nums">{count}</dd>
                   </div>
                 ))}
               </dl>

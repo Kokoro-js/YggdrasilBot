@@ -3,11 +3,9 @@ from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import UsageLimits
 
-from tests.support.run import Script, answer
-from yggdrasil.agent.budget import SPENT, ToolBudget
-from yggdrasil.pipeline.reply import budget_for, usage_limits_for
-from yggdrasil.schema import BotReply
-from yggdrasil.settings import Settings
+from tests.support.run import Script, answer, resolved_model
+from yggdrasil.core.schema import BotReply
+from yggdrasil.runs.agent.budget import SPENT, ToolBudget, budget_for
 
 
 def _reads(n: int) -> list[ToolCallPart]:
@@ -55,10 +53,10 @@ async def test_each_run_gets_a_fresh_count() -> None:
         assert await _run(budget, Script(_reads(2), _reads(2), answer())) == 3
 
 
-def test_the_limits_of_a_route_stand_in_for_the_settings() -> None:
-    cfg, limits = Settings(), {"request_limit": 25, "tool_calls_limit": 30, "total_tokens_limit": 90000}
-    own, budget = (budget_for(cfg, has_sandbox=False, route_limits=route) for route in ({}, limits))
-    assert (own.requests, own.tool_calls) == (cfg.tools.request_limit, cfg.tools.tool_calls_limit)
-    assert (budget.requests, budget.tool_calls) == (25, 30)
-    assert usage_limits_for(own, {}).total_tokens_limit is None
-    assert usage_limits_for(budget, limits) == UsageLimits(request_limit=25, total_tokens_limit=90000)
+def test_the_limits_of_a_route_stand_in_for_the_defaults() -> None:
+    limits = {"request_limit": 25, "tool_calls_limit": 0, "total_tokens_limit": 90000}
+    bare, limited = (resolved_model(Script(), limits=route) for route in ({}, limits))
+    assert budget_for(bare, requests=12, tool_calls=16) == ToolBudget(requests=12, tool_calls=16)
+    assert budget_for(limited, requests=12, tool_calls=16) == ToolBudget(requests=25, tool_calls=0)
+    assert bare.usage_limits(12) == UsageLimits(request_limit=12)
+    assert limited.usage_limits(12) == UsageLimits(request_limit=25, total_tokens_limit=90000)

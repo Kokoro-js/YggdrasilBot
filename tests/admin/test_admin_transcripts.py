@@ -16,13 +16,13 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from tests.support.groups import fresh_group
 from yggdrasil import __version__
-from yggdrasil.agent.repair import ReplyRepair
-from yggdrasil.db.models import Invocation, Message, ModerationResult, UserAlias
-from yggdrasil.db.session import get_session
-from yggdrasil.schema import BotReply
-from yggdrasil.transcript import store
-from yggdrasil.transcript.capture import TranscriptRecorder
-from yggdrasil.transcript.notes import TraceNotes, blob_id
+from yggdrasil.core.db.models import Invocation, Message, ModerationResult, UserAlias
+from yggdrasil.core.db.session import get_session
+from yggdrasil.core.schema import BotReply
+from yggdrasil.domain.transcript import store
+from yggdrasil.domain.transcript.capture import TranscriptRecorder
+from yggdrasil.domain.transcript.notes import TraceNotes, blob_id
+from yggdrasil.runs.agent.repair import ReplyRepair
 
 pytestmark = pytest.mark.db
 

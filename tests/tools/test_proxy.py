@@ -5,10 +5,10 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from yggdrasil.config import APP_CONFIG
-from yggdrasil.settings import Settings
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.errors import ToolError
+from yggdrasil.core.settings import Settings
 from yggdrasil.tools import net, ssrf
-from yggdrasil.tools.errors import ToolError
 
 
 def test_settings_validates_web_proxy_scheme() -> None:

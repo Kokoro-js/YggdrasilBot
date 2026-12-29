@@ -10,7 +10,8 @@ from weakref import WeakKeyDictionary
 
 import httpx
 
-from yggdrasil.config import APP_CONFIG
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.runtime import snapshot
 
 _HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
 _SHARED_LIMITS = httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=30.0)
@@ -48,8 +49,6 @@ def web_proxy(override: str | None = None) -> str | None:
     """Configured proxy URL for web/search/X tools: explicit override > dashboard setting > YGG_WEB_PROXY."""
     if override is not None:
         return override.strip() or None
-    from yggdrasil.runtime import snapshot
-
     configured = snapshot().settings().tools.web_proxy.strip()
     if configured:
         return configured

@@ -2,8 +2,8 @@ from dataclasses import replace
 from datetime import date
 
 from tests.memory.helpers import mv
-from yggdrasil.db.models import Topic
-from yggdrasil.memory.curation import (
+from yggdrasil.core.db.models import Topic
+from yggdrasil.domain.memory.curation import (
     FactMerge,
     FactScore,
     TopicScore,
@@ -11,10 +11,17 @@ from yggdrasil.memory.curation import (
     valid_merges,
     valid_topic_scores,
 )
-from yggdrasil.memory.digest import DigestDraft, DigestEvent, render_digest
-from yggdrasil.memory.glossary import TermDecision, valid_decisions
-from yggdrasil.memory.profiles import NewFact, ProfileUpdate, validate_update
-from yggdrasil.memory.topics import ContinueTopic, NewTopic, clean_summary, clean_title, participants_of, validate_ops
+from yggdrasil.domain.memory.digest import DigestDraft, DigestEvent, render_digest
+from yggdrasil.domain.memory.glossary import TermDecision, valid_decisions
+from yggdrasil.domain.memory.profiles import NewFact, ProfileUpdate, validate_update
+from yggdrasil.domain.memory.topics import (
+    ContinueTopic,
+    NewTopic,
+    clean_summary,
+    clean_title,
+    participants_of,
+    validate_ops,
+)
 
 
 def test_topic_ops_drop_ids_outside_window_and_duplicates() -> None:

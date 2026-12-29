@@ -1,11 +1,8 @@
 """``SandboxdWorkspace``: a pydantic-ai workspace backend over one sandboxd (gRPC exec + REST files).
 
-Commands run through ``ProcessService.Start`` (streamed, so a timeout still returns the partial output),
-wrapped as ``sh -c 'exec "$@" </dev/null'`` so stdin is at EOF and a missing / non-executable program
-exits 127 / 126 like a shell instead of failing the RPC. File contents move over REST; path checks and
-metadata (stat, listing, mkdir, remove, realpath) run as small POSIX shell scripts through ``Execute``,
-so they follow the command user's permissions and POSIX symlink semantics exactly (the REST listing
-drops broken and looping links, and its atomic-rename PUT ignores file permissions).
+Commands run through ``ProcessService.Execute``. File contents move over REST; path checks and metadata (stat,
+realpath) run as small POSIX shell scripts through ``Execute``, so they follow the command user's permissions and
+POSIX symlink semantics exactly (sandboxd's atomic-rename PUT ignores file permissions).
 
 The backend never talks to Kubernetes: a ``WorkspaceResolver`` (the manager's session, or a fixed one in
 tests) finds or creates the sandbox on first use and tells whether it is gone after a connection failure.
@@ -14,63 +11,54 @@ tests) finds or creates the sandbox on first use and tells whether it is gone af
 from __future__ import annotations
 
 import asyncio
+import json
 import posixpath
-import shlex
 import time
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import Any, NamedTuple, Protocol
 
 import anyio
 import grpc
 import httpx
 from pydantic_ai.workspaces import (
-    CommandResult,
     FileEntry,
-    WorkspaceCommand,
     WorkspaceError,
     WorkspaceOutputLimitError,
     WorkspaceRef,
     WorkspaceTimeoutError,
     WorkspaceUnavailableError,
 )
-from pydantic_ai.workspaces.protocol import validate_timeout
 
 from yggdrasil.core.log import LOGGER
-from yggdrasil.sandbox._proto import process_pb2, process_pb2_grpc
-from yggdrasil.sandbox.errors import SandboxToolError
-
-if TYPE_CHECKING:
-    from yggdrasil.settings import ToolSettings
+from yggdrasil.core.settings import ToolSettings
+from yggdrasil.sandbox._proto import process_pb2
+from yggdrasil.sandbox.errors import SandboxError, SandboxToolError
 
 PROVIDER = "sandboxd"
 DEFAULT_ROOT = "/workspace"
 REST_PORT = 8080
 GRPC_PORT = 9090
+YGG = "/opt/ygg/ygg"
+"""The in-sandbox helper (``sandbox/lib/ygg``)."""
 
 GRPC_MAX_MESSAGE = 64 * 1024 * 1024
 """Raised from gRPC's 4 MiB default: ``Execute`` returns a whole file read (``cat``) in one message."""
-MAX_COMMAND_OUTPUT = 32 * 1024 * 1024
-"""Combined stdout+stderr a command may produce before it is stopped with ``WorkspaceOutputLimitError``."""
 READ_MAX_BYTES = 32 * 1024 * 1024
 """The largest file ``read_bytes`` takes: it lands whole in this process, which serves every group, and a reader that
 wants a slice still gets the whole file first (pydantic-ai's file tools). The owner's number, 2026-12-11."""
 _INLINE_READ_BYTES = 4 * 1024 * 1024
 """Files up to this size are read with ``cat`` in the probe command itself; larger ones stream over REST."""
 _INTERNAL_TIMEOUT = 60.0
-"""Deadline of the backend's own helper commands (path checks, listings)."""
+"""Deadline of the backend's own helper commands (path checks)."""
 _RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0)
 """Back-off between attempts while sandboxd is unreachable (e.g. its container is restarting)."""
-
-_STDIN_EOF_WRAPPER = ("/bin/sh", "-c", 'exec "$@" </dev/null', "sh")
-_SHELL = ("/bin/bash", "--norc", "--noprofile", "-c")
 
 # Exit codes of the helper scripts: 100 + the Linux errno, as pydantic-ai's shell filesystem uses, outside the
 # small codes the utilities return themselves.
 _EXIT_NOT_FOUND = 102
 _EXIT_PERMISSION = 113
-_EXIT_EXISTS = 117
 _EXIT_NOT_DIRECTORY = 120
 _EXIT_IS_DIRECTORY = 121
 _EXIT_NOT_REGULAR = 122
@@ -83,12 +71,12 @@ _CHECK_PARENTS = (
     f'if [ -d "$parent" ]; then [ -w "$parent" ] || exit {_EXIT_PERMISSION}; break; fi; '
     'parent=${parent%/*}; [ -n "$parent" ] || parent=/; done; '
 )
-# $2: "cat" to read with cat whatever the size; $3: the size above which nothing is read (the size is printed).
+# $2: the size above which nothing is read (the size is printed).
 _SCRIPT_READ = (
     f'if [ -d "$1" ]; then exit {_EXIT_IS_DIRECTORY}; fi; [ -e "$1" ] || exit {_EXIT_NOT_FOUND}; '
     f'[ -f "$1" ] || exit {_EXIT_NOT_REGULAR}; [ -r "$1" ] || exit {_EXIT_PERMISSION}; '
-    f'size=$(wc -c <"$1"); if [ "$size" -gt "$3" ]; then echo "$size"; exit {_EXIT_TOO_LARGE}; fi; '
-    f'if [ "$2" = cat ] || [ "$size" -le {_INLINE_READ_BYTES} ]; then exec cat -- "$1"; fi; '
+    f'size=$(wc -c <"$1"); if [ "$size" -gt "$2" ]; then echo "$size"; exit {_EXIT_TOO_LARGE}; fi; '
+    f'if [ "$size" -le {_INLINE_READ_BYTES} ]; then exec cat -- "$1"; fi; '
     f"exit {_EXIT_LARGE}"
 )
 _SCRIPT_WRITE_CHECK = (
@@ -98,17 +86,6 @@ _SCRIPT_WRITE_CHECK = (
     'stat -L -c %a -- "$1"; fi'
 )
 _SCRIPT_STAT = f'[ -e "$1" ] || exit {_EXIT_NOT_FOUND}; if [ -d "$1" ]; then printf d; else stat -L -c %s -- "$1"; fi'
-_SCRIPT_LIST = (
-    f'if [ ! -d "$1" ]; then [ -e "$1" ] && exit {_EXIT_NOT_DIRECTORY}; exit {_EXIT_NOT_FOUND}; fi; '
-    f'cd -- "$1" 2>/dev/null && [ -r . ] || exit {_EXIT_PERMISSION}; '
-    "exec find . -mindepth 1 -maxdepth 1 -printf '%Y\\t%y\\t%s\\t%f\\0'"
-)
-_SCRIPT_MKDIR = (
-    f'if [ -e "$1" ] && [ ! -d "$1" ]; then exit {_EXIT_EXISTS}; fi; '
-    f'parent="${{1%/*}}"; [ -n "$parent" ] || parent=/; {_CHECK_PARENTS}'
-    'mkdir -p -- "$1"'
-)
-_SCRIPT_REMOVE = f'if [ -e "$1" ] || [ -L "$1" ]; then exec rm -rf -- "$1"; fi; exit {_EXIT_NOT_FOUND}'
 _SCRIPT_EXISTS = '[ -e "$1" ]'
 # Like os.path.realpath(strict=False), in one round trip (adapted from pydantic-ai's shell filesystem): follow
 # each symlink one level with readlink and walk its target in place, let `..` climb what is resolved so far,
@@ -142,18 +119,18 @@ class Endpoint:
 
 @dataclass(frozen=True)
 class Attachment:
-    """What a resolver hands back on first use: the endpoint, plus a one-off notice for the model
-    (e.g. that the group's previous workspace expired and this one is new)."""
+    """What a resolver hands back on first use: the workspace's identity and endpoint, plus a one-off notice for the
+    model (e.g. that the group's previous workspace expired and this one is new)."""
 
+    ref: WorkspaceRef
     endpoint: Endpoint
     notice: str | None = None
 
 
 class WorkspaceResolver(Protocol):
-    async def acquire(self, ref: WorkspaceRef | None, on_ref: Callable[[WorkspaceRef], None]) -> Attachment:
+    async def acquire(self, ref: WorkspaceRef | None) -> Attachment:
         """Attach to ``ref`` (raise ``WorkspaceUnavailableError`` when it is gone, never replace it), or with no
-        ref provide a workspace (attach or create). Call ``on_ref`` as soon as the identity is known, before any
-        setup that can fail."""
+        ref provide a workspace (attach or create)."""
         ...
 
     async def refresh(self, ref: WorkspaceRef) -> Endpoint | None:
@@ -181,13 +158,11 @@ class StaticResolver:
         self._id = workspace_id
         self._alive = alive
 
-    async def acquire(self, ref: WorkspaceRef | None, on_ref: Callable[[WorkspaceRef], None]) -> Attachment:
-        if ref is not None and ref != WorkspaceRef(provider=PROVIDER, id=self._id):
+    async def acquire(self, ref: WorkspaceRef | None) -> Attachment:
+        mine = WorkspaceRef(provider=PROVIDER, id=self._id)
+        if ref is not None and ref != mine:
             raise WorkspaceUnavailableError(f"unknown sandboxd workspace {ref.id!r}")
-        if self._alive is not None and not await self._alive():
-            raise WorkspaceUnavailableError(f"sandboxd workspace {self._id!r} is gone")
-        on_ref(WorkspaceRef(provider=PROVIDER, id=self._id))
-        return Attachment(self._endpoint)
+        return Attachment(mine, self._endpoint)
 
     async def refresh(self, ref: WorkspaceRef) -> Endpoint | None:
         if self._alive is not None and not await self._alive():
@@ -198,58 +173,38 @@ class StaticResolver:
         return None
 
 
-@dataclass(frozen=True)
-class CommandLimits:
-    """Per-invocation command budget, enforced by the backend."""
-
-    max_commands: int
-    invocation_s: float
-    command_max_s: float
-    default_timeout_s: float
-
-    @classmethod
-    def from_settings(cls, cfg: ToolSettings) -> CommandLimits:
-        return cls(
-            max_commands=cfg.sandbox_max_commands,
-            invocation_s=float(cfg.sandbox_invocation_s),
-            command_max_s=float(cfg.sandbox_command_max_s),
-            default_timeout_s=float(cfg.sandbox_command_timeout_s),
-        )
-
-
 @dataclass
 class CommandBudget:
-    """What one invocation's commands have used of its ``CommandLimits`` (``None``: unlimited)."""
+    """What one invocation's commands have used of the limits in ``cfg``."""
 
-    limits: CommandLimits | None
+    cfg: ToolSettings
     commands: int = 0
     seconds: float = 0.0
 
-    def admit(self, timeout: float | None) -> tuple[float | None, str | None]:
+    def admit(self, timeout: float) -> tuple[float, str | None]:
         """Count one command and return its effective timeout plus the note to append if that timeout
         was cut short; raise ``SandboxToolError`` when the invocation's budget is spent."""
-        lim = self.limits
-        if lim is None:
-            return timeout, None
-        if self.commands >= lim.max_commands:
+        cfg = self.cfg
+        if self.commands >= cfg.sandbox_max_commands:
             raise SandboxToolError(
-                f"本次请求的工作区命令次数已达上限（{lim.max_commands} 条），不能再执行命令；请根据已有结果直接回答。"
+                f"本次请求的工作区命令次数已达上限（{cfg.sandbox_max_commands} 条），不能再执行命令；"
+                "请根据已有结果直接回答。"
             )
-        remaining = lim.invocation_s - self.seconds
+        remaining = cfg.sandbox_invocation_s - self.seconds
         if remaining < 1:
             raise SandboxToolError(
-                f"本次请求的工作区命令总时长已用完（{lim.invocation_s:g} 秒），不能再执行命令；请根据已有结果直接回答。"
+                f"本次请求的工作区命令总时长已用完（{cfg.sandbox_invocation_s} 秒），不能再执行命令；"
+                "请根据已有结果直接回答。"
             )
         self.commands += 1
-        wanted = lim.default_timeout_s if timeout is None else timeout
         note = None
-        if wanted > lim.command_max_s:
-            wanted = lim.command_max_s
-            note = f"[工作区] 单条命令最长只能运行 {lim.command_max_s:g} 秒，超时按这个算。"
-        if wanted > remaining:
-            wanted = remaining
+        if timeout > cfg.sandbox_command_max_s:
+            timeout = cfg.sandbox_command_max_s
+            note = f"[工作区] 单条命令最长只能运行 {timeout} 秒，超时按这个算。"
+        if timeout > remaining:
+            timeout = remaining
             note = f"[工作区] 本次请求的命令总时长只剩 {remaining:.0f} 秒，超时按剩余时间算。"
-        return wanted, note
+        return timeout, note
 
 
 class ExecResult(NamedTuple):
@@ -266,7 +221,7 @@ class Connection:
 
     endpoint: Endpoint
     channel: grpc.aio.Channel
-    stub: process_pb2_grpc.ProcessServiceStub
+    execute: grpc.aio.UnaryUnaryMultiCallable
     http: httpx.AsyncClient
     closed: bool = field(default=False)
 
@@ -285,31 +240,6 @@ class _Transient(Exception):
 _READY_WAIT = 5.0
 """How long a run-once command waits for the gRPC connection to be ready before each (re)try."""
 UNKNOWN_OUTCOME = "命令发出后沙箱服务断开了，结果未知（可能已经执行）；先检查一下再决定要不要重试。"
-
-
-def shell_argv(command: WorkspaceCommand, shell: bool) -> list[str]:
-    """The argv sandboxd runs: string commands under ``bash --norc --noprofile -c``, argv as given, both wrapped
-    so stdin is ``/dev/null``. Applies the protocol's ``shell`` rules (mismatch is a ``TypeError``)."""
-    if isinstance(command, str):
-        if not shell:
-            raise TypeError("a string command requires shell=True; pass an argv sequence otherwise")
-        if "\x00" in command:
-            raise ValueError("command must not contain NUL bytes")
-        inner = [*_SHELL, command]
-    else:
-        if isinstance(command, bytes):
-            raise TypeError("a bytes command is not supported; pass a string or argv sequence")
-        if shell:
-            raise TypeError("an argv sequence cannot be combined with shell=True; pass a single command string")
-        if not command:
-            raise TypeError("an argv sequence needs at least the program to run")
-        for argument in command:
-            if type(argument) is not str:
-                raise TypeError("argv elements must be strings")
-            if "\x00" in argument:
-                raise ValueError("argv elements must not contain NUL bytes")
-        inner = list(command)
-    return [*_STDIN_EOF_WRAPPER, *inner]
 
 
 def rest_path(root: str, path: str) -> str | None:
@@ -333,18 +263,6 @@ def _absolute(path: str) -> str:
     return path
 
 
-def _command_text(command: WorkspaceCommand) -> str:
-    return command if isinstance(command, str) else shlex.join(command)
-
-
-def _validate_env(env: Mapping[str, str]) -> None:
-    for key, value in env.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            raise TypeError("env keys and values must be strings")
-        if not key or "=" in key or "\x00" in key or "\x00" in value:
-            raise ValueError(f"invalid environment variable {key!r}")
-
-
 def _decode(data: bytes | bytearray) -> str:
     return bytes(data).decode("utf-8", errors="replace")
 
@@ -359,10 +277,10 @@ def _too_large(path: str, limit: int, size: str) -> WorkspaceError:
 
 
 class SandboxdWorkspace:
-    """pydantic-ai ``WorkspaceBackend`` + ``SupportsCommands`` + ``SupportsFilesystem`` + ``SupportsRealpath``.
+    """pydantic-ai ``WorkspaceBackend`` + ``SupportsFilesystem`` + ``SupportsRealpath``.
 
-    Lazy: the constructor does no I/O; the first operation asks the resolver for the sandbox. Commands are
-    audit-logged and charged against ``limits``; file operations are not.
+    Lazy: the constructor does no I/O; the first operation asks the resolver for the sandbox. Model-issued commands
+    (``admit``) are audit-logged and charged against the limits in ``cfg``; file operations are not.
     """
 
     def __init__(
@@ -371,7 +289,7 @@ class SandboxdWorkspace:
         resolver: WorkspaceResolver,
         token: str,
         ref: WorkspaceRef | None = None,
-        limits: CommandLimits | None = None,
+        cfg: ToolSettings | None = None,
         audit: Mapping[str, Any] | None = None,
         connect: Callable[[Endpoint], Connection] | None = None,
     ) -> None:
@@ -381,7 +299,7 @@ class SandboxdWorkspace:
         self._metadata = (("authorization", f"Bearer {token}"),)
         self._headers = {"Authorization": f"Bearer {token}"}
         self._ref = ref
-        self._budget = CommandBudget(limits)
+        self._budget = CommandBudget(cfg or ToolSettings())
         self._audit = dict(audit or {})
         self._conn: Connection | None = None
         self._acquiring: asyncio.Task[Connection] | None = None
@@ -396,7 +314,7 @@ class SandboxdWorkspace:
     def ref(self) -> WorkspaceRef | None:
         return self._ref
 
-    async def admit(self, timeout: float | None) -> tuple[float | None, str | None]:  # noqa: ASYNC109 - a budget
+    async def admit(self, timeout: float) -> tuple[float, str | None]:  # noqa: ASYNC109 - a budget
         """Attach, then count one model-issued command (``sh`` / ``py``) against the invocation budget: its
         effective timeout and the note to show when that was cut short. Run it with ``exec(..., audit=...)``."""
         await self._ensure()
@@ -411,10 +329,6 @@ class SandboxdWorkspace:
     async def working_dir(self) -> str:
         await self._ensure()
         return DEFAULT_ROOT
-
-    def _record_ref(self, ref: WorkspaceRef) -> None:
-        if self._ref is None:
-            self._ref = ref
 
     async def _ensure(self) -> Connection:
         if self._conn is not None:
@@ -435,9 +349,8 @@ class SandboxdWorkspace:
         return task.result()
 
     async def _acquire(self) -> Connection:
-        attachment = await self._resolver.acquire(self._ref, self._record_ref)
-        if self._ref is None:
-            raise WorkspaceError("sandbox resolver returned without a workspace ref")
+        attachment = await self._resolver.acquire(self._ref)
+        self._ref = attachment.ref
         self._notice = attachment.notice
         self._conn = self._connect(attachment.endpoint)
         return self._conn
@@ -450,10 +363,15 @@ class SandboxdWorkspace:
                 ("grpc.max_send_message_length", GRPC_MAX_MESSAGE),
             ],
         )
+        execute = channel.unary_unary(
+            "/process.v1.ProcessService/Execute",
+            request_serializer=process_pb2.ExecuteRequest.SerializeToString,
+            response_deserializer=process_pb2.ExecuteResponse.FromString,
+        )
         http = httpx.AsyncClient(
             base_url=endpoint.rest_url, headers=self._headers, timeout=httpx.Timeout(120.0, connect=5.0)
         )
-        return Connection(endpoint, channel, process_pb2_grpc.ProcessServiceStub(channel), http)
+        return Connection(endpoint, channel, execute, http)
 
     async def _recover(self, conn: Connection, cause: BaseException) -> Connection:
         """After a connection failure: raise ``WorkspaceUnavailableError`` if the sandbox is gone, else return
@@ -522,116 +440,6 @@ class SandboxdWorkspace:
 
     # --- commands --------------------------------------------------------------------------------------
 
-    async def run(
-        self,
-        command: WorkspaceCommand,
-        *,
-        shell: bool = False,
-        env: Mapping[str, str] | None = None,
-        timeout: float | None = None,  # noqa: ASYNC109 - SupportsCommands protocol signature
-    ) -> CommandResult:
-        argv = shell_argv(command, shell)
-        validate_timeout(timeout)
-        merged = dict(env or {})
-        _validate_env(merged)
-        conn = await self._ensure()
-        await self._touch()
-        effective, note = self._budget.admit(timeout)
-        started = time.monotonic()
-        outcome = "error"
-        try:
-            result = await self._run_with_retry(conn, argv, merged, effective, note)
-            outcome = str(result.exit_code)
-            return result
-        except WorkspaceTimeoutError:
-            outcome = "timeout"
-            raise
-        except BaseException as e:
-            outcome = type(e).__name__
-            raise
-        finally:
-            elapsed = time.monotonic() - started
-            self._budget.seconds += elapsed
-            self._log_command(command, outcome, elapsed)
-
-    async def _run_with_retry(
-        self, conn: Connection, argv: list[str], env: dict[str, str], seconds: float | None, note: str | None
-    ) -> CommandResult:
-        for delay in (*_RETRY_DELAYS, None):
-            try:
-                result = await self._start(conn, argv, env, seconds, note)
-            except _Transient as e:
-                conn = await self._recover(conn, e)
-                if delay is None:
-                    raise SandboxToolError("工作区暂时连不上（沙箱服务可能在重启），稍后再试。") from e
-                await anyio.sleep(delay)
-                continue
-            if notice := self.take_notice():
-                result = CommandResult(
-                    exit_code=result.exit_code, stdout=result.stdout, stderr=f"{notice}\n{result.stderr}"
-                )
-            return result
-        raise AssertionError("unreachable")
-
-    async def _start(
-        self, conn: Connection, argv: list[str], env: dict[str, str], seconds: float | None, note: str | None
-    ) -> CommandResult:
-        request = process_pb2.StartRequest(config=process_pb2.ProcessConfig(command=argv, env_vars=env))
-        stdout, stderr = bytearray(), bytearray()
-        reached = False
-        exit_code: int | None = None
-        # The gRPC deadline travels to sandboxd, which kills the process group when it passes.
-        started = time.monotonic()
-        call = conn.stub.Start(request, metadata=self._metadata, timeout=seconds)
-        try:
-            async for event in call:
-                reached = True
-                kind = event.WhichOneof("event")
-                if kind == "stdout":
-                    stdout += event.stdout
-                elif kind == "stderr":
-                    stderr += event.stderr
-                elif kind == "exit":
-                    exit_code = event.exit.exit_code
-                if len(stdout) + len(stderr) > MAX_COMMAND_OUTPUT:
-                    raise WorkspaceOutputLimitError(
-                        f"命令输出超过 {MAX_COMMAND_OUTPUT // (1024 * 1024)} MiB，已终止；"
-                        "请把输出重定向到文件再分段查看。",
-                        limit=MAX_COMMAND_OUTPUT,
-                        stdout=_decode(stdout[: MAX_COMMAND_OUTPUT // 2]),
-                        stderr=_decode(stderr[: MAX_COMMAND_OUTPUT // 2]),
-                    )
-        except grpc.aio.AioRpcError as e:
-            code = e.code()
-            # At the deadline the stream sometimes ends as CANCELLED (RST_STREAM from the server killing the
-            # command) instead of DEADLINE_EXCEEDED; both mean the timeout fired.
-            timed_out = code == grpc.StatusCode.DEADLINE_EXCEEDED or (
-                code == grpc.StatusCode.CANCELLED
-                and seconds is not None
-                and time.monotonic() - started >= seconds - 0.25  # server-side deadline may fire marginally early
-            )
-            if timed_out:
-                tail = f"\n{note}" if note else ""
-                raise WorkspaceTimeoutError(
-                    f"Command timed out after {seconds or 0:g} seconds",
-                    stdout=_decode(stdout),
-                    stderr=_decode(stderr) + tail,
-                ) from e
-            if code == grpc.StatusCode.UNAVAILABLE:
-                if not reached:
-                    raise _Transient(e.details() or "unavailable") from e
-                # The command started and its daemon vanished: gone, or restarted with the result lost.
-                await self._recover(conn, e)
-                raise SandboxToolError("命令执行中沙箱服务断开了，结果未知；可以检查一下再重试。") from e
-            raise self._rpc_error(e) from e
-        finally:
-            call.cancel()
-        if exit_code is None:
-            raise WorkspaceError("sandboxd ended the command stream without an exit status")
-        if exit_code < 0:
-            raise WorkspaceError("sandboxd could not wait for the command")
-        return CommandResult(exit_code=exit_code, stdout=_decode(stdout), stderr=_decode(stderr))
-
     @staticmethod
     def _rpc_error(e: grpc.aio.AioRpcError) -> Exception:
         code = e.code()
@@ -641,17 +449,16 @@ class SandboxdWorkspace:
             return WorkspaceOutputLimitError(f"sandboxd response too large: {e.details()}", limit=GRPC_MAX_MESSAGE)
         return WorkspaceError(f"sandboxd {code.name}: {e.details()}")
 
-    def _log_command(self, command: WorkspaceCommand, outcome: str, elapsed: float) -> None:
-        text = _command_text(command)
+    def _log_command(self, command: str, outcome: str, elapsed: float) -> None:
         LOGGER.bind(
             audit="sandbox",
             action="run",
             workspace=self._ref.id if self._ref else None,
             exit_code=outcome,
             duration_s=round(elapsed, 3),
-            command=text[:500],
+            command=command[:500],
             **self._audit,
-        ).info("sandbox run exit={} in {:.1f}s: {}", outcome, elapsed, text[:200])
+        ).info("sandbox run exit={} in {:.1f}s: {}", outcome, elapsed, command[:200])
 
     async def exec(
         self,
@@ -677,10 +484,15 @@ class SandboxdWorkspace:
                     await asyncio.wait_for(conn.channel.channel_ready(), _READY_WAIT)
                 except TimeoutError as e:
                     raise _Transient("sandboxd not reachable") from e
+            sent = time.monotonic()
             try:
-                response = await conn.stub.Execute(request, metadata=self._metadata, timeout=seconds)
+                response = await conn.execute(request, metadata=self._metadata, timeout=seconds)
             except grpc.aio.AioRpcError as e:
                 code = e.code()
+                # At the deadline the call sometimes ends as CANCELLED (RST_STREAM from the server killing the command)
+                # instead of DEADLINE_EXCEEDED; the server's deadline may fire marginally early.
+                if code == grpc.StatusCode.CANCELLED and time.monotonic() - sent >= seconds - 0.25:
+                    code = grpc.StatusCode.DEADLINE_EXCEEDED
                 if code == grpc.StatusCode.UNAVAILABLE:
                     if once:
                         await self._recover(conn, e)  # WorkspaceUnavailableError when the sandbox is gone
@@ -714,6 +526,23 @@ class SandboxdWorkspace:
             self._budget.seconds += elapsed
             self._log_command(audit, outcome, elapsed)
 
+    async def ygg(
+        self, *args: str, seconds: float = 30, once: bool = False, audit: str | None = None
+    ) -> dict[str, Any]:
+        """Run the in-sandbox helper with ``args`` (``once``, ``audit``: see ``exec``) and return the JSON object it
+        prints as its last line; ``SandboxError`` with its stderr when it failed or printed something else."""
+        result = await self.exec([YGG, *args], seconds=seconds, once=once, audit=audit)
+        out = _decode(result.stdout).strip()
+        if result.exit_code == 0 and out:
+            try:
+                data = json.loads(out.splitlines()[-1])
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                return data
+        detail = (_decode(result.stderr).strip() or out)[-1000:] or "没有输出"
+        raise SandboxError(f"工作区的 {' '.join(args[:2])} 执行器出错（退出码 {result.exit_code}）：{detail}")
+
     async def _script(self, script: str, *args: str) -> ExecResult:
         return await self.exec(["/bin/sh", "-c", script, "sh", *args])
 
@@ -728,8 +557,6 @@ class SandboxdWorkspace:
             raise NotADirectoryError(20, "Not a directory", path)
         if code == _EXIT_IS_DIRECTORY:
             raise IsADirectoryError(21, "Is a directory", path)
-        if code == _EXIT_EXISTS:
-            raise FileExistsError(17, "File exists", path)
         if code == _EXIT_PERMISSION:
             raise PermissionError(13, "Permission denied", path)
         if code == _EXIT_NOT_REGULAR:
@@ -744,7 +571,7 @@ class SandboxdWorkspace:
         path = _absolute(path)
         rel = rest_path(DEFAULT_ROOT, path)
         limit = READ_MAX_BYTES
-        result = await self._script(_SCRIPT_READ, path, "cat" if rel is None else "", str(limit))
+        result = await self._script(_SCRIPT_READ, path, str(limit))
         if result.exit_code == 0:
             return result.stdout
         if result.exit_code == _EXIT_TOO_LARGE:
@@ -825,23 +652,12 @@ class SandboxdWorkspace:
             return FileEntry(name=name, path=path, is_dir=True, size=None)
         return FileEntry(name=name, path=path, is_dir=False, size=int(out) if out.isdigit() else None)
 
-    async def list_dir(self, path: str) -> Sequence[FileEntry]:
-        path = _absolute(path)
-        result = await self._script(_SCRIPT_LIST, path)
-        self._raise_for(result, path, "list")
-        return parse_listing(path, result.stdout)
+    async def _unused(self, path: str) -> Any:
+        """pydantic-ai takes a backend for a file system only with all of ``SupportsFilesystem``'s methods; the file
+        tools the bot enables (``agent.tools.sandbox``) never call these."""
+        raise WorkspaceError(f"not supported in this workspace: {path!r}")
 
-    async def make_dir(self, path: str) -> None:
-        path = _absolute(path)
-        self._raise_for(await self._script(_SCRIPT_MKDIR, path), path, "create directory")
-
-    async def remove(self, path: str) -> None:
-        path = _absolute(path)
-        parent = await self.realpath(posixpath.dirname(path))
-        target = posixpath.join(parent, posixpath.basename(path))
-        if is_protected(DEFAULT_ROOT, target):
-            raise ValueError("cannot remove the workspace root or its ancestor")
-        self._raise_for(await self._script(_SCRIPT_REMOVE, path), path, "remove")
+    list_dir = make_dir = remove = _unused
 
     async def exists(self, path: str) -> bool:
         path = _absolute(path)
@@ -855,28 +671,3 @@ class SandboxdWorkspace:
         result = await self._script(_SCRIPT_REALPATH, path)
         self._raise_for(result, path, "resolve")
         return result.stdout.decode("utf-8", errors="surrogateescape")
-
-
-def is_protected(root: str, target: str) -> bool:
-    """Whether removing ``target`` would remove the working directory ``root`` (itself or an ancestor)."""
-    target = posixpath.normpath(target)
-    return target == root or root.startswith(target.rstrip("/") + "/")
-
-
-def parse_listing(path: str, raw: bytes) -> tuple[FileEntry, ...]:
-    """Parse ``find -printf '%Y\\t%y\\t%s\\t%f\\0'`` output into entries sorted by name. ``%Y`` follows symlinks
-    (``d`` = directory; ``L``/``N`` = loop/broken, reported as non-directories)."""
-    entries: list[FileEntry] = []
-    for record in raw.split(b"\0"):
-        if not record:
-            continue
-        parts = record.split(b"\t", 3)
-        if len(parts) != 4:
-            raise WorkspaceError(f"could not parse the listing of {path!r}")
-        followed, own, size, name_bytes = parts
-        name = name_bytes.decode("utf-8", errors="surrogateescape")
-        is_dir = followed == b"d"
-        file_size = int(size) if followed == b"f" and own == b"f" and size.isdigit() else None
-        entries.append(FileEntry(name=name, path=posixpath.join(path, name), is_dir=is_dir, size=file_size))
-    entries.sort(key=lambda e: e.name)
-    return tuple(entries)

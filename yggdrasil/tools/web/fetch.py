@@ -5,6 +5,8 @@ import asyncio
 import re
 import time
 from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import unquote
 
@@ -12,22 +14,22 @@ import httpx
 from curl_cffi.requests.exceptions import RequestException as CurlRequestError
 from curl_cffi.requests.exceptions import Timeout as CurlTimeout
 
+from yggdrasil.core.errors import ToolError
 from yggdrasil.core.log import LOGGER
 from yggdrasil.core.telemetry import TRACER
 from yggdrasil.tools.docs import DOCUMENT_EXTS, decode_html, parse_document
-from yggdrasil.tools.errors import ToolError
+from yggdrasil.tools.post import Post
 from yggdrasil.tools.ssrf import GuardedResponse, check_url, guarded_client, impersonated_stream
-from yggdrasil.tools.web.adapters import adapter_for, unhashed
+from yggdrasil.tools.web.adapters import adapter_for, card_reader, unhashed
 from yggdrasil.tools.web.blocks import detect_wall, is_challenge, raise_if_blocked, raise_if_wall
 from yggdrasil.tools.web.extract import MIN_TEXT_CHARS, extract_html, json_text, page_images
 from yggdrasil.tools.web.model import (
     MAX_HTML_BYTES,
     MB,
-    AdapterFn,
-    AdapterResult,
     Extracted,
     ImageLink,
     PageResult,
+    ReaderFn,
     RemoteFetch,
     Unreadable,
     read_capped,
@@ -49,38 +51,10 @@ _GONE_STATUSES = frozenset({404, 410})
 # Network timeouts apply to single reads, so a server that trickles bytes never trips them: each adapter call and
 # each page download gets at most this many request timeouts in all.
 _DEADLINE_TIMEOUTS = 3
-# Browser service engines, in escalation order (see yggdrasil.browser.service).
+# Browser service engines, in escalation order (see yggdrasil.tools.browser.service).
 _BROWSER_ENGINES = ("patchright", "nodriver")
 _CACHE_TTL = 600.0
 _CACHE_SIZE = 32
-_DOC_TYPES = (
-    "application/pdf",
-    "application/msword",
-    "application/vnd.ms-",
-    "application/vnd.openxmlformats-officedocument.",
-    "application/epub+zip",
-    "application/zip",
-    "application/json",
-    "application/x-ndjson",
-    "application/xml",
-    "application/yaml",
-    "application/x-yaml",
-    "application/toml",
-    "application/javascript",
-    "application/x-javascript",
-    "application/x-sh",
-    "text/plain",
-    "text/markdown",
-    "text/csv",
-    "text/tab-separated-values",
-    "text/xml",
-    "text/yaml",
-    "text/css",
-    "text/javascript",
-    "text/calendar",
-    "text/vtt",
-    "text/x-",
-)
 _HTML_TYPES = frozenset({"", "text/html", "application/xhtml+xml", "application/octet-stream"})
 # An HTML page by its first bytes, after an XML declaration and comments.
 _HTML_START_RE = re.compile(
@@ -140,7 +114,6 @@ async def read_url(
     if page > len(pages):
         raise ToolError(f"页码超出范围，共 {len(pages)} 页")
     return PageResult(
-        url=target,
         final_url=extracted.final_url,
         title=extracted.title,
         text=f"{note}\n\n{pages[0]}" if note and page == 1 else pages[page - 1],
@@ -151,6 +124,21 @@ async def read_url(
         images=extracted.images if page == 1 else [],
         image_labels=extracted.image_labels if page == 1 else [],
     )
+
+
+async def read_post(url: str, *, timeout: float = 20) -> Post:  # noqa: ASYNC109 - as in read_url
+    """The post behind ``url`` (of a ``CardTarget``), for its card."""
+
+    def pick(target: httpx.URL) -> ReaderFn[Post] | None:
+        reader = card_reader(target)
+        return reader.read if reader is not None else None
+
+    with _network_errors():
+        async with guarded_client(timeout=timeout, headers=_HEADERS) as client:
+            _, post = await _route(client, await check_url(url), pick, timeout)
+    if post is None:
+        raise ToolError("它不是能做成卡片的内容，或者现在读不到")
+    return post
 
 
 async def _read(
@@ -195,20 +183,17 @@ async def _remote(remote: RemoteFetch, url: str) -> Extracted | None:
 
 
 async def _fetch(url: str, browser_url: str | None, timeout_s: float) -> Extracted:
-    try:
+    with _network_errors():
         async with guarded_client(timeout=timeout_s, headers=_HEADERS) as client:
-            for _ in range(3):
-                adapter = adapter_for(httpx.URL(url))
-                if adapter is None:
-                    break
-                result = await _adapt(adapter, client, url, timeout_s)
-                if isinstance(result, str):
-                    url = await check_url(result)
-                    continue
-                if result is not None:
-                    return result
-                break
-        return await _fetch_generic(url, browser_url, timeout_s)
+            url, result = await _route(client, url, adapter_for, timeout_s)
+        return result if result is not None else await _fetch_generic(url, browser_url, timeout_s)
+
+
+@contextmanager
+def _network_errors() -> Iterator[None]:
+    """Network failures as tool errors."""
+    try:
+        yield
     except httpx.TooManyRedirects as exc:
         raise ToolError("重定向次数过多") from exc
     except (httpx.TimeoutException, CurlTimeout, TimeoutError) as exc:
@@ -217,7 +202,23 @@ async def _fetch(url: str, browser_url: str | None, timeout_s: float) -> Extract
         raise Unreadable("网页无法访问") from exc
 
 
-async def _adapt(adapter: AdapterFn, client: httpx.AsyncClient, url: str, timeout_s: float) -> AdapterResult:
+async def _route[T](
+    client: httpx.AsyncClient, url: str, pick: Callable[[httpx.URL], ReaderFn[T] | None], timeout_s: float
+) -> tuple[str, T | None]:
+    """What the site function that ``pick`` finds makes of ``url``, following the URLs such functions rewrite it to
+    (short links); with it the last URL, which the generic path reads when there is nothing."""
+    for _ in range(3):
+        reader = pick(httpx.URL(url))
+        if reader is None:
+            break
+        result = await _adapt(reader, client, url, timeout_s)
+        if not isinstance(result, str):
+            return url, result
+        url = await check_url(result)
+    return url, None
+
+
+async def _adapt[T](adapter: ReaderFn[T], client: httpx.AsyncClient, url: str, timeout_s: float) -> T | str | None:
     """Run a site adapter on ``url``. What it raises on purpose (the thing does not exist) and network failures pass
     through. Anything else is an accident on odd API data: the generic path reads the page instead."""
     try:
@@ -323,14 +324,12 @@ async def _download(resp: GuardedResponse) -> _Body:
         raise ImageLink(str(resp.url))
     if ctype.startswith(("audio/", "video/")):
         raise ToolError("这是音视频文件链接，无法读取内容")
+    if ctype == "text/event-stream" or ctype.startswith("multipart/"):  # these may never end
+        raise ToolError(f"不支持的内容类型：{ctype}")
     json_type = ctype == "application/json" or ctype.endswith("+json")
     xml_type = ctype in ("application/xml", "text/xml") or ctype.endswith("+xml")
     is_json = json_type or _ext(filename) == ".json"
-    is_doc = _ext(filename) in DOCUMENT_EXTS or (
-        ctype not in _HTML_TYPES and (json_type or xml_type or ctype.startswith(_DOC_TYPES))
-    )
-    if not is_doc and ctype not in _HTML_TYPES:
-        raise ToolError(f"不支持的内容类型：{ctype}")
+    is_doc = _ext(filename) in DOCUMENT_EXTS or ctype not in _HTML_TYPES  # it may be a binary: the parser refuses those
     limit = MAX_DOC_BYTES if is_doc else MAX_HTML_BYTES
     declared = resp.headers.get("content-length", "")
     if is_doc and declared.isdigit() and int(declared) > limit:

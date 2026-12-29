@@ -11,24 +11,23 @@ from typing import Any
 import pytest
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.messages import ToolCallPart
-from pydantic_ai.usage import UsageLimits
 
 from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
 from tests.support.run import CHAT, Script, answer, quiet_ports, resolved_model
 from tests.support.triggers import rule
-from yggdrasil import runtime
-from yggdrasil.agent.budget import SPENT
-from yggdrasil.agent.deps import Deps
-from yggdrasil.delivery import private
-from yggdrasil.delivery.notify import notify_admins
-from yggdrasil.execution.runner import RunPorts
+from yggdrasil.core import runtime
+from yggdrasil.core.settings import Settings
+from yggdrasil.domain.delivery import private
+from yggdrasil.domain.delivery.notify import notify_admins
+from yggdrasil.domain.moderation.guard import Verdict
 from yggdrasil.llm.registry import ResolvedModel, TaskNotConfigured
-from yggdrasil.moderation.guard import Verdict
-from yggdrasil.ops import agent as ops_agent
-from yggdrasil.pipeline import invoke
 from yggdrasil.qq.model import Incoming, Login
-from yggdrasil.settings import Settings
+from yggdrasil.runs.agent.budget import SPENT
+from yggdrasil.runs.agent.deps import Deps
+from yggdrasil.runs.execution.runner import RunPorts
+from yggdrasil.runs.ops import agent as ops_agent
+from yggdrasil.runs.pipeline import invoke
 
 OWNER, FRIEND, BOT = 48201, 48202, 10002
 NOTICE = "收到反馈 F19（回答）\n群 1090641707，QQ 1506894594\n群友说例子举得不好。\n原话：ygg你真根号四啊"
@@ -117,7 +116,7 @@ async def test_an_ops_run_out_of_tool_calls_still_answers() -> None:
     script = Script(look, look, ToolCallPart("final_result", {"mode": "reply", "text": "查完了"}))
 
     def model(task: str, **_: Any) -> ResolvedModel:
-        return resolved_model(script, task=task, limits=UsageLimits(request_limit=5, tool_calls_limit=1))
+        return resolved_model(script, task=task, limits={"request_limit": 5, "tool_calls_limit": 1})
 
     assert await ops_agent.run_ops(_qq(), _says("查设置"), "查设置", ports=quiet_ports(model=model)) == "reply"
     assert script.returned(2) == [SPENT]

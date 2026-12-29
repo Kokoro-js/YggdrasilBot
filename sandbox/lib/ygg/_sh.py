@@ -113,35 +113,24 @@ def start(cli: str, directory: str) -> int:
             os.unlink(os.path.join(directory, stale))
         except FileNotFoundError:
             pass
-    proc = spawn_supervisor(cli, ["_supervise", "sh", directory], cwd=WORKSPACE)
-    write_atomic(os.path.join(directory, "pid"), str(proc.pid))
-    return emit({"pid": proc.pid})
-
-
-def spawn_supervisor(
-    cli: str, args: list[str], *, cwd: str, env: dict[str, str] | None = None
-) -> subprocess.Popen[bytes]:
-    """A detached supervisor (new session: its pid is its pgid) that outlives this Execute call."""
-    return subprocess.Popen(
-        [sys.executable, "-IS", cli, *args],
-        cwd=cwd,
-        env=env,
+    # A detached supervisor (new session: its pid is its pgid) that outlives this Execute call.
+    proc = subprocess.Popen(
+        [sys.executable, "-IS", cli, "_supervise", "sh", directory],
+        cwd=WORKSPACE,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-
-
-def ignore_termination() -> None:
-    """Supervisors keep running on SIGTERM/SIGHUP/SIGINT: the child (same process group) gets the same signal,
-    and the supervisor still has to record how it ended. A group SIGKILL takes both down."""
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(sig, lambda _signum, _frame: None)
+    write_atomic(os.path.join(directory, "pid"), str(proc.pid))
+    return emit({"pid": proc.pid})
 
 
 def supervise(directory: str) -> int:
-    ignore_termination()
+    # Keep running on SIGTERM/SIGHUP/SIGINT: the child (same process group) gets the same signal, and how it ended still
+    # has to be recorded. A group SIGKILL takes both down.
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, lambda _signum, _frame: None)
     out = _open_out(directory)
     try:
         child = subprocess.Popen(

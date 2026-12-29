@@ -57,7 +57,7 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
-            # LLM relay for agent jobs inside sandbox workspaces (sandbox component only).
+            # Tool bridge for code inside sandbox workspaces (sandbox component only).
             - name: relay
               containerPort: 8090
               protocol: TCP

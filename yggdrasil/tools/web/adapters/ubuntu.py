@@ -5,6 +5,7 @@ import re
 
 import httpx
 
+from yggdrasil.tools.shapes import as_dict, as_list
 from yggdrasil.tools.web.adapters.common import optional_json
 from yggdrasil.tools.web.model import AdapterResult, Extracted
 
@@ -35,8 +36,7 @@ async def cve(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     )
     if not isinstance(cve, dict) or not cve.get("id"):
         return None
-    known = releases.get("releases") if isinstance(releases, dict) else None
-    text = format_ubuntu_cve(cve, known if isinstance(known, list) else [])
+    text = format_ubuntu_cve(cve, as_list(as_dict(releases).get("releases")))
     return Extracted(f"{_UBUNTU_SECURITY}/{cve_id}", f"{cve_id} | Ubuntu", text, "ubuntu")
 
 
@@ -54,7 +54,7 @@ def format_ubuntu_cve(cve: dict, releases: list) -> str:
             lines.append("优先级理由：" + " ".join(body.split(":", 1)[1].split()))
         elif body:
             notes.append(f"{note['author']}：{body}" if note.get("author") else body)
-    impact = raw if isinstance(raw := cve.get("impact"), dict) else {}
+    impact = as_dict(cve.get("impact"))
     scores = [
         _cvss_line(metric.get(key))
         for metric, key in ((impact.get("baseMetricV3"), "cvssV3"), (impact.get("baseMetricV4"), "cvssV4"))

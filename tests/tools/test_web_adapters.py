@@ -4,6 +4,7 @@ the helpers the adapters share."""
 import httpx
 import pytest
 
+from yggdrasil.tools.shapes import cn_datetime
 from yggdrasil.tools.web.adapters import (
     adapter_for,
     bilibili,
@@ -21,7 +22,7 @@ from yggdrasil.tools.web.adapters import (
     weibo,
     xiaohongshu,
 )
-from yggdrasil.tools.web.adapters.common import cn_datetime, fragment_text
+from yggdrasil.tools.web.adapters.common import fragment_text
 
 
 @pytest.mark.parametrize(

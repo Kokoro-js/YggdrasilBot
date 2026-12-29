@@ -12,11 +12,11 @@ from tests.support.groups import fresh_group
 from tests.support.plugin import load_plugin
 from tests.support.qq import FakeQQ, incoming
 from tests.support.triggers import TLDR
-from yggdrasil.agent.deps import OpsState
-from yggdrasil.ingest.writer import IncomingMessage
-from yggdrasil.ops.tools import ban_user, unban_user
+from yggdrasil.core.runtime import GroupInfo, Snapshot
+from yggdrasil.domain.chat.writer import IncomingMessage
 from yggdrasil.qq.model import Incoming, QQError
-from yggdrasil.runtime import GroupInfo, Snapshot
+from yggdrasil.runs.agent.deps import OpsState
+from yggdrasil.runs.ops.tools import ban_user, unban_user
 
 GROUP, OTHER_GROUP, SELF = fresh_group(), fresh_group(), 10001
 MEMBER, OWNER, OPERATOR = 21001, 21002, 39002

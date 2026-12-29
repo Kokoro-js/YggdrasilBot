@@ -5,7 +5,8 @@ import json
 import pytest
 
 from tests.sandbox.helpers import HAVE_SANDBOXD, NO_SANDBOXD
-from tests.sandbox.ygg_cli import YGG, alive, bash, put, scratch, wait_file, ygg
+from tests.sandbox.ygg_cli import YGG, alive, bash, put, scratch, wait_file, wait_for, ygg
+from yggdrasil.domain.jobs.ops import ExitInfo, JobOps
 from yggdrasil.sandbox.backend import SandboxdWorkspace
 
 pytestmark = pytest.mark.skipif(not HAVE_SANDBOXD, reason=NO_SANDBOXD)
@@ -81,6 +82,31 @@ async def test_start_writes_pid_and_exit(sandbox_ws: SandboxdWorkspace) -> None:
     assert record["signal"] is None
     assert record["ended"] > 0
     assert (await bash(sandbox_ws, 'cat "$1/out"', d)) == "working\n"
+
+
+async def test_the_runner_sees_a_job_run_end_or_vanish(sandbox_ws: SandboxdWorkspace) -> None:
+    async def ended(ops: JobOps) -> ExitInfo | None:
+        poll = await ops.poll()
+        assert not poll.gone
+        return poll.exit
+
+    d = await _script(sandbox_ws, 'echo working; until [ -f "$(dirname "$0")/go" ]; do sleep 0.1; done; exit 4\n')
+    ops = JobOps(sandbox_ws, d)
+    pid = await ops.start()
+    assert await ended(ops) is None
+    await put(sandbox_ws, f"{d}/go", "")
+    await wait_file(sandbox_ws, f"{d}/exit")
+    assert await ended(ops) == ExitInfo(exit=4, signal=None)
+    assert (await ops.output(f"{d}/out", head=100, tail=100)).text == "working\n"
+
+    lost = JobOps(sandbox_ws, await _script(sandbox_ws, "sleep 300\n"))
+    pid = await lost.start()
+    await bash(sandbox_ws, 'kill -KILL -- "-$1"', str(pid))  # with its supervisor, which writes no exit file then
+    await wait_for(sandbox_ws, '! kill -0 "$1" 2>/dev/null', str(pid))
+    assert await ended(lost) == ExitInfo(exit=None, signal=9)
+
+    await bash(sandbox_ws, 'rm -rf "$1"', d)
+    assert (await ops.poll()).gone
 
 
 async def test_proc_kill_stops_job_and_records_signal(sandbox_ws: SandboxdWorkspace) -> None:

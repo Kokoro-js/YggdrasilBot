@@ -13,9 +13,10 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, Field, model_validator
 
-from yggdrasil.config import APP_CONFIG
+from yggdrasil.core.config import APP_CONFIG
+from yggdrasil.core.runtime import ProviderInfo
+from yggdrasil.llm.errors import UpstreamError
 from yggdrasil.llm.protocols import gemini_root, resolve_image_api
-from yggdrasil.runtime import ProviderInfo
 
 type ImageVariant = Literal["fast", "precise"]
 type OutputFormat = Literal["png", "jpeg", "webp", "gif"]
@@ -33,7 +34,7 @@ class ImageOptions(BaseModel):
         return self
 
 
-class ImageError(Exception):
+class ImageError(UpstreamError):
     """The image API refused or failed; the message is the provider's own explanation."""
 
 

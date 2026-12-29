@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from tests.support.qq import FakeQQ
-from yggdrasil.stickers import collect
-from yggdrasil.stickers.collect import PendingFetch, Sighting, sighting
+from yggdrasil.domain.stickers import collect
+from yggdrasil.domain.stickers.collect import PendingFetch, Sighting, sighting
 
 SHA1 = "AB" * 20
 

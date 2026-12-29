@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-from yggdrasil.db.partitions import months_to_ensure, partition_ddl
+from yggdrasil.core.db.partitions import months_to_ensure, partition_ddl
 
 revision: str = "3eacd73e5f16"
 down_revision: str | Sequence[str] | None = None

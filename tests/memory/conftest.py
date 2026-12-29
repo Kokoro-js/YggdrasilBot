@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from yggdrasil.runtime import GroupInfo, Snapshot
+from yggdrasil.core.runtime import GroupInfo, Snapshot
 
 
 @pytest.fixture

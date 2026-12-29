@@ -36,7 +36,7 @@ spec:
           image: yggdrasil-bot
           imagePullPolicy: IfNotPresent
           # The tasks module must be imported: the schedule source only sees tasks registered in this process.
-          command: ["taskiq", "scheduler", "yggdrasil.worker.broker:scheduler", "yggdrasil.worker.tasks"]
+          command: ["taskiq", "scheduler", "yggdrasil.app.worker.broker:scheduler", "yggdrasil.app.worker.tasks"]
           envFrom:
             - configMapRef:
                 name: yggdrasil-config

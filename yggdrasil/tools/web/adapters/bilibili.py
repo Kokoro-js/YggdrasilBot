@@ -1,29 +1,42 @@
 """Bilibili: videos with their subtitles, articles, opus posts and dynamics from the public APIs, and b23.tv links."""
 
 import asyncio
-import json
 import re
-from datetime import UTC, datetime
 
 import httpx
 
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.web.adapters.common import (
+from yggdrasil.core.errors import ToolError
+from yggdrasil.tools.post import Block, Count, Icon, Media, Post
+from yggdrasil.tools.shapes import (
+    as_count,
+    as_dict,
+    as_list,
+    as_text,
     cn_count,
+    cn_minute,
     cn_time,
+    epoch,
     fmt_duration,
+)
+from yggdrasil.tools.web.adapters.common import (
+    API_HEADERS,
+    MAX_IMAGES,
+    embedded_json,
     fragment_text,
+    json_body,
     main_response,
     no_transcript,
     optional_json,
+    parse_json,
     transcript,
 )
-from yggdrasil.tools.web.model import API_USER_AGENT, AdapterResult, Extracted
+from yggdrasil.tools.web.model import AdapterResult, Extracted
 
+VIDEO_HOSTS = ("www.bilibili.com", "bilibili.com", "m.bilibili.com")
+SHORT_LINK_HOSTS = ("b23.tv", "www.b23.tv", "bili2233.cn")
 _BILI_VIDEO_RE = re.compile(r"/video/(BV[0-9A-Za-z]{10}|av\d+)", re.IGNORECASE)
 _BILI_GONE_CODES = frozenset({-404, 62002, 62004, 62012})
 _API = "https://api.bilibili.com"
-_API_HEADERS = {"User-Agent": API_USER_AGENT}
 _ARTICLE_PATH_RE = re.compile(r"/read/(?:cv|mobile/)(\d{1,18})/?", re.IGNORECASE)
 _ARTICLE_ID_RE = re.compile(r"\d{1,18}")
 # Dynamic ids (an opus post is a dynamic too) are 64-bit: up to 19 digits.
@@ -42,12 +55,9 @@ _OPUS_FEATURES = "htmlNewStyle,sunflowerStyle"
 # Image and text posts answer with their text only in this style (as an opus summary).
 _DYNAMIC_FEATURES = "itemOpusStyle"
 _STATE_RE = re.compile(r"window\.__INITIAL_STATE__\s*=\s*")
-_MAX_IMAGES = 4
 _MAX_TAGS = 10
 # Lists and quotes hold paragraphs of their own; deeper nesting than this is no real post.
 _MAX_DEPTH = 8
-# Counts above this are not real: they would only overflow the formatting.
-_MAX_COUNT = 10**15
 _ARTICLE_COUNTS = (("阅读", "view"), ("点赞", "like"), ("投币", "coin"), ("收藏", "favorite"), ("评论", "reply"))
 _POST_COUNTS = (("点赞", "like"), ("投币", "coin"), ("收藏", "favorite"), ("评论", "comment"), ("转发", "forward"))
 # Rich text nodes that stand for a link: their text is a title or "网页链接", the link is in ``jump_url``.
@@ -75,12 +85,17 @@ _BACKTICKS_RE = re.compile(r"`+")
 _CODE_LANG_RE = re.compile(r"[\w#+.-]{1,30}")
 
 
-async def short_link(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
+async def short_link(client: httpx.AsyncClient, url: httpx.URL) -> str | None:
     resp = await client.get(url, follow_redirects=False)
     location = resp.headers.get("location")
     if resp.is_redirect and location:
         return str(resp.url.join(location))
     return None
+
+
+def short_link_key(url: httpx.URL) -> str | None:
+    code = url.path.strip("/")
+    return f"b23.tv/{code}" if code else None
 
 
 async def page(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
@@ -100,24 +115,10 @@ async def page(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
 
 async def video(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
     match = _BILI_VIDEO_RE.search(url.path)
-    if match is None:
+    data = await _view(client, match.group(1)) if match is not None else None
+    if match is None or data is None:
         return None
-    vid = match.group(1)
-    params = {"bvid": vid} if vid[:2].upper() == "BV" else {"aid": vid[2:]}
-    resp = await client.get(
-        "https://api.bilibili.com/x/web-interface/view", params=params, headers={"User-Agent": API_USER_AGENT}
-    )
-    try:
-        payload = resp.json()
-    except ValueError:
-        return None
-    code = payload.get("code")
-    if code in _BILI_GONE_CODES:
-        raise ToolError("B 站视频不存在、已删除或需要登录才能看")
-    if code != 0 or not isinstance(payload.get("data"), dict):
-        return None  # risk control etc.; the generic path may still get something
-    data = payload["data"]
-    bvid = data.get("bvid") or vid
+    bvid = data.get("bvid") or match.group(1)
     p = url.params.get("p", "")
     part = int(p) if p.isdigit() and 0 < int(p) <= len(data.get("pages") or ()) else 1
     return Extracted(
@@ -126,6 +127,54 @@ async def video(client: httpx.AsyncClient, url: httpx.URL) -> AdapterResult:
         text=f"{format_bilibili_video(data)}\n\n{await _bilibili_subtitles(client, data, part)}",
         via="bilibili",
     )
+
+
+def card_key(url: httpx.URL) -> str | None:
+    match = _BILI_VIDEO_RE.search(url.path)
+    return f"bilibili:{match.group(1)}" if match is not None else None
+
+
+async def card(client: httpx.AsyncClient, url: httpx.URL) -> Post | None:
+    match = _BILI_VIDEO_RE.search(url.path)
+    data = await _view(client, match.group(1)) if match is not None else None
+    return _card_post(data) if data is not None else None
+
+
+def _card_post(data: dict) -> Post:
+    owner, stat = as_dict(data.get("owner")), as_dict(data.get("stat"))
+    desc = as_text(data.get("desc")).strip()
+    section = as_text(data.get("tname")) or as_text(data.get("tname_v2"))
+    counts: tuple[tuple[Icon, str, str], ...] = (
+        ("plays", "播放", "view"),
+        ("danmaku", "弹幕", "danmaku"),
+        ("likes", "赞", "like"),
+        ("coins", "投币", "coin"),
+        ("favorites", "收藏", "favorite"),
+        ("replies", "评论", "reply"),
+    )
+    cover = as_text(data.get("pic")).replace("http://", "https://", 1)
+    when = epoch(data.get("pubdate"))
+    return Post(
+        site="bilibili",
+        url=f"https://www.bilibili.com/video/{data.get('bvid')}",
+        author=as_text(owner.get("name")) or "UP 主",
+        avatar=as_text(owner.get("face")).replace("http://", "https://", 1),
+        when=cn_minute(when) if when else "",
+        facts=[section] if section else [],
+        blocks=[Block("title", as_text(data.get("title"))), Block("text", "" if desc == "-" else desc)],
+        media=[Media("video", cover, duration_s=data.get("duration"))],
+        counts=[Count(icon, label, cn_count(stat[key])) for icon, label, key in counts if key in stat],
+    )
+
+
+async def _view(client: httpx.AsyncClient, vid: str) -> dict | None:
+    """The view API's answer on a video (``BV...`` or ``av...``)."""
+    params = {"bvid": vid} if vid[:2].upper() == "BV" else {"aid": vid[2:]}
+    code, data = _answer(await client.get(f"{_API}/x/web-interface/view", params=params, headers=API_HEADERS))
+    if code in _BILI_GONE_CODES:
+        raise ToolError("B 站视频不存在、已删除或需要登录才能看")
+    # Not a video under risk control etc.; the generic path may still get something.
+    return data if code == 0 and isinstance(data, dict) else None
 
 
 async def _bilibili_subtitles(client: httpx.AsyncClient, data: dict, part: int) -> str:
@@ -137,11 +186,7 @@ async def _bilibili_subtitles(client: httpx.AsyncClient, data: dict, part: int) 
     parts = data.get("pages") or []
     cid = parts[part - 1].get("cid") if 0 < part <= len(parts) else data.get("cid")
     view = await optional_json(
-        client.get(
-            "https://api.bilibili.com/x/v2/dm/view",
-            params={"type": 1, "oid": cid, "pid": data.get("aid")},
-            headers={"User-Agent": API_USER_AGENT},
-        ),
+        client.get(f"{_API}/x/v2/dm/view", params={"type": 1, "oid": cid, "pid": data.get("aid")}, headers=API_HEADERS),
         "bilibili subtitle list",
     )
     if not isinstance(view, dict) or view.get("code") != 0:
@@ -154,8 +199,8 @@ async def _bilibili_subtitles(client: httpx.AsyncClient, data: dict, part: int) 
     track = min(tracks, key=_bilibili_track_rank)
     src = str(track["subtitle_url"])
     src = f"https:{src}" if src.startswith("//") else src.replace("http://", "https://", 1)
-    body = await optional_json(client.get(src, headers={"User-Agent": API_USER_AGENT}), "bilibili subtitles")
-    cues = body.get("body") if isinstance(body, dict) else None
+    body = await optional_json(client.get(src, headers=API_HEADERS), "bilibili subtitles")
+    cues = as_dict(body).get("body")
     text = transcript(
         (float(c.get("from") or 0), str(c.get("content") or "")) for c in cues or () if isinstance(c, dict)
     )
@@ -175,8 +220,8 @@ def format_bilibili_video(data: dict) -> str:
     owner = data.get("owner") or {}
     stat = data.get("stat") or {}
     lines = [f"UP主：{owner.get('name', '未知')}"]
-    if pubdate := data.get("pubdate"):
-        lines.append(f"发布时间：{cn_time(datetime.fromtimestamp(pubdate, UTC))}")
+    if when := epoch(data.get("pubdate")):
+        lines.append(f"发布时间：{cn_time(when)}")
     if duration := data.get("duration"):
         lines.append(f"时长：{fmt_duration(int(duration))}")
     if tname := data.get("tname") or data.get("tname_v2"):
@@ -212,7 +257,7 @@ async def _article(client: httpx.AsyncClient, cvid: str) -> AdapterResult:
     to their opus page, which carries the post as data; older ones are a script shell)."""
     link = f"https://www.bilibili.com/read/cv{cvid}"
     resp = await main_response(
-        client.get(f"{_API}/x/article/view", params={"id": cvid}, headers=_API_HEADERS), "bilibili article"
+        client.get(f"{_API}/x/article/view", params={"id": cvid}, headers=API_HEADERS), "bilibili article"
     )
     code, data = _answer(resp)
     if code == -404 or (code == 0 and not data):  # "啥都木有", or an answer with nothing in it
@@ -233,7 +278,7 @@ async def _post(client: httpx.AsyncClient, dyn_id: str) -> AdapterResult:
         client.get(
             f"{_API}/x/polymer/web-dynamic/v1/opus/detail",
             params={"id": dyn_id, "features": _OPUS_FEATURES},
-            headers=_API_HEADERS,
+            headers=API_HEADERS,
         ),
         "bilibili opus",
     )
@@ -243,24 +288,26 @@ async def _post(client: httpx.AsyncClient, dyn_id: str) -> AdapterResult:
     if code == 0 and isinstance(data, dict):
         if (item := _opus_item(data.get("item"))) is not None:
             return _opus_result(item, opus_link)
-        fallback = _dict(data.get("fallback"))
+        fallback = as_dict(data.get("fallback"))
         if fallback.get("type") == 2 and _ARTICLE_ID_RE.fullmatch(cvid := str(fallback.get("id"))):
             return await _article(client, str(int(cvid)))
     resp = await main_response(
         client.get(
             f"{_API}/x/polymer/web-dynamic/v1/detail",
             params={"id": dyn_id, "features": _DYNAMIC_FEATURES},
-            headers=_API_HEADERS,
+            headers=API_HEADERS,
         ),
         "bilibili dynamic",
     )
     dynamic_code, dynamic_data = _answer(resp)
     if dynamic_code in _POST_GONE_CODES:
         raise ToolError(_POST_GONE)
-    item = _dict(dynamic_data).get("item") if dynamic_code == 0 else None
+    item = as_dict(dynamic_data).get("item") if dynamic_code == 0 else None
     if isinstance(item, dict):
-        basic = _dict(item.get("basic"))
-        if item.get("type") == "DYNAMIC_TYPE_ARTICLE" and _ARTICLE_ID_RE.fullmatch(cvid := _text(basic.get("rid_str"))):
+        basic = as_dict(item.get("basic"))
+        if item.get("type") == "DYNAMIC_TYPE_ARTICLE" and _ARTICLE_ID_RE.fullmatch(
+            cvid := as_text(basic.get("rid_str"))
+        ):
             return await _article(client, str(int(cvid)))  # the dynamic has only the start of the article
         link = f"https://t.bilibili.com/{dyn_id}"
         title, text, images = format_bilibili_dynamic(item, link)
@@ -278,8 +325,8 @@ async def _opus_page(client: httpx.AsyncClient, link: str, gone: str) -> Adapter
         raise ToolError(gone)
     if resp is None or resp.status_code != 200:
         return None
-    state = await asyncio.to_thread(_initial_state, resp.text)
-    if (item := _opus_item(_dict(state).get("detail"))) is not None:
+    state = await asyncio.to_thread(embedded_json, resp.text, _STATE_RE)
+    if (item := _opus_item(as_dict(state).get("detail"))) is not None:
         return _opus_result(item, link)
     if _NOT_FOUND_MARK in resp.text:
         raise ToolError(gone)
@@ -288,26 +335,9 @@ async def _opus_page(client: httpx.AsyncClient, link: str, gone: str) -> Adapter
 
 def _answer(resp: httpx.Response | None) -> tuple[int | None, object]:
     """``code`` and ``data`` of an API answer; no code when there is no answer (network error, a 412 page)."""
-    if resp is None:
-        return None, None
-    try:
-        payload = resp.json()
-    except (ValueError, RecursionError):
-        return None, None
-    if not isinstance(payload, dict):
-        return None, None
+    payload = as_dict(json_body(resp, any_status=True))
     code = payload.get("code")
     return (code if isinstance(code, int) and not isinstance(code, bool) else None), payload.get("data")
-
-
-def _initial_state(html: str) -> object:
-    match = _STATE_RE.search(html)
-    if match is None:
-        return None
-    try:
-        return json.JSONDecoder().raw_decode(html, match.end())[0]
-    except (ValueError, RecursionError):
-        return None
 
 
 def _opus_item(item: object) -> dict | None:
@@ -321,61 +351,63 @@ def _opus_result(item: dict, link: str) -> Extracted:
 
 def format_bilibili_article(data: dict, link: str) -> tuple[str, str, list[str]]:
     """Title, text and images of an article from the article API's ``data``."""
-    title = _text(data.get("title")).strip()
-    stats = _dict(data.get("stats"))
-    facts = [f"作者 {_text(_dict(data.get('author')).get('name')).strip() or '未知'}"]
-    if when := _when(data.get("publish_time")):
+    title = as_text(data.get("title")).strip()
+    stats = as_dict(data.get("stats"))
+    facts = [f"作者 {as_text(as_dict(data.get('author')).get('name')).strip() or '未知'}"]
+    if when := epoch(data.get("publish_time")):
         facts.append(cn_time(when))
-    facts += [f"{label} {cn_count(n)}" for label, key in _ARTICLE_COUNTS if (n := _count(stats.get(key))) is not None]
+    facts += [f"{label} {cn_count(n)}" for label, key in _ARTICLE_COUNTS if (n := as_count(stats.get(key))) is not None]
     lines = [title or "（无标题）", " · ".join(facts)]
-    if categories := [n for c in _list(data.get("categories")) if (n := _text(_dict(c).get("name")).strip())]:
+    if categories := [n for c in as_list(data.get("categories")) if (n := as_text(as_dict(c).get("name")).strip())]:
         lines.append(f"分类：{' / '.join(categories[:3])}")
-    if tags := [n for t in _list(data.get("tags")) if (n := _text(_dict(t).get("name")).strip())]:
+    if tags := [n for t in as_list(data.get("tags")) if (n := as_text(as_dict(t).get("name")).strip())]:
         lines.append(_tags_line(tags))
-    if collection := _text(_dict(data.get("list")).get("name")).strip():
+    if collection := as_text(as_dict(data.get("list")).get("name")).strip():
         lines.append(f"文集：{collection}")
     lines.append(f"链接：{link}")
     images: list[str] = []
-    body = _editor_body(_list(_dict(_dict(data.get("opus")).get("content")).get("paragraphs")), images)
+    body = _editor_body(as_list(as_dict(as_dict(data.get("opus")).get("content")).get("paragraphs")), images)
     if not body:
-        content = _text(data.get("content")).strip()
+        content = as_text(data.get("content")).strip()
         body = fragment_text(content) if content.startswith("<") else content
     if body:
         lines += ["", body]
-    covers = [url for raw in _list(data.get("image_urls")) if (url := _image(raw))]
-    return title or "B 站专栏", "\n".join(lines), (images or covers)[:_MAX_IMAGES]
+    covers = [url for raw in as_list(data.get("image_urls")) if (url := _image(raw))]
+    return title or "B 站专栏", "\n".join(lines), (images or covers)[:MAX_IMAGES]
 
 
 def format_bilibili_opus(item: dict, link: str) -> tuple[str, str, list[str]]:
     """Title, text and images of an opus post: the opus API's ``item``, or the ``detail`` in its page."""
     parts: dict[str, dict] = {}  # module_title, module_author, module_content, ...: the first of each
     for module in item["modules"]:
-        for key, value in _dict(module).items():
+        for key, value in as_dict(module).items():
             if isinstance(value, dict):
                 parts.setdefault(key, value)
     author = parts.get("module_author", {})
-    name = _text(author.get("name")).strip() or "未知"
-    title = _text(parts.get("module_title", {}).get("text")).strip() or f"{name}的动态"
+    name = as_text(author.get("name")).strip() or "未知"
+    title = as_text(parts.get("module_title", {}).get("text")).strip() or f"{name}的动态"
     facts = [f"作者 {name}"]
-    if when := _when(author.get("pub_ts")):
+    if when := epoch(author.get("pub_ts")):
         facts.append(cn_time(when))
     lines = [title, " · ".join(facts + _stat_counts(parts.get("module_stat", {})))]
-    if topic := _text(parts.get("module_topic", {}).get("name")).strip():
+    if topic := as_text(parts.get("module_topic", {}).get("name")).strip():
         lines.append(f"话题：{topic}")
-    if collection := _text(parts.get("module_collection", {}).get("name")).strip():
+    if collection := as_text(parts.get("module_collection", {}).get("name")).strip():
         lines.append(f"文集：{collection}")
     if tags := [
-        t for i in _list(parts.get("module_extend", {}).get("items")) if (t := _text(_dict(i).get("text")).strip())
+        t
+        for i in as_list(parts.get("module_extend", {}).get("items"))
+        if (t := as_text(as_dict(i).get("text")).strip())
     ]:
         lines.append(_tags_line(tags))
     lines.append(f"链接：{link}")
     images: list[str] = []
-    if body := _opus_body(_list(parts.get("module_content", {}).get("paragraphs")), images):
+    if body := _opus_body(as_list(parts.get("module_content", {}).get("paragraphs")), images):
         lines += ["", body]
-    if hint := " ".join(_text(parts.get("module_blocked", {}).get("hint_message")).split()):
+    if hint := " ".join(as_text(parts.get("module_blocked", {}).get("hint_message")).split()):
         lines += ["", f"（正文不公开：{hint}）"]
     if not images:  # the cover of an article
-        album = _dict(_dict(parts.get("module_top", {}).get("display")).get("album"))
+        album = as_dict(as_dict(parts.get("module_top", {}).get("display")).get("album"))
         _pics(album.get("pics"), images)
     return title, "\n".join(lines), images
 
@@ -388,54 +420,54 @@ def _tags_line(tags: list[str]) -> str:
 def format_bilibili_dynamic(item: dict, link: str) -> tuple[str, str, list[str]]:
     """Title, text and images of a dynamic from the dynamic API: its text and what it carries, and for a repost the
     original dynamic."""
-    modules = _dict(item.get("modules"))
-    author = _dict(modules.get("module_author"))
-    name = _text(author.get("name")).strip() or "未知"
+    modules = as_dict(item.get("modules"))
+    author = as_dict(modules.get("module_author"))
+    name = as_text(author.get("name")).strip() or "未知"
     orig = item.get("orig") if item.get("type") == "DYNAMIC_TYPE_FORWARD" else None
     title = f"{name}{'转发' if isinstance(orig, dict) else ''}的动态"
     facts = [f"作者 {name}"]
-    if when := _when(author.get("pub_ts")):
+    if when := epoch(author.get("pub_ts")):
         facts.append(cn_time(when))
-    lines = [title, " · ".join(facts + _stat_counts(_dict(modules.get("module_stat"))))]
-    dynamic = _dict(modules.get("module_dynamic"))
-    if topic := _text(_dict(dynamic.get("topic")).get("name")).strip():
+    lines = [title, " · ".join(facts + _stat_counts(as_dict(modules.get("module_stat"))))]
+    dynamic = as_dict(modules.get("module_dynamic"))
+    if topic := as_text(as_dict(dynamic.get("topic")).get("name")).strip():
         lines.append(f"话题：{topic}")
     lines.append(f"链接：{link}")
     images: list[str] = []
     if body := _dynamic_body(dynamic, images):
         lines += ["", body]
     if isinstance(orig, dict):
-        orig_modules = _dict(orig.get("modules"))
-        orig_author = _dict(orig_modules.get("module_author"))
+        orig_modules = as_dict(orig.get("modules"))
+        orig_author = as_dict(orig_modules.get("module_author"))
         lines += ["", "转发的原动态："]
-        if orig_name := _text(orig_author.get("name")).strip():
-            when = _when(orig_author.get("pub_ts"))
+        if orig_name := as_text(orig_author.get("name")).strip():
+            when = epoch(orig_author.get("pub_ts"))
             lines.append(" · ".join([f"作者 {orig_name}", *([cn_time(when)] if when else [])]))
-        if _DYNAMIC_ID_RE.fullmatch(orig_id := _text(orig.get("id_str"))):
+        if _DYNAMIC_ID_RE.fullmatch(orig_id := as_text(orig.get("id_str"))):
             lines.append(f"链接：https://t.bilibili.com/{orig_id}")
-        lines += ["", _dynamic_body(_dict(orig_modules.get("module_dynamic")), images) or "（原动态没有文字）"]
+        lines += ["", _dynamic_body(as_dict(orig_modules.get("module_dynamic")), images) or "（原动态没有文字）"]
     return title, "\n".join(lines), images
 
 
 def _dynamic_body(dynamic: dict, images: list[str]) -> str:
     """A dynamic's text, then what it carries (images, a video, an article) and what it has attached."""
-    blocks = [text] if (text := _rich_text(_dict(dynamic.get("desc"))).strip()) else []
-    if major := _major(_dict(dynamic.get("major")), images):
+    blocks = [text] if (text := _rich_text(as_dict(dynamic.get("desc"))).strip()) else []
+    if major := _major(as_dict(dynamic.get("major")), images):
         blocks.append(major)
-    additional = _dict(dynamic.get("additional"))
-    if kind := _text(additional.get("type")).removeprefix("ADDITIONAL_TYPE_"):
-        if card := _card(_ATTACHMENT_LABELS.get(kind, "附件"), _dict(additional.get(kind.lower()))):
+    additional = as_dict(dynamic.get("additional"))
+    if kind := as_text(additional.get("type")).removeprefix("ADDITIONAL_TYPE_"):
+        if card := _card(_ATTACHMENT_LABELS.get(kind, "附件"), as_dict(additional.get(kind.lower()))):
             blocks.append(card)
     return "\n\n".join(blocks)
 
 
 def _major(major: dict, images: list[str]) -> str:
-    kind = _text(major.get("type")).removeprefix("MAJOR_TYPE_")
-    inner = _dict(major.get(kind.lower()))
+    kind = as_text(major.get("type")).removeprefix("MAJOR_TYPE_")
+    inner = as_dict(major.get(kind.lower()))
     if kind == "OPUS":
-        title = _text(inner.get("title")).replace("\u200b", "").strip()
+        title = as_text(inner.get("title")).replace("\u200b", "").strip()
         blocks = [f"**{title}**"] if title else []
-        summary = _dict(inner.get("summary"))
+        summary = as_dict(inner.get("summary"))
         if text := _rich_text(summary).strip():
             blocks.append(text)
         if summary.get("has_more") is True and (url := _link(inner.get("jump_url"))):
@@ -446,29 +478,26 @@ def _major(major: dict, images: list[str]) -> str:
     if kind == "DRAW":
         return _pics(inner.get("items"), images, key="src")
     if kind in ("NONE", "BLOCKED"):  # the original was deleted; paid content
-        note = " ".join((_text(inner.get("tips")) or _text(inner.get("hint_message"))).split())
+        note = " ".join((as_text(inner.get("tips")) or as_text(inner.get("hint_message"))).split())
         return f"（{note or '内容不可见'}）"
     if kind == "LIVE_RCMD":  # a live room, as a JSON string
-        try:
-            live = _dict(_dict(json.loads(_text(inner.get("content")) or "{}")).get("live_play_info"))
-        except (ValueError, RecursionError):
-            live = {}
+        live = as_dict(as_dict(parse_json(as_text(inner.get("content")))).get("live_play_info"))
         return _card("直播", {"title": live.get("title"), "jump_url": live.get("link")})
     return _card(_ATTACHMENT_LABELS.get(kind, "附件"), inner, detail=True) if kind else ""
 
 
 def _card(label: str, card: dict, *, detail: bool = False) -> str:
     """A video, article, live room or other card as its title and link (and its description, for ``detail``)."""
-    title = next((t for key in ("title", "desc", "text", "name") if (t := _text(card.get(key)).strip())), "")
+    title = next((t for key in ("title", "desc", "text", "name") if (t := as_text(card.get(key)).strip())), "")
     url = _link(card.get("jump_url"))
     if not title and not url:
         return ""
     lines = [f"{label}：{title or '（无标题）'}"]
-    if duration := _text(card.get("duration_text")).strip():
+    if duration := as_text(card.get("duration_text")).strip():
         lines[0] += f"（{duration}）"
     if url:
         lines.append(f"链接：{url}")
-    if detail and (desc := _text(card.get("desc")).strip()) and desc != title:
+    if detail and (desc := as_text(card.get("desc")).strip()) and desc != title:
         lines.append(f"简介：{desc}")
     return "\n".join(lines)
 
@@ -485,25 +514,25 @@ def _opus_body(paragraphs: list, images: list[str], depth: int = 0) -> str:
 
 def _opus_paragraph(para: dict, images: list[str], depth: int) -> str:
     kind = para.get("para_type")
-    nodes = _dict(para.get("text")).get("nodes")
+    nodes = as_dict(para.get("text")).get("nodes")
     if kind == 2:
-        return _pics(_dict(para.get("pic")).get("pics"), images)
+        return _pics(as_dict(para.get("pic")).get("pics"), images)
     if kind == 3:
         return "---"
     if kind == 4:
-        children = _dict(para.get("blockquote")).get("children")
+        children = as_dict(para.get("blockquote")).get("children")
         return _quote(_opus_body(children, images, depth + 1) if isinstance(children, list) else _nodes(nodes).strip())
     if kind == 5:
-        return _opus_list(_dict(para.get("list")), images, depth)
+        return _opus_list(as_dict(para.get("list")), images, depth)
     if kind == 6:
-        card = _dict(_dict(para.get("link_card")).get("card"))
-        card_kind = _text(card.get("type")).removeprefix("LINK_CARD_TYPE_")
+        card = as_dict(as_dict(para.get("link_card")).get("card"))
+        card_kind = as_text(card.get("type")).removeprefix("LINK_CARD_TYPE_")
         label = _ATTACHMENT_LABELS.get(card_kind, "卡片")
-        return _card(label, _dict(card.get(card_kind.lower()))) if card_kind else ""
+        return _card(label, as_dict(card.get(card_kind.lower()))) if card_kind else ""
     if kind == 7:
-        return _code(_dict(para.get("code")))
+        return _code(as_dict(para.get("code")))
     if kind == 8:
-        heading = _dict(para.get("heading"))
+        heading = as_dict(para.get("heading"))
         return _heading(heading.get("level"), _nodes(heading.get("nodes"), bold=False))
     return _paragraph_text(nodes)
 
@@ -511,8 +540,8 @@ def _opus_paragraph(para: dict, images: list[str], depth: int) -> str:
 def _opus_list(spec: dict, images: list[str], depth: int) -> str:
     ordered = spec.get("style") == 1
     lines = []
-    for entry in _list(spec.get("children") if "children" in spec else spec.get("items")):
-        entry = _dict(entry)
+    for entry in as_list(spec.get("children") if "children" in spec else spec.get("items")):
+        entry = as_dict(entry)
         children = entry.get("children")
         content = _opus_body(children, images, depth + 1) if isinstance(children, list) else _nodes(entry.get("nodes"))
         if content.strip():
@@ -528,20 +557,20 @@ def _editor_body(paragraphs: list, images: list[str]) -> str:
         if not isinstance(para, dict):
             continue
         kind, group = para.get("para_type"), ""
-        fmt = _dict(para.get("format"))
-        text = _paragraph_text(_dict(para.get("text")).get("nodes"))
+        fmt = as_dict(para.get("format"))
+        text = _paragraph_text(as_dict(para.get("text")).get("nodes"))
         if kind == 2:
-            block = _pics(_dict(para.get("pic")).get("pics"), images)
+            block = _pics(as_dict(para.get("pic")).get("pics"), images)
         elif kind == 4:
             group, block = "quote", _quote(text.strip())
         elif kind == 6:
-            spec = _dict(fmt.get("list_format"))
+            spec = as_dict(fmt.get("list_format"))
             order = spec.get("order") if spec.get("theme") != "dot" else None
             group, block = "list", _list_item(spec.get("level"), order, text.strip()) if text.strip() else ""
         elif kind == 8:
-            block = _code(_dict(para.get("code")))
+            block = _code(as_dict(para.get("code")))
         elif kind == 9:
-            block = _heading(fmt.get("heading_type"), _nodes(_dict(para.get("text")).get("nodes"), bold=False))
+            block = _heading(fmt.get("heading_type"), _nodes(as_dict(para.get("text")).get("nodes"), bold=False))
         else:
             block = text
         if block:
@@ -563,24 +592,24 @@ def _paragraph_text(nodes: object) -> str:
 def _nodes(nodes: object, *, bold: bool = True) -> str:
     """Text of a paragraph's nodes: words, rich text (mentions, emoji, links), formulas and the editor's links."""
     parts = []
-    for node in _list(nodes):
-        node = _dict(node)
+    for node in as_list(nodes):
+        node = as_dict(node)
         if isinstance(word := node.get("word"), dict):
             parts.append(_word(word, bold))
         elif isinstance(rich := node.get("rich"), dict):
             parts.append(_rich(rich))
         elif isinstance(formula := node.get("formula"), dict):
-            if latex := _text(formula.get("latex_content")).strip():
+            if latex := as_text(formula.get("latex_content")).strip():
                 parts.append(f"${latex}$")
         elif isinstance(link := node.get("link"), dict):
-            parts.append(_text(link.get("show_text")))
+            parts.append(as_text(link.get("show_text")))
     return "".join(parts)
 
 
 def _word(word: dict, bold: bool) -> str:
-    words = _text(word.get("words"))
+    words = as_text(word.get("words"))
     core = words.strip()
-    if not bold or _dict(word.get("style")).get("bold") is not True or not core or "\n" in core:
+    if not bold or as_dict(word.get("style")).get("bold") is not True or not core or "\n" in core:
         return words
     lead, trail = words[: len(words) - len(words.lstrip())], words[len(words.rstrip()) :]
     return f"{lead}**{core}**{trail}"
@@ -590,12 +619,12 @@ def _rich_text(rich: dict) -> str:
     """A dynamic's text (``desc``, an opus ``summary``) from its rich text nodes."""
     nodes = rich.get("rich_text_nodes")
     if isinstance(nodes, list) and nodes:
-        return "".join(_rich(_dict(node)) for node in nodes)
-    return _text(rich.get("text"))
+        return "".join(_rich(as_dict(node)) for node in nodes)
+    return as_text(rich.get("text"))
 
 
 def _rich(node: dict) -> str:
-    text = _text(node.get("text")) or _text(node.get("orig_text"))
+    text = as_text(node.get("text")) or as_text(node.get("orig_text"))
     kind = node.get("type")
     if isinstance(kind, str) and kind in _LINK_NODE_TYPES and text.strip() and (url := _link(node.get("jump_url"))):
         return f"[{text.strip()}]({url})"
@@ -604,8 +633,8 @@ def _rich(node: dict) -> str:
 
 def _pics(pics: object, images: list[str], key: str = "url") -> str:
     """A marker for a group of pictures; their URLs go to ``images`` while it has room."""
-    urls = [url for pic in _list(pics) if (url := _image(_dict(pic).get(key)))]
-    images.extend(urls[: max(0, _MAX_IMAGES - len(images))])
+    urls = [url for pic in as_list(pics) if (url := _image(as_dict(pic).get(key)))]
+    images.extend(urls[: max(0, MAX_IMAGES - len(images))])
     return "" if not urls else "[图片]" if len(urls) == 1 else f"[图片 ×{len(urls)}]"
 
 
@@ -615,7 +644,7 @@ def _quote(text: str) -> str:
 
 def _list_item(level: object, order: object, content: str) -> str:
     indent = "  " * min(level - 1, 5) if isinstance(level, int) and level > 1 else ""
-    marker = f"{order}." if isinstance(order, int) and not isinstance(order, bool) and 0 <= order < _MAX_COUNT else "-"
+    marker = f"{order}." if as_count(order) is not None else "-"
     return f"{indent}{marker} " + content.replace("\n", "\n" + indent + " " * (len(marker) + 1))
 
 
@@ -626,10 +655,10 @@ def _heading(level: object, text: str) -> str:
 
 
 def _code(code: dict) -> str:
-    content = _text(code.get("content")).strip("\n")
+    content = as_text(code.get("content")).strip("\n")
     if not content.strip():
         return ""
-    lang = _text(code.get("lang")).removeprefix("language-")
+    lang = as_text(code.get("lang")).removeprefix("language-")
     fence = "`" * max(3, max((len(run) for run in _BACKTICKS_RE.findall(content)), default=0) + 1)
     return f"{fence}{lang if _CODE_LANG_RE.fullmatch(lang) else ''}\n{content}\n{fence}"
 
@@ -638,30 +667,14 @@ def _stat_counts(stat: dict) -> list[str]:
     """Likes, coins, favourites, comments and reposts of a post, those it shows."""
     facts = []
     for label, key in _POST_COUNTS:
-        entry = _dict(stat.get(key))
-        if entry.get("hidden") is not True and (n := _count(entry.get("count"))) is not None:
+        entry = as_dict(stat.get(key))
+        if entry.get("hidden") is not True and (n := as_count(entry.get("count"))) is not None:
             facts.append(f"{label} {cn_count(n)}")
     return facts
 
 
-def _when(stamp: object) -> datetime | None:
-    """An epoch timestamp (a number, or digits in a string); ``None`` when it is not one."""
-    if isinstance(stamp, str) and re.fullmatch(r"\d{1,12}", stamp):
-        stamp = int(stamp)
-    if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= 0:
-        return None
-    try:
-        return datetime.fromtimestamp(stamp, UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
-def _count(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < _MAX_COUNT else None
-
-
 def _link(value: object) -> str:
-    link = _text(value).strip()
+    link = as_text(value).strip()
     if link.startswith("//"):
         link = f"https:{link}"
     return link if link.startswith(("https://", "http://")) else ""
@@ -670,15 +683,3 @@ def _link(value: object) -> str:
 def _image(value: object) -> str:
     url = _link(value)
     return f"https://{url.removeprefix('http://')}" if url.startswith("http://") else url
-
-
-def _dict(value: object) -> dict:
-    return value if isinstance(value, dict) else {}
-
-
-def _list(value: object) -> list:
-    return value if isinstance(value, list) else []
-
-
-def _text(value: object) -> str:
-    return value if isinstance(value, str) else ""

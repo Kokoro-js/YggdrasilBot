@@ -10,8 +10,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from yggdrasil.llm.errors import UpstreamError
 
-class DecisionError(Exception):
+
+class DecisionError(UpstreamError):
     """A Decisions request failed or returned an invalid answer."""
 
 

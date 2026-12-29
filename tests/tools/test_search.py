@@ -6,11 +6,13 @@ import pytest
 
 from tests.support.agent import run_ctx
 from tests.support.routes import Routes
-from yggdrasil.agent.tools import web as web_tool
-from yggdrasil.runtime import SearchProviderInfo
+from yggdrasil.core.errors import ToolError
+from yggdrasil.core.runtime import SearchProviderInfo
+from yggdrasil.core.schema import Hit
+from yggdrasil.runs.agent.tools import web as web_tool
 from yggdrasil.tools import search
-from yggdrasil.tools.errors import ToolError
-from yggdrasil.tools.search import SearchHit, web_search, web_search_engines, web_search_with_provider
+from yggdrasil.tools.quota import reserve_quota
+from yggdrasil.tools.search import web_search, web_search_engines, web_search_with_provider
 
 SEARXNG_PAYLOAD = {
     "query": "原神",
@@ -19,20 +21,17 @@ SEARXNG_PAYLOAD = {
             "url": "https://ys.mihoyo.com/",
             "title": " 原神 官网 ",
             "content": "开放世界\n冒险游戏",
-            "engine": "bing",
-            "engines": ["bing", "baidu"],
         },
         # Same page modulo scheme / www / trailing slash: deduplicated.
-        {"url": "http://www.ys.mihoyo.com", "title": "dup", "content": "", "engines": ["sogou"]},
+        {"url": "http://www.ys.mihoyo.com", "title": "dup", "content": ""},
         {"url": "javascript:alert(1)", "title": "bad", "content": ""},
         {
             "url": "https://zh.wikipedia.org/wiki/原神",
             "title": "原神 - 维基百科",
             "content": "x" * 500,
-            "engines": ["360search"],
         },
-        {"url": "https://example.com/a?id=1", "title": "A1", "content": "", "engine": "quark"},
-        {"url": "https://example.com/a?id=2", "title": "A2", "content": "", "engine": "quark"},
+        {"url": "https://example.com/a?id=1", "title": "A1", "content": ""},
+        {"url": "https://example.com/a?id=2", "title": "A2", "content": ""},
     ],
 }
 
@@ -63,14 +62,10 @@ def _hosts(routes: Routes) -> list[str]:
     return [r.url.host for r in routes.seen]
 
 
-async def _always(_: SearchProviderInfo) -> bool:
-    return True
-
-
-async def test_searxng_parses_and_dedupes() -> None:
+async def test_searxng_parses_and_dedupes(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes({"searxng": httpx.Response(200, json=SEARXNG_PAYLOAD)})
-    async with routes.client() as client:
-        hits = await web_search("原神", [_provider("searxng")], time_range="week", client=client, reserve=_always)
+    routes.install(monkeypatch)
+    hits = await web_search("原神", [_provider("searxng")], time_range="week")
 
     params = routes.seen[0].url.params
     assert routes.seen[0].url.path == "/search"
@@ -81,20 +76,15 @@ async def test_searxng_parses_and_dedupes() -> None:
         "https://example.com/a?id=1",
         "https://example.com/a?id=2",
     ]
-    assert hits[0] == SearchHit(
-        title="原神 官网", url="https://ys.mihoyo.com/", snippet="开放世界 冒险游戏", engine="bing"
-    )
-    assert hits[1].engine == "360search"
+    assert hits[0] == Hit(title="原神 官网", url="https://ys.mihoyo.com/", snippet="开放世界 冒险游戏")
     assert len(hits[1].snippet) == 300
     assert hits[1].snippet.endswith("…")
 
 
-async def test_exa_request_and_parse() -> None:
+async def test_exa_request_and_parse(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes({"api.exa.ai": httpx.Response(200, json=EXA_PAYLOAD)})
-    async with routes.client() as client:
-        hits = await web_search(
-            "Python 3.15", [_provider("exa")], n=4, time_range="day", client=client, reserve=_always
-        )
+    routes.install(monkeypatch)
+    hits = await web_search("Python 3.15", [_provider("exa")], n=4, time_range="day")
 
     request = routes.seen[0]
     body = json.loads(request.content)
@@ -110,7 +100,7 @@ async def test_exa_request_and_parse() -> None:
     assert len(hits[1].snippet) == 600
 
 
-async def test_deepseek_request_and_parse() -> None:
+async def test_deepseek_request_and_parse(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {
         "results": [
             {
@@ -125,9 +115,8 @@ async def test_deepseek_request_and_parse() -> None:
         ]
     }
     routes = Routes({"api.deepseek.com": httpx.Response(200, json=payload)})
-    providers = [_provider("deepseek")]
-    async with routes.client() as client:
-        hits = await web_search("q" * 200, providers, n=5, time_range="week", client=client, reserve=_always)
+    routes.install(monkeypatch)
+    hits = await web_search("q" * 200, [_provider("deepseek")], n=5, time_range="week")
 
     request = routes.seen[0]
     body = json.loads(request.content)
@@ -142,7 +131,7 @@ async def test_deepseek_request_and_parse() -> None:
     ]
 
 
-async def test_pool_falls_through_failure_and_empty_in_priority_order() -> None:
+async def test_pool_falls_through_failure_and_empty_in_priority_order(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes(
         {
             "api.exa.ai": httpx.Response(429, text="rate limited"),
@@ -151,47 +140,44 @@ async def test_pool_falls_through_failure_and_empty_in_priority_order() -> None:
         }
     )
     empty = SearchProviderInfo(2, "empty", "searxng", "http://empty", None, True, 2, None, {})
-    async with routes.client() as client:
-        hits = await web_search(
-            "q", [_provider("exa", 1), empty, _provider("searxng", 3)], n=1, client=client, reserve=_always
-        )
+    routes.install(monkeypatch)
+    hits = await web_search("q", [_provider("exa", 1), empty, _provider("searxng", 3)], n=1)
     assert _hosts(routes) == ["api.exa.ai", "empty", "searxng"]
     assert hits[0].url == "https://ys.mihoyo.com/"
 
 
-async def test_pool_skips_disabled_exhausted_and_x_search_providers() -> None:
+async def test_pool_skips_disabled_exhausted_and_x_search_providers(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = Routes({"searxng": httpx.Response(200, json=SEARXNG_PAYLOAD)})
-
-    async def reserve(p: SearchProviderInfo) -> bool:
-        return p.monthly_limit is None
-
-    unusable = [_provider("exa", 1, limit=1300), _provider("exa", 2, enabled=False)]
-    providers = [*unusable, _provider("x", 3), _provider("grok", 4), _provider("searxng", 5)]
-    async with routes.client() as client:
-        await web_search("q", providers, client=client, reserve=reserve)
+    routes.install(monkeypatch)
+    exhausted = _provider("exa", 1, limit=1)
+    assert await reserve_quota(exhausted)
+    providers = [exhausted, _provider("exa", 2, enabled=False), _provider("x", 3), _provider("grok", 4)]
+    await web_search("q", [*providers, _provider("searxng", 5)])
     assert _hosts(routes) == ["searxng"]
 
 
-async def test_no_results_anywhere_is_empty_but_all_failing_is_an_error() -> None:
-    async with Routes({"searxng": httpx.Response(200, json={"results": None})}).client() as client:
-        assert await web_search("q", [_provider("searxng")], client=client, reserve=_always) == []
+async def test_no_results_anywhere_is_empty_but_all_failing_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    routes = Routes({"searxng": httpx.Response(200, json={"results": None})})
+    routes.install(monkeypatch)
+    assert await web_search("q", [_provider("searxng")]) == []
 
-    failing = Routes({"searxng": httpx.Response(200, text="<html>"), "api.exa.ai": httpx.Response(200, text="<html>")})
-    async with failing.client() as client:
-        with pytest.raises(ToolError):
-            await web_search("q", [_provider("searxng"), _provider("exa", 2)], client=client, reserve=_always)
+    routes.answers = {"searxng": httpx.Response(200, text="<html>"), "api.exa.ai": httpx.Response(200, text="<html>")}
+    with pytest.raises(ToolError):
+        await web_search("q", [_provider("searxng"), _provider("exa", 2)])
 
 
 @pytest.mark.parametrize(("query", "providers"), [("  ", [_provider("searxng")]), ("q", [])])
-async def test_invalid_arguments_are_rejected_before_request(query: str, providers: list[SearchProviderInfo]) -> None:
+async def test_invalid_arguments_are_rejected_before_request(
+    monkeypatch: pytest.MonkeyPatch, query: str, providers: list[SearchProviderInfo]
+) -> None:
     routes = Routes()
-    async with routes.client() as client:
-        with pytest.raises(ToolError):
-            await web_search(query, providers, client=client, reserve=_always)
+    routes.install(monkeypatch)
+    with pytest.raises(ToolError):
+        await web_search(query, providers)
     assert routes.seen == []
 
 
-async def test_gemini_search_grounding_request_parse_and_redirect_resolution() -> None:
+async def test_gemini_search_grounding_request_parse_and_redirect_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
     summary = "Python 3.15 已发布。主要特性包括延迟导入。"
     seg2_start = len("Python 3.15 已发布。".encode())
     seg2_end = len(summary.encode())
@@ -247,6 +233,7 @@ async def test_gemini_search_grounding_request_parse_and_redirect_resolution() -
             "https://vertexaisearch.cloud.google.com/grounding-api-redirect/fail": httpx.Response(500),
         }
     )
+    routes.install(monkeypatch)
     provider = SearchProviderInfo(
         1,
         "gem",
@@ -258,8 +245,7 @@ async def test_gemini_search_grounding_request_parse_and_redirect_resolution() -
         None,
         {"model": "gemini-2.5-flash", "thinking_budget": 0},
     )
-    async with routes.client() as client:
-        hits = await web_search("Python 3.15", [provider], n=5, time_range="week", client=client, reserve=_always)
+    hits = await web_search("Python 3.15", [provider], n=5, time_range="week")
 
     req = routes.seen[0]
     body = json.loads(req.content)
@@ -271,21 +257,19 @@ async def test_gemini_search_grounding_request_parse_and_redirect_resolution() -
     assert time_filter["endTime"].endswith("Z")
 
     assert len(hits) == 2  # dup collapsed after redirect resolution
-    assert hits[0] == SearchHit(
+    assert hits[0] == Hit(
         title="docs.python.org",
         url="https://docs.python.org/3.15/whatsnew/",
         snippet="Python 3.15 已发布。 … 主要特性包括延迟导入。",
-        engine="google",
     )
-    assert hits[1] == SearchHit(
+    assert hits[1] == Hit(
         title="peps.python.org",
         url="https://vertexaisearch.cloud.google.com/grounding-api-redirect/fail",
         snippet="主要特性包括延迟导入。",
-        engine="google",
     )
 
 
-async def test_gemini_search_grounding_falls_back_to_summary_without_supports() -> None:
+async def test_gemini_search_grounding_falls_back_to_summary_without_supports(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {
         "candidates": [
             {
@@ -297,12 +281,12 @@ async def test_gemini_search_grounding_falls_back_to_summary_without_supports() 
         ]
     }
     routes = Routes({"generativelanguage.googleapis.com": httpx.Response(200, json=payload)})
-    async with routes.client() as client:
-        hits = await web_search("test", [_provider("gemini")], n=3, client=client, reserve=_always)
-    assert hits == [SearchHit(title="Example", url="https://example.com/a", snippet="一句话总结。", engine="google")]
+    routes.install(monkeypatch)
+    hits = await web_search("test", [_provider("gemini")], n=3)
+    assert hits == [Hit(title="Example", url="https://example.com/a", snippet="一句话总结。")]
 
 
-async def test_web_search_prefers_requested_engine_and_falls_back() -> None:
+async def test_web_search_prefers_requested_engine_and_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
     deepseek_payload = {"results": [{"title": "国内公告", "url": "https://example.cn/1", "summary": "中文摘要"}]}
     exa = _provider("exa", 1)
     ds = _provider("deepseek", 2)
@@ -313,13 +297,11 @@ async def test_web_search_prefers_requested_engine_and_falls_back() -> None:
             "api.deepseek.com": httpx.Response(200, json=deepseek_payload),
         }
     )
-    async with routes.client() as client:
-        hits, used = await web_search_with_provider(
-            "国内公告", [exa, ds], engine="deepseek", client=client, reserve=_always
-        )
+    routes.install(monkeypatch)
+    hits, used = await web_search_with_provider("国内公告", [exa, ds], engine="deepseek")
     assert used == ds
     assert _hosts(routes) == ["api.deepseek.com"]
-    assert hits[0].engine == "deepseek"
+    assert hits[0].url == "https://example.cn/1"
 
     # When the requested engine fails, seamlessly fall back to the remaining enabled provider.
     fallback_routes = Routes(
@@ -328,13 +310,11 @@ async def test_web_search_prefers_requested_engine_and_falls_back() -> None:
             "api.exa.ai": httpx.Response(200, json=EXA_PAYLOAD),
         }
     )
-    async with fallback_routes.client() as client:
-        hits, used = await web_search_with_provider(
-            "国内公告", [exa, ds], engine="deepseek", client=client, reserve=_always
-        )
+    fallback_routes.install(monkeypatch)
+    hits, used = await web_search_with_provider("国内公告", [exa, ds], engine="deepseek")
     assert used == exa
     assert _hosts(fallback_routes) == ["api.deepseek.com", "api.exa.ai"]
-    assert hits[0].engine == "exa"
+    assert hits[0].url == "https://docs.python.org/zh-cn/3.15/whatsnew/3.15.html"
 
 
 def test_web_search_engines_labels_and_custom_hints() -> None:
@@ -382,7 +362,7 @@ async def test_chat_web_search_tags_actual_engine_and_fallback(snapshot, monkeyp
     ds = _provider("deepseek", 2)
     snapshot(search_providers=[exa, ds])
     ctx = run_ctx(group_id=1, user_id=2)
-    hit = SearchHit("标题", "https://example.com/a", "摘要", "exa")
+    hit = Hit(title="标题", url="https://example.com/a", snippet="摘要")
 
     async def fake_search(query: str, providers: Any, *, n: int = 6, engine: str | None = None, **_kw: Any) -> Any:
         return [hit], exa
@@ -399,7 +379,7 @@ async def test_chat_web_search_tags_actual_engine_and_fallback(snapshot, monkeyp
 async def test_the_model_can_ask_for_recent_pages_only(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[Any] = []
 
-    async def found(_query: str, _providers: Any, *, time_range: Any, **_: Any) -> tuple[list[SearchHit], None]:
+    async def found(_query: str, _providers: Any, *, time_range: Any, **_: Any) -> tuple[list[Hit], None]:
         asked.append(time_range)
         return [], None
 

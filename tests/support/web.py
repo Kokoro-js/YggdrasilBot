@@ -3,8 +3,7 @@
 import httpx
 
 from tests.support.routes import Routes
-from yggdrasil.tools.web import Extracted
-from yggdrasil.tools.web.model import AdapterFn, AdapterResult
+from yggdrasil.tools.web.model import AdapterFn, AdapterResult, Extracted
 
 
 async def ask(adapter: AdapterFn, link: str, routes: Routes) -> AdapterResult:
